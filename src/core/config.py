@@ -850,6 +850,14 @@ class Config(QConfig):
         OptionsValidator(["pyannote", "nemotron"]),
     )
     mmoTTSDeepDiarizationModelDir = ConfigItem("MMO", "TTSDeepDiarizationModelDir", "")
+    mmoTTSVisualVerification = ConfigItem("MMO", "TTSVisualVerification", False, BoolValidator())
+    mmoTTSVisualMode = OptionsConfigItem(
+        "MMO",
+        "TTSVisualMode",
+        "cartoon",
+        OptionsValidator(["cartoon", "real_person", "auto"]),
+    )
+    mmoTTSVisualVerifyAll = ConfigItem("MMO", "TTSVisualVerifyAll", False, BoolValidator())
     mmoTTSAIVocalSeparation = ConfigItem("MMO", "TTSAIVocalSeparation", True, BoolValidator())
     mmoTTSEnableAiVocalSeparation = mmoTTSAIVocalSeparation
     mmoTTSResumeCacheDir = ConfigItem("MMO", "TTSResumeCacheDir", "")

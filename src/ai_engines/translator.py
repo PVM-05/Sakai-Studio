@@ -75,6 +75,10 @@ class SubtitleBlock:
     voice_instruct: str = ""
     confidence_level: str = "high"
     is_speaker_locked: bool = False
+    visual_status: str = ""
+    visual_reason: str = ""
+    review_needed: bool = False
+    coverage_ratio: float = 1.0
 
     def to_srt(self, use_translated: bool = True) -> str:
         content = self.translated_text if (use_translated and self.translated_text) else self.text
