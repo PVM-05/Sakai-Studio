@@ -1,7 +1,10 @@
 """Kiểm thử đơn vị cho nhánh nhận diện chân dung hoạt họa CartoonAvatarVerifier."""
 
+from types import SimpleNamespace
+
 import cv2
 import numpy as np
+import pytest
 
 from src.ai_engines.visual_speaker_verifier import (
     CartoonAvatarVerifier,
@@ -116,17 +119,99 @@ def test_extract_same_shifted_portrait_on_moving_background_clusters_together(tm
     assert len(centroids) == 1
 
 
-def test_extract_portrait_patch_invalid_inputs(tmp_path):
-    """Đường dẫn không tồn tại hoặc khoảng thời gian không hợp lệ trả về None an toàn."""
+def test_extract_asymmetric_shifted_character_clusters_together(tmp_path):
+    """Nhân vật bất đối xứng dịch chuyển từ x=18 sang x=182 vẫn lấy trọn khung và gom chung cụm."""
+    vid_path = str(tmp_path / "asymmetric_shifted.mp4")
+    w, h, fps = 320, 240, 10
+    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+    writer = cv2.VideoWriter(vid_path, fourcc, fps, (w, h))
+
+    for idx in range(40):
+        t = idx / float(fps)
+        frame = np.full((h, w, 3), 24, dtype=np.uint8)
+        px = 18 if t < 2.0 else 182
+        py = 128
+
+        # Nửa trái đơn giản mô phỏng phần thân và mũ ít chi tiết biên
+        cv2.rectangle(frame, (px, py), (px + 48, py + 94), (175, 145, 70), -1)
+        cv2.rectangle(frame, (px + 6, py + 8), (px + 42, py + 30), (150, 120, 60), -1)
+
+        # Nửa phải tập trung dày đặc chi tiết khuôn mặt và cổ áo
+        cv2.rectangle(frame, (px + 48, py), (px + 96, py + 94), (225, 200, 110), -1)
+        cv2.circle(frame, (px + 64, py + 28), 7, (20, 20, 20), -1)
+        cv2.circle(frame, (px + 84, py + 28), 7, (20, 20, 20), -1)
+        cv2.line(frame, (px + 58, py + 16), (px + 70, py + 14), (20, 20, 20), 2)
+        cv2.line(frame, (px + 78, py + 14), (px + 90, py + 16), (20, 20, 20), 2)
+        cv2.rectangle(frame, (px + 60, py + 46), (px + 88, py + 58), (40, 40, 210), -1)
+        cv2.line(frame, (px + 52, py + 70), (px + 92, py + 70), (30, 30, 30), 2)
+        cv2.line(frame, (px + 52, py + 80), (px + 92, py + 80), (30, 30, 30), 2)
+        writer.write(frame)
+    writer.release()
+
+    verifier = CartoonAvatarVerifier(cluster_threshold=15.0)
+    patch_left = verifier.extract_cue_portrait_patch(vid_path, 0.2, 1.8)
+    patch_right = verifier.extract_cue_portrait_patch(vid_path, 2.2, 3.8)
+    assert patch_left is not None
+    assert patch_right is not None
+
+    mae = float(np.mean(np.abs(patch_left - patch_right)))
+    assert mae <= 15.0
+    cue_to_cluster, centroids = verifier.cluster_portrait_patches({0: patch_left, 1: patch_right})
+    assert cue_to_cluster[0] == cue_to_cluster[1]
+    assert len(centroids) == 1
+
+
+def test_extract_portrait_patch_invalid_inputs_and_single_frame_guard(tmp_path, monkeypatch):
+    """Đường dẫn sai, mốc âm hoặc giải mã dưới hai khung hình đều phải trả về None."""
     verifier = CartoonAvatarVerifier()
     assert verifier.extract_cue_portrait_patch(str(tmp_path / "missing.mp4"), 0.0, 1.0) is None
     assert verifier.extract_cue_portrait_patch("", 0.0, 1.0) is None
 
     vid_path = str(tmp_path / "valid.mp4")
     _make_synthetic_cartoon_video(vid_path)
+    assert verifier.extract_cue_portrait_patch(vid_path, -2.0, -1.0) is None
     assert verifier.extract_cue_portrait_patch(vid_path, 1.5, 1.5) is None
     assert verifier.extract_cue_portrait_patch(vid_path, 2.0, 1.0) is None
     assert verifier.extract_cue_portrait_patch(vid_path, 0.2, 1.8, num_samples=0) is None
+    assert verifier.extract_cue_portrait_patch(vid_path, 0.2, 1.8, num_samples=1) is None
+
+    # Giả lập luồng video chỉ đọc được một khung hình duy nhất trước khi kết thúc tệp
+    single_frame = np.full((240, 320, 3), 25, dtype=np.uint8)
+    cv2.rectangle(single_frame, (15, 130), (95, 225), (220, 190, 50), -1)
+    cv2.circle(single_frame, (55, 165), 18, (40, 40, 200), -1)
+
+    class _SingleFrameCapture:
+        def __init__(self):
+            self.read_calls = 0
+
+        def isOpened(self):
+            return True
+
+        def get(self, prop_id):
+            if prop_id == cv2.CAP_PROP_FPS:
+                return 10.0
+            if prop_id == cv2.CAP_PROP_FRAME_COUNT:
+                return 20
+            return 0.0
+
+        def set(self, prop_id, value):
+            return True
+
+        def read(self):
+            self.read_calls += 1
+            if self.read_calls == 1:
+                return True, single_frame.copy()
+            return False, None
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(
+        "src.ai_engines.visual_speaker_verifier._open_video_capture_no_hwaccel",
+        lambda _path: _SingleFrameCapture(),
+    )
+    assert verifier.extract_cue_portrait_patch(vid_path, 0.2, 1.8, num_samples=3) is None
+    assert verifier._select_best_portrait_patch([np.zeros((240, 320), dtype=np.float32)]) is None
 
 
 def test_portrait_clustering_separates_distinct_and_merges_noisy():
@@ -210,3 +295,24 @@ def test_clustering_and_voting_edge_cases_and_dataclasses():
     )
     assert res.status == VisualVerificationStatus.VISUAL_ABSENT
     assert res.status.value == "visual_absent"
+
+
+def test_resize_validation_and_mixed_object_cue_lookup():
+    """Kiểm tra ngoại lệ kích thước ảnh không hợp lệ và tra cứu hỗn hợp cho từng câu thoại."""
+    verifier = CartoonAvatarVerifier()
+    with pytest.raises(ValueError):
+        verifier._resize_to_patch(None)
+    with pytest.raises(ValueError):
+        verifier._resize_to_patch(np.zeros((0, 0), dtype=np.float32))
+    with pytest.raises(ValueError):
+        verifier._resize_to_patch(np.zeros((16,), dtype=np.float32))
+
+    # Hỗ trợ đồng thời đối tượng có id, đối tượng có cue_index và dự phòng theo vị trí
+    cues = [
+        SimpleNamespace(id=10, speaker="Sếp", confidence_level="high", review_needed=False),
+        SimpleNamespace(cue_index=20, speaker="Sếp", confidence_level="high", review_needed=False),
+        {"speaker": "Sếp", "confidence_level": "high"},
+    ]
+    cue_to_cluster = {10: 0, 20: 0, 2: 0}
+    cluster_map, _ = verifier.map_clusters_to_speakers(cue_to_cluster, cues)
+    assert cluster_map[0] == "Sếp"

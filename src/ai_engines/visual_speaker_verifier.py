@@ -107,7 +107,10 @@ class CartoonAvatarVerifier:
         if not video_path or not os.path.isfile(video_path):
             logger.warning("Không tìm thấy tệp video để trích xuất chân dung: %s", video_path)
             return None
-        if num_samples <= 0 or end_s <= start_s:
+
+        start_val = max(0.0, float(start_s))
+        end_val = float(end_s)
+        if num_samples < 2 or end_val <= 0.0 or end_val <= start_val:
             return None
 
         cap: Optional[cv2.VideoCapture] = None
@@ -117,8 +120,8 @@ class CartoonAvatarVerifier:
                 logger.warning("Không thể mở tệp video để kiểm chứng thị giác: %s", video_path)
                 return None
 
-            gray_frames = self._sample_gray_frames(cap, float(start_s), float(end_s), int(num_samples))
-            if not gray_frames:
+            gray_frames = self._sample_gray_frames(cap, start_val, end_val, int(num_samples))
+            if len(gray_frames) < 2:
                 return None
             return self._select_best_portrait_patch(gray_frames)
         except Exception as exc:
@@ -144,11 +147,11 @@ class CartoonAvatarVerifier:
         if total_frames > 0 and start_s * fps >= total_frames:
             return []
 
+        if num_samples < 2:
+            return []
+
         dur = max(0.0, end_s - start_s)
-        if num_samples == 1:
-            timestamps = [start_s + 0.5 * dur]
-        else:
-            timestamps = list(np.linspace(start_s + 0.1 * dur, end_s - 0.1 * dur, num_samples))
+        timestamps = list(np.linspace(start_s + 0.1 * dur, end_s - 0.1 * dur, num_samples))
 
         indices: List[int] = []
         for ts in timestamps:
@@ -177,6 +180,9 @@ class CartoonAvatarVerifier:
 
     def _select_best_portrait_patch(self, gray_frames: List[np.ndarray]) -> Optional[np.ndarray]:
         """Định vị ứng viên chân dung tĩnh tốt nhất ở nửa dưới khung hình và chuẩn hóa kích thước."""
+        if len(gray_frames) < 2:
+            return None
+
         h, w = gray_frames[0].shape
         if h < 32 or w < 32:
             return None
@@ -189,25 +195,35 @@ class CartoonAvatarVerifier:
 
         # Dùng trung vị để triệt tiêu nhiễu nén tức thời nhưng vẫn giữ nguyên lớp đồ họa tĩnh
         rep_gray = np.median(np.stack(roi_frames, axis=0), axis=0).astype(np.float32)
-        if len(roi_frames) >= 2:
-            diffs = [
-                np.abs(roi_frames[i + 1] - roi_frames[i])
-                for i in range(len(roi_frames) - 1)
-            ]
-            temporal_map = np.mean(np.stack(diffs, axis=0), axis=0).astype(np.float32)
-        else:
-            temporal_map = np.zeros_like(rep_gray, dtype=np.float32)
+        diffs = [
+            np.abs(roi_frames[i + 1] - roi_frames[i])
+            for i in range(len(roi_frames) - 1)
+        ]
+        temporal_map = np.mean(np.stack(diffs, axis=0), axis=0).astype(np.float32)
 
         rep_u8 = np.clip(rep_gray, 0, 255).astype(np.uint8)
         edges_full = cv2.Canny(rep_u8, 45, 135)
         static_mask = (temporal_map <= self.temporal_diff_threshold).astype(np.uint8)
         static_edges = edges_full * static_mask
 
-        candidates = self._propose_portrait_candidates(static_edges, h, w, roi_h, roi_w)
+        contour_boxes, window_boxes = self._propose_portrait_candidates(static_edges, h, w, roi_h, roi_w)
+
+        valid_contours: List[Tuple[Tuple[int, int, int, int], float]] = []
         best_score = -1.0
         best_box: Optional[Tuple[int, int, int, int]] = None
 
-        for box in candidates:
+        for box in contour_boxes:
+            score = self._score_candidate_box(box, rep_gray, temporal_map, edges_full, static_edges)
+            if score is not None:
+                valid_contours.append((box, score))
+                if score > best_score:
+                    best_score = score
+                    best_box = box
+
+        # Loại bỏ các cửa sổ trượt chồng lấp lên đường bao hợp lệ để tránh cắt vụn chân dung
+        for box in window_boxes:
+            if any(self._boxes_overlap_significantly(box, c_box) for c_box, _ in valid_contours):
+                continue
             score = self._score_candidate_box(box, rep_gray, temporal_map, edges_full, static_edges)
             if score is not None and score > best_score:
                 best_score = score
@@ -219,6 +235,25 @@ class CartoonAvatarVerifier:
         x1, y1, x2, y2 = best_box
         return self._resize_to_patch(rep_gray[y1:y2, x1:x2])
 
+    @staticmethod
+    def _boxes_overlap_significantly(
+        box_a: Tuple[int, int, int, int],
+        box_b: Tuple[int, int, int, int],
+        min_overlap_ratio: float = 0.30,
+    ) -> bool:
+        """Kiểm tra hai khung chữ nhật có chồng lấp đáng kể lên nhau hay không."""
+        ax1, ay1, ax2, ay2 = box_a
+        bx1, by1, bx2, by2 = box_b
+        ix1 = max(ax1, bx1)
+        iy1 = max(ay1, by1)
+        ix2 = min(ax2, bx2)
+        iy2 = min(ay2, by2)
+        if ix2 <= ix1 or iy2 <= iy1:
+            return False
+        inter = float((ix2 - ix1) * (iy2 - iy1))
+        min_area = float(min((ax2 - ax1) * (ay2 - ay1), (bx2 - bx1) * (by2 - by1)))
+        return min_area > 0.0 and (inter / min_area) >= min_overlap_ratio
+
     def _propose_portrait_candidates(
         self,
         static_edges: np.ndarray,
@@ -226,16 +261,17 @@ class CartoonAvatarVerifier:
         frame_w: int,
         roi_h: int,
         roi_w: int,
-    ) -> List[Tuple[int, int, int, int]]:
-        """Đề xuất các khung ứng viên từ đường bao tĩnh và lưới trượt thích ứng ở nửa dưới."""
+    ) -> Tuple[List[Tuple[int, int, int, int]], List[Tuple[int, int, int, int]]]:
+        """Đề xuất riêng các khung ứng viên từ đường bao tĩnh và lưới trượt thích ứng ở nửa dưới."""
         min_bw = max(16, int(0.08 * frame_w))
         min_bh = max(16, int(0.12 * frame_h))
         max_bw = int(0.65 * frame_w)
 
-        boxes: List[Tuple[int, int, int, int]] = []
+        contour_boxes: List[Tuple[int, int, int, int]] = []
+        window_boxes: List[Tuple[int, int, int, int]] = []
         seen = set()
 
-        def _add_box(x1: int, y1: int, x2: int, y2: int) -> None:
+        def _append_valid(target: List[Tuple[int, int, int, int]], x1: int, y1: int, x2: int, y2: int) -> None:
             bw = x2 - x1
             bh = y2 - y1
             if bw < min_bw or bh < min_bh or bw > max_bw:
@@ -246,7 +282,7 @@ class CartoonAvatarVerifier:
             key = (x1, y1, x2, y2)
             if key not in seen:
                 seen.add(key)
-                boxes.append(key)
+                target.append(key)
 
         # Kết hợp giãn nở biên để gom các chi tiết rời rạc trong cùng một chân dung
         k_size = min(15, max(5, int(round(0.025 * frame_h)) | 1))
@@ -258,7 +294,7 @@ class CartoonAvatarVerifier:
         for cnt in contours:
             bx, by, bw, bh = cv2.boundingRect(cnt)
             tight = self._tighten_box_to_edges(static_edges, bx, by, bx + bw, by + bh, min_bw, min_bh)
-            _add_box(*tight)
+            _append_valid(contour_boxes, *tight)
 
         # Quét thêm các cửa sổ trượt chồng lấp phòng trường hợp đường biên chân dung bị đứt đoạn
         win_w = max(min_bw, int(round(0.28 * roi_w)))
@@ -276,9 +312,9 @@ class CartoonAvatarVerifier:
             for x1 in x_positions:
                 x2 = min(roi_w, x1 + win_w)
                 tight = self._tighten_box_to_edges(static_edges, x1, y1, x2, y2, min_bw, min_bh)
-                _add_box(*tight)
+                _append_valid(window_boxes, *tight)
 
-        return boxes
+        return contour_boxes, window_boxes
 
     @staticmethod
     def _tighten_box_to_edges(
@@ -327,16 +363,27 @@ class CartoonAvatarVerifier:
             return None
 
         edge_density = float(np.count_nonzero(edges_full[y1:y2, x1:x2])) / area
-        static_edge_density = float(np.count_nonzero(static_edges[y1:y2, x1:x2])) / area
+        static_edge_count = float(np.count_nonzero(static_edges[y1:y2, x1:x2]))
+        static_edge_density = static_edge_count / area
         if edge_density < self.edge_density_threshold or static_edge_density < self.edge_density_threshold * 0.75:
             return None
 
-        # Ưu tiên vùng có mật độ biên tĩnh tập trung cao và ít biến động theo thời gian
-        return (static_edge_density ** 1.5) * float(np.sqrt(min(spatial_std, 80.0))) / (1.0 + temporal_diff)
+        # Cân bằng giữa độ tập trung biên tĩnh và quy mô vùng chứa để tránh thiên vị mảnh cắt cục bộ
+        return (
+            (static_edge_count ** 0.35)
+            * static_edge_density
+            * float(np.sqrt(min(spatial_std, 80.0)))
+            / (1.0 + temporal_diff)
+        )
 
     def _resize_to_patch(self, gray: np.ndarray) -> np.ndarray:
         """Đưa vùng ảnh mức xám về đúng kích thước chuẩn hóa của bộ gom cụm."""
-        arr = gray.astype(np.float32)
+        if gray is None:
+            raise ValueError("Ảnh chân dung đầu vào không được rỗng")
+        arr = np.asarray(gray)
+        if arr.size == 0 or arr.ndim < 2:
+            raise ValueError("Ảnh chân dung đầu vào có kích thước không hợp lệ")
+        arr = arr.astype(np.float32)
         target_w, target_h = self.patch_size
         if arr.shape[:2] != (target_h, target_w):
             interp = cv2.INTER_AREA if (arr.shape[0] >= target_h and arr.shape[1] >= target_w) else cv2.INTER_LINEAR
@@ -399,20 +446,38 @@ class CartoonAvatarVerifier:
         return cue_to_cluster, centroids
 
     @staticmethod
-    def _build_cue_lookup(cues: List[Any], target_keys: Any) -> Dict[int, Any]:
-        """Lập bảng tra cứu câu thoại theo mã định danh hoặc chỉ mục vị trí một cách nhất quán."""
-        id_lookup: Dict[int, Any] = {}
-        for cue in cues:
-            if isinstance(cue, dict):
-                if cue.get("id") is not None:
-                    id_lookup[int(cue["id"])] = cue
-                elif cue.get("cue_index") is not None:
-                    id_lookup[int(cue["cue_index"])] = cue
+    def _get_cue_identifier(cue: Any) -> Optional[int]:
+        """Trích xuất mã định danh số nguyên của câu thoại từ từ điển hoặc đối tượng."""
+        if isinstance(cue, dict):
+            raw_id = cue.get("id")
+            if raw_id is None:
+                raw_id = cue.get("cue_index")
+        else:
+            raw_id = getattr(cue, "id", None)
+            if raw_id is None:
+                raw_id = getattr(cue, "cue_index", None)
+        if raw_id is None:
+            return None
+        try:
+            return int(raw_id)
+        except (TypeError, ValueError):
+            return None
 
-        keys_list = list(target_keys)
-        if id_lookup and keys_list and all(k in id_lookup for k in keys_list):
-            return id_lookup
-        return {pos: cue for pos, cue in enumerate(cues)}
+    @staticmethod
+    def _build_cue_lookup(cues: List[Any]) -> Dict[int, Any]:
+        """Lập bảng tra cứu câu thoại nhất quán cho từng mục theo mã định danh hoặc vị trí."""
+        lookup: Dict[int, Any] = {}
+        positional_items: List[Tuple[int, Any]] = []
+        for pos, cue in enumerate(cues):
+            cue_id = CartoonAvatarVerifier._get_cue_identifier(cue)
+            if cue_id is not None:
+                lookup[cue_id] = cue
+            else:
+                positional_items.append((pos, cue))
+
+        for pos, cue in positional_items:
+            lookup.setdefault(pos, cue)
+        return lookup
 
     @staticmethod
     def _extract_cue_vote(cue: Any) -> Tuple[str, float]:
@@ -446,7 +511,7 @@ class CartoonAvatarVerifier:
         maj_thresh = self.majority_threshold if majority_threshold is None else float(majority_threshold)
         margin_thresh = self.min_margin if min_margin is None else float(min_margin)
 
-        cue_lookup = self._build_cue_lookup(cues, cue_to_cluster.keys())
+        cue_lookup = self._build_cue_lookup(cues)
         cluster_votes: Dict[int, Dict[str, float]] = {}
         all_cluster_ids = sorted(set(cue_to_cluster.values()))
         for cid in all_cluster_ids:
