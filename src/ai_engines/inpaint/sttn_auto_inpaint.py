@@ -25,6 +25,26 @@ _to_tensors = transforms.Compose([
     ToTorchFormatTensor()  # 将堆叠的图像转化为PyTorch张量
 ])
 
+def _split_h_for_mask(mask, gap_threshold=240):
+    """split_h theo cụm mask theo chiều dọc: tách khi khoảng trống > gap_threshold,
+    lấy chiều cao cụm lớn nhất + 32px viền, tối thiểu 120, làm tròn lên bội số 16."""
+    ys = np.where(mask > 0)[0]
+    if len(ys) == 0:
+        return 120
+    clusters = []
+    start = prev = int(ys[0])
+    for y in ys[1:]:
+        y = int(y)
+        if y - prev > gap_threshold:
+            clusters.append((start, prev))
+            start = y
+        prev = y
+    clusters.append((start, prev))
+    h = max(end - start for start, end in clusters)
+    split_h = max(120, int(h + 32))
+    return int(-(-split_h // 16) * 16)
+
+
 class STTNInpaint:
     def __init__(self, device, model_path):
         self.device = device
@@ -62,7 +82,7 @@ class STTNInpaint:
         H_ori = int(H_ori + 0.5)
         W_ori = int(W_ori + 0.5)
         # 确定去字幕的垂直高度部分
-        split_h = int(W_ori * 3 / 16)
+        split_h = _split_h_for_mask(calc_mask)
         inpaint_area = get_inpaint_area_by_mask(W_ori, H_ori, split_h, calc_mask, multiple=16)
         # 初始化帧存储变量
         # 高分辨率帧存储列表（浅拷贝 + 逐帧 copy，避免 deepcopy 开销）
@@ -348,13 +368,7 @@ class STTNAutoInpaint:
 
             # Tính toán chiều cao vùng crop tối ưu dựa trên kích thước thật của mặt nạ phụ đề
             # Tránh việc cắt vùng quá lớn (cố định 360px) gây quá tải VRAM và làm chậm STTN Transformer
-            ys, xs = np.where(mask > 0)[:2]
-            if len(ys) > 0:
-                h_mask = ys.max() - ys.min()
-                # Tối thiểu 120px (chuẩn của STTN), nếu phụ đề lớn hơn thì cộng thêm viền 32px
-                split_h = max(120, int(h_mask + 32))
-            else:
-                split_h = 120
+            split_h = _split_h_for_mask(mask)
 
             # 得到修复区域位置 (Yêu cầu STTN: khung bao là bội số của 16)
             inpaint_area = get_inpaint_area_by_mask(frame_info['W_ori'], frame_info['H_ori'], split_h, mask, multiple=16)

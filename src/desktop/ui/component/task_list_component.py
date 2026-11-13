@@ -1,4 +1,6 @@
 import os
+import sys
+import tempfile
 import json
 from pathlib import Path
 from enum import Enum, unique
@@ -605,7 +607,29 @@ class TaskListComponent(QWidget):
         ])
         self.refresh_table()
 
+    @staticmethod
+    def _is_test_or_temp_file(path: str) -> bool:
+        """Kiểm tra đường dẫn có phải tệp kiểm thử hoặc tệp tạm thời không hợp lệ không."""
+        if not path:
+            return True
+        norm = os.path.normpath(str(path)).lower()
+        base = os.path.basename(norm).lower()
+        # 1. Các tên video kiểm thử mẫu
+        if base in ("test_video.mp4", "dummy.mp4", "test.mp4", "sample.mp4", "dummy_video.mp4"):
+            return True
+        # 2. Thư mục tạm kiểm thử hệ thống
+        temp_dir = tempfile.gettempdir().lower()
+        if norm.startswith(temp_dir):
+            if any(token in norm for token in ("sakai_home_test", "pytest-", "test_video", "dummy_video")):
+                return True
+        return False
+
     def get_session_file(self):
+        # Nếu đang chạy trong môi trường kiểm thử (pytest hoặc unittest)
+        if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("SAKAI_TESTING") or "pytest" in sys.modules:
+            test_temp_dir = os.path.join(tempfile.gettempdir(), "sakai_test_session")
+            os.makedirs(test_temp_dir, exist_ok=True)
+            return os.path.join(test_temp_dir, "tasks_session_test.json")
         config_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "config"))
         os.makedirs(config_dir, exist_ok=True)
         return os.path.join(config_dir, "tasks_session.json")
@@ -616,6 +640,9 @@ class TaskListComponent(QWidget):
             session_file = self.get_session_file()
             task_data = []
             for t in self.tasks:
+                # Bỏ qua các tệp kiểm thử tạm nếu có
+                if self._is_test_or_temp_file(t.path):
+                    continue
                 opts = {}
                 for k, v in t.options.items():
                     opts[str(k)] = v
@@ -659,10 +686,20 @@ class TaskListComponent(QWidget):
                 data = json.load(f)
             if not data:
                 return False
+            valid_pending_exists = False
+            has_invalid_items = False
             for item in data:
+                p = item.get("path", "")
+                if self._is_test_or_temp_file(p):
+                    has_invalid_items = True
+                    continue
                 status_str = item.get("status", "PENDING")
-                if status_str in ["PENDING", "PROCESSING"] and os.path.exists(item.get("path", "")):
-                    return True
+                if status_str in ["PENDING", "PROCESSING"] and os.path.exists(p):
+                    valid_pending_exists = True
+            if has_invalid_items and not valid_pending_exists:
+                # Tự động dọn sạch file session nếu chỉ toàn tệp kiểm thử rác
+                self.clear_session()
+            return valid_pending_exists
         except Exception:
             pass
         return False
@@ -683,7 +720,7 @@ class TaskListComponent(QWidget):
 
             for item in data:
                 path = item.get("path")
-                if not path or not os.path.exists(path):
+                if not path or not os.path.exists(path) or self._is_test_or_temp_file(path):
                     continue
 
                 status_str = item.get("status", "PENDING")
@@ -705,6 +742,8 @@ class TaskListComponent(QWidget):
                 self.tasks.append(task)
 
             self.refresh_table()
+            # Ghi đè lại phiên làm việc sạch sẽ
+            self.save_session()
             if self.tasks:
                 self.select_task(0)
                 return True

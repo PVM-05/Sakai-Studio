@@ -1038,12 +1038,7 @@ class AdvancedSettingInterface(QWidget):
         self.check_update_on_startup.setTitle(tr["Setting"]["CheckUpdateOnStartup"])
         self.check_update_on_startup.setContent(tr["Setting"]["CheckUpdateOnStartupDesc"])
 
-        self.mask_dilation.setTitle(tr["Setting"]["MaskDilation"])
-        self.mask_dilation.setContent(tr["Setting"]["MaskDilationDesc"])
-
-        self.mask_feather.setTitle(tr["Setting"]["MaskFeather"])
-        self.mask_feather.setContent(tr["Setting"]["MaskFeatherDesc"])
-
+       
         self.temporal_smoothing_radius.setTitle(tr["Setting"]["TemporalSmoothingRadius"])
         self.temporal_smoothing_radius.setContent(tr["Setting"]["TemporalSmoothingRadiusDesc"])
 

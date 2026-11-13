@@ -26,11 +26,13 @@ def create_dummy_video(path):
 
 def test_home_interface_workflow(tmp_path=None):
     """Kiểm thử tích hợp giao diện HomeInterface, TaskItem và vùng chọn trên môi trường sạch."""
+    os.environ["SAKAI_TESTING"] = "1"
     app = QApplication.instance()
     if not app:
         app = QApplication(sys.argv)
 
     home = HomeInterface()
+    temp_dir = None
     if tmp_path is None:
         temp_dir = tempfile.mkdtemp(prefix="sakai_home_test_")
         dummy_video_path = os.path.join(temp_dir, "test_video.mp4")
@@ -77,10 +79,20 @@ def test_home_interface_workflow(tmp_path=None):
         assert TaskOptions.FREEHAND_STROKES in task_opts
         assert len(task_opts[TaskOptions.FREEHAND_STROKES]) == 1
     finally:
+        try:
+            home.task_list_component.clear_session()
+        except Exception:
+            pass
         home.close()
         if os.path.exists(dummy_video_path):
             try:
                 os.remove(dummy_video_path)
+            except Exception:
+                pass
+        if temp_dir and os.path.exists(temp_dir):
+            import shutil
+            try:
+                shutil.rmtree(temp_dir)
             except Exception:
                 pass
 

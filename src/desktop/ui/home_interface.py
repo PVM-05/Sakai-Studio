@@ -1754,8 +1754,8 @@ class HomeInterface(QWidget):
         import sys
         sr = None
         exit_code = 0
+        base_no_ext, ext = os.path.splitext(output_path)
         if not temp_output_path:
-            base_no_ext, ext = os.path.splitext(output_path)
             temp_output_path = f"{base_no_ext}.tmp_{os.getpid()}{ext or '.mp4'}"
         try:
             from src.core.main import GUISubtitleRemover, verify_media_output
@@ -1779,7 +1779,7 @@ class HomeInterface(QWidget):
             orig_feather = getattr(config.maskFeather, 'value', 4)
             orig_mode = getattr(config.inpaintMode, 'value', None)
 
-            max_retries = 2
+            max_retries = 0
             active_options = dict(options)
             try:
                 for attempt in range(max_retries + 1):
