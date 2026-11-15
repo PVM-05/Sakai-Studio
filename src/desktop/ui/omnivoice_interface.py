@@ -125,7 +125,7 @@ from qfluentwidgets import (
 
 )
 
-from src.core.config import config, BASE_DIR
+from src.core.config import config, app_config, BASE_DIR
 
 from src.core.tools.folder_memory import FolderMemoryDialog
 from src.core.tools.common_tools import is_video_file
@@ -1883,11 +1883,38 @@ class OmniVoiceInterface(ScrollArea):
         multi_voice_layout.addLayout(diarize_clustering_row)
 
         diarize_options_row = QHBoxLayout()
-        diarize_options_row.setSpacing(8)
+        diarize_options_row.setSpacing(10)
         self.chk_ai_vocal_separation = CheckBox("Tách sạch nhạc nền bằng trí tuệ nhân tạo", self.container_multi_voice)
         self.chk_ai_vocal_separation.setChecked(True)
         self.chk_ai_vocal_separation.setToolTip("Triệt tiêu bài hát, nhạc nền và tạp âm môi trường trước khi trích xuất giọng nói")
         diarize_options_row.addWidget(self.chk_ai_vocal_separation)
+
+        self.chk_visual_verification = CheckBox("Kiểm chứng người nói qua thị giác", self.container_multi_voice)
+        self.chk_visual_verification.setChecked(getattr(app_config.mmoTTSVisualVerification, "value", False))
+        self.chk_visual_verification.setToolTip("Sử dụng hình ảnh khung hình video để kiểm chứng danh tính người nói")
+        diarize_options_row.addWidget(self.chk_visual_verification)
+
+        self.combo_visual_mode = ComboBox(self.container_multi_voice)
+        self.combo_visual_mode.addItems(["Hoạt họa — Ảnh đại diện", "Người thật — Cử động miệng", "Tự động chọn chế độ"])
+        mode_val = getattr(app_config.mmoTTSVisualMode, "value", "cartoon")
+        mode_idx_map = {"cartoon": 0, "real_person": 1, "auto": 2}
+        self.combo_visual_mode.setCurrentIndex(mode_idx_map.get(mode_val, 0))
+        self.combo_visual_mode.setEnabled(self.chk_visual_verification.isChecked())
+        diarize_options_row.addWidget(self.combo_visual_mode)
+
+        self.chk_visual_verify_all = CheckBox("Quét toàn bộ câu thoại", self.container_multi_voice)
+        self.chk_visual_verify_all.setChecked(getattr(app_config.mmoTTSVisualVerifyAll, "value", False))
+        self.chk_visual_verify_all.setToolTip("Quét kiểm chứng hình ảnh cho toàn bộ các câu thay vì chỉ quét các câu có độ tin cậy thấp")
+        self.chk_visual_verify_all.setEnabled(self.chk_visual_verification.isChecked())
+        diarize_options_row.addWidget(self.chk_visual_verify_all)
+
+        self.chk_visual_verification.toggled.connect(
+            lambda checked: (
+                self.combo_visual_mode.setEnabled(checked),
+                self.chk_visual_verify_all.setEnabled(checked),
+            )
+        )
+
         diarize_options_row.addStretch(1)
         multi_voice_layout.addLayout(diarize_options_row)
 
@@ -6591,21 +6618,35 @@ class OmniVoiceInterface(ScrollArea):
             else:
                 row_bg = QColor(0, 0, 0, 0)  # Trong suốt mặc định
 
+            vis_status = getattr(blk, "visual_status", "")
+            vis_suffix = ""
+            if vis_status == "confirmed":
+                vis_suffix = " — Thị giác đã xác nhận"
+            elif vis_status == "corrected":
+                vis_suffix = " — Thị giác đã điều chỉnh nhãn"
+            elif vis_status == "indistinguishable":
+                vis_suffix = " — Thị giác không thể phân biệt"
+            elif vis_status == "visual_absent":
+                vis_suffix = " — Không có bằng chứng thị giác"
+
             item_stt = QTableWidgetItem(str(blk.index))
             item_stt.setFlags(item_stt.flags() & ~Qt.ItemIsEditable)
             item_stt.setBackground(row_bg)
             if is_locked:
                 item_stt.setIcon(FluentIcon.ACCEPT.qicon())
-                item_stt.setToolTip("Câu thoại đã được duyệt và khóa phân vai")
+                tip = "Câu thoại đã được duyệt và khóa phân vai"
             elif conf == "review_needed":
                 item_stt.setIcon(FluentIcon.INFO.qicon())
-                item_stt.setToolTip("Câu thoại cần rà soát lại người nói")
+                tip = "Câu thoại cần rà soát lại người nói"
             elif conf in ("unassigned", "") or not spk_val or spk_val in ("Chưa xác định", "unassigned"):
                 item_stt.setIcon(FluentIcon.HELP.qicon())
-                item_stt.setToolTip("Câu thoại chưa xác định người nói")
+                tip = "Câu thoại chưa xác định người nói"
             else:
                 item_stt.setIcon(FluentIcon.COMPLETED.qicon())
-                item_stt.setToolTip("Độ tin cậy cao")
+                tip = "Độ tin cậy cao"
+            if vis_suffix:
+                tip = f"{tip}{vis_suffix}"
+            item_stt.setToolTip(tip)
             self.sub_table.setItem(row, 0, item_stt)
 
             item_start = QTableWidgetItem(str(blk.start_time))
@@ -6950,7 +6991,19 @@ class OmniVoiceInterface(ScrollArea):
 
     # =========================================================================
 
+    def _sync_visual_verification_config(self):
+        """Đồng bộ trạng thái các điều khiển kiểm chứng thị giác vào cấu hình hệ thống."""
+        if hasattr(self, "chk_visual_verification"):
+            app_config.mmoTTSVisualVerification.value = bool(self.chk_visual_verification.isChecked())
+        if hasattr(self, "combo_visual_mode"):
+            idx = self.combo_visual_mode.currentIndex()
+            mode_map = {0: "cartoon", 1: "real_person", 2: "auto"}
+            app_config.mmoTTSVisualMode.value = mode_map.get(idx, "cartoon")
+        if hasattr(self, "chk_visual_verify_all"):
+            app_config.mmoTTSVisualVerifyAll.value = bool(self.chk_visual_verify_all.isChecked())
+
     def _run_auto_detect_speakers(self):
+        self._sync_visual_verification_config()
 
         if self.combo_hardware_selector.currentIndex() == 2:
             import torch
@@ -7096,6 +7149,8 @@ class OmniVoiceInterface(ScrollArea):
                         ui_blk.voice_ref_path = getattr(w_blk, "voice_ref_path", "")
                     ui_blk.confidence_level = getattr(w_blk, "confidence_level", getattr(ui_blk, "confidence_level", "high"))
                     ui_blk.is_speaker_locked = getattr(w_blk, "is_speaker_locked", getattr(ui_blk, "is_speaker_locked", False))
+                    ui_blk.visual_status = getattr(w_blk, "visual_status", getattr(ui_blk, "visual_status", ""))
+                    ui_blk.visual_reason = getattr(w_blk, "visual_reason", getattr(ui_blk, "visual_reason", ""))
         else:
             for blk in self.subtitle_blocks:
                 spk_name = getattr(blk, "speaker", "")
