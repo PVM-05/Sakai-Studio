@@ -563,3 +563,315 @@ class CartoonAvatarVerifier:
                     cluster_reasons[cid] = f"Cụm {cid} không thể phân biệt do chưa đạt ngưỡng đa số phiếu"
 
         return cluster_map, cluster_reasons
+
+
+@dataclass
+class FaceDetectionSample:
+    """Mẫu nhận diện khuôn mặt và vùng miệng tại một khung hình."""
+
+    bbox: Tuple[int, int, int, int]
+    landmarks_5: Optional[np.ndarray] = None
+    face_crop: Optional[np.ndarray] = None
+    mouth_crop: Optional[np.ndarray] = None
+    mouth_width_norm: float = 0.0
+
+
+class FaceDetectorBackend:
+    """Bộ nạp và xử lý phát hiện khuôn mặt tự thích ứng với YuNet hoặc Haar Cascade."""
+
+    def __init__(
+        self,
+        yunet_model_path: str = "",
+        custom_detector: Optional[Any] = None,
+    ):
+        self.custom_detector = custom_detector
+        self.yunet_model_path = yunet_model_path
+        self._yunet = None
+        self._cascade = None
+
+        if custom_detector is None:
+            if yunet_model_path and os.path.isfile(yunet_model_path) and hasattr(cv2, "FaceDetectorYN"):
+                try:
+                    self._yunet = cv2.FaceDetectorYN.create(yunet_model_path, "", (320, 320))
+                except Exception as exc:
+                    logger.warning("Không thể nạp mô hình YuNet: %s. Chuyển sang Haar Cascade.", exc)
+                    self._yunet = None
+
+            if self._yunet is None:
+                cascade_path = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
+                if os.path.isfile(cascade_path):
+                    self._cascade = cv2.CascadeClassifier(cascade_path)
+                else:
+                    logger.warning("Không tìm thấy tệp haarcascade_frontalface_default.xml tại %s.", cascade_path)
+
+    def detect_faces(
+        self, frame_bgr: np.ndarray
+    ) -> List[Tuple[Tuple[int, int, int, int], Optional[np.ndarray]]]:
+        """
+        Nhận diện các khuôn mặt trong khung hình.
+        Trả về danh sách các cặp ((x, y, w, h), landmarks_5).
+        """
+        if frame_bgr is None or frame_bgr.size == 0:
+            return []
+
+        if self.custom_detector is not None:
+            return self.custom_detector(frame_bgr)
+
+        h, w = frame_bgr.shape[:2]
+        results: List[Tuple[Tuple[int, int, int, int], Optional[np.ndarray]]] = []
+
+        if self._yunet is not None:
+            try:
+                self._yunet.setInputSize((w, h))
+                _, faces = self._yunet.detect(frame_bgr)
+                if faces is not None:
+                    for f in faces:
+                        box = (int(f[0]), int(f[1]), int(f[2]), int(f[3]))
+                        lm = np.array(f[4:14], dtype=np.float32).reshape((5, 2))
+                        results.append((box, lm))
+                    return results
+            except Exception as exc:
+                logger.warning("Lỗi khi chạy nhận diện khuôn mặt YuNet: %s. Chuyển sang cascade.", exc)
+
+        if self._cascade is not None:
+            gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY) if frame_bgr.ndim == 3 else frame_bgr
+            faces = self._cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=4, minSize=(30, 30))
+            if len(faces) > 0:
+                for (fx, fy, fw, fh) in faces:
+                    results.append(((int(fx), int(fy), int(fw), int(fh)), None))
+
+        return results
+
+
+class RealPersonVisualVerifier:
+    """Nhánh kiểm chứng người thật dựa trên biến thiên độ rộng khóe miệng và năng lượng vùng miệng."""
+
+    def __init__(
+        self,
+        detector_backend: Optional[FaceDetectorBackend] = None,
+        activity_threshold: float = 0.05,
+        ambiguity_ratio: float = 0.80,
+    ):
+        self.detector = detector_backend or FaceDetectorBackend()
+        self.activity_threshold = float(activity_threshold)
+        self.ambiguity_ratio = float(ambiguity_ratio)
+
+    @staticmethod
+    def compute_normalized_mouth_width(landmarks_5: Optional[np.ndarray]) -> float:
+        """Tính tỷ lệ khoảng cách khóe miệng chuẩn hóa theo khoảng cách hai mắt."""
+        if landmarks_5 is None:
+            return 0.0
+        arr = np.asarray(landmarks_5, dtype=np.float32)
+        if arr.shape[0] < 5:
+            return 0.0
+        eye_dist = float(np.linalg.norm(arr[0] - arr[1]))
+        mouth_dist = float(np.linalg.norm(arr[3] - arr[4]))
+        return float(mouth_dist / max(1e-5, eye_dist))
+
+    @staticmethod
+    def extract_mouth_roi(
+        frame_gray: np.ndarray,
+        bbox: Tuple[int, int, int, int],
+        landmarks_5: Optional[np.ndarray] = None,
+    ) -> np.ndarray:
+        """Trích xuất vùng ảnh miệng chuẩn hóa kích thước 48x24."""
+        fh, fw = frame_gray.shape[:2]
+        x, y, w, h = bbox
+        if landmarks_5 is not None and len(landmarks_5) >= 5:
+            lm = np.asarray(landmarks_5, dtype=np.float32)
+            y_nose = float(lm[2, 1])
+            y_mouth = float((lm[3, 1] + lm[4, 1]) / 2.0)
+            dy = max(4.0, y_mouth - y_nose)
+            y_top = int(max(0, y_nose + 0.12 * dy))
+            y_bottom = int(min(fh, y_nose + 1.8 * dy))
+
+            x_m1 = float(lm[3, 0])
+            x_m2 = float(lm[4, 0])
+            dx = max(8.0, abs(x_m2 - x_m1))
+            x_left = int(max(0, min(x_m1, x_m2) - 0.25 * dx))
+            x_right = int(min(fw, max(x_m1, x_m2) + 0.25 * dx))
+        else:
+            y_top = int(max(0, y + 0.62 * h))
+            y_bottom = int(min(fh, y + 0.90 * h))
+            x_left = int(max(0, x + 0.25 * w))
+            x_right = int(min(fw, x + 0.75 * w))
+
+        if y_bottom <= y_top or x_right <= x_left:
+            return np.zeros((24, 48), dtype=np.uint8)
+
+        crop = frame_gray[y_top:y_bottom, x_left:x_right]
+        if crop.size == 0:
+            return np.zeros((24, 48), dtype=np.uint8)
+        return cv2.resize(crop, (48, 24), interpolation=cv2.INTER_AREA)
+
+    @staticmethod
+    def compute_mouth_metrics(
+        face_sequence: List[FaceDetectionSample],
+    ) -> Tuple[float, float, float]:
+        """
+        Tính toán bộ 3 chỉ số hoạt động phát âm:
+        (độ lệch chuẩn độ rộng khóe miệng chuẩn hóa, năng lượng chuyển động vùng miệng, điểm tổng hợp).
+        """
+        if len(face_sequence) < 2:
+            return 0.0, 0.0, 0.0
+
+        has_landmarks = any(s.landmarks_5 is not None for s in face_sequence)
+        if has_landmarks:
+            widths = [float(s.mouth_width_norm) for s in face_sequence]
+            width_std = float(np.std(widths))
+        else:
+            width_std = 0.0
+
+        diffs = []
+        for i in range(len(face_sequence) - 1):
+            m1 = face_sequence[i].mouth_crop
+            m2 = face_sequence[i + 1].mouth_crop
+            if m1 is not None and m2 is not None and m1.shape == m2.shape:
+                diffs.append(float(np.mean(np.abs(m2.astype(np.float32) - m1.astype(np.float32))) / 255.0))
+
+        motion_energy = float(np.mean(diffs)) if diffs else 0.0
+
+        if has_landmarks:
+            score = 0.4 * width_std + 0.6 * motion_energy
+        else:
+            score = motion_energy
+
+        return float(width_std), float(motion_energy), float(score)
+
+    def select_active_face_in_cue(
+        self, candidate_tracks: List[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        """Chọn khuôn mặt phát âm tích cực nhất hoặc xác định trạng thái vắng mặt / không thể phân biệt."""
+        if not candidate_tracks:
+            return {"status": "absent"}
+
+        qualifying = [t for t in candidate_tracks if float(t.get("score", 0.0)) >= self.activity_threshold]
+        if not qualifying:
+            return {"status": "absent"}
+
+        qualifying.sort(key=lambda item: float(item.get("score", 0.0)), reverse=True)
+        top_track = qualifying[0]
+        top_score = float(top_track.get("score", 0.0))
+
+        if len(qualifying) > 1:
+            second_score = float(qualifying[1].get("score", 0.0))
+            if second_score >= (self.ambiguity_ratio * top_score):
+                return {"status": "ambiguous"}
+
+        return {
+            "status": "single_active",
+            "track_id": top_track.get("track_id", 0),
+            "score": top_score,
+            "face_crop": top_track.get("face_crop"),
+        }
+
+    def analyze_cue_faces(
+        self,
+        video_path: str,
+        start_s: float,
+        end_s: float,
+        num_samples: int = 6,
+    ) -> Dict[str, Any]:
+        """
+        Phân tích các khuôn mặt trong khoảng thời gian của câu phụ đề.
+        Theo dõi chuỗi khuôn mặt, đo đạc chuyển động miệng và chọn người nói tích cực.
+        """
+        start_val = max(0.0, float(start_s))
+        end_val = float(end_s)
+        if num_samples < 2 or end_val <= 0.0 or end_val <= start_val:
+            return {"status": "absent"}
+
+        cap = _open_video_capture_no_hwaccel(video_path)
+        if cap is None:
+            return {"status": "absent"}
+
+        try:
+            fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            dur = end_val - start_val
+            timestamps = [start_val + dur * (k + 0.5) / float(num_samples) for k in range(num_samples)]
+
+            frame_samples: List[Tuple[float, np.ndarray, np.ndarray]] = []
+            for t_sec in timestamps:
+                frame_idx = int(round(t_sec * fps))
+                if total_frames > 0 and frame_idx >= total_frames:
+                    frame_idx = max(0, total_frames - 1)
+                cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+                ret, frame = cap.read()
+                if ret and frame is not None:
+                    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                    frame_samples.append((t_sec, frame, gray))
+
+            if len(frame_samples) < 2:
+                return {"status": "absent"}
+
+            tracks: Dict[int, List[FaceDetectionSample]] = {}
+            track_bboxes: Dict[int, Tuple[int, int, int, int]] = {}
+            next_track_id = 0
+
+            for _, frame_bgr, frame_gray in frame_samples:
+                faces = self.detector.detect_faces(frame_bgr)
+                assigned_tracks = set()
+
+                for bbox, lm in faces:
+                    bx, by, bw, bh = bbox
+                    cx, cy = bx + bw / 2.0, by + bh / 2.0
+
+                    best_track_id = None
+                    best_dist = float("inf")
+                    for tid, prev_bbox in track_bboxes.items():
+                        if tid in assigned_tracks:
+                            continue
+                        px, py, pw, ph = prev_bbox
+                        pcx, pcy = px + pw / 2.0, py + ph / 2.0
+                        dist = np.hypot(cx - pcx, cy - pcy)
+                        max_dist = max(bw, pw) * 0.8
+                        if dist < max_dist and dist < best_dist:
+                            best_dist = dist
+                            best_track_id = tid
+
+                    if best_track_id is None:
+                        best_track_id = next_track_id
+                        next_track_id += 1
+                        tracks[best_track_id] = []
+
+                    assigned_tracks.add(best_track_id)
+                    track_bboxes[best_track_id] = bbox
+
+                    fc = frame_gray[
+                        max(0, by):min(frame_gray.shape[0], by + bh),
+                        max(0, bx):min(frame_gray.shape[1], bx + bw),
+                    ]
+                    if fc.size > 0:
+                        face_crop = cv2.resize(fc, (64, 64), interpolation=cv2.INTER_AREA)
+                    else:
+                        face_crop = np.zeros((64, 64), dtype=np.uint8)
+
+                    mouth_crop = self.extract_mouth_roi(frame_gray, bbox, lm)
+                    width_norm = self.compute_normalized_mouth_width(lm)
+
+                    tracks[best_track_id].append(
+                        FaceDetectionSample(
+                            bbox=bbox,
+                            landmarks_5=lm,
+                            face_crop=face_crop,
+                            mouth_crop=mouth_crop,
+                            mouth_width_norm=width_norm,
+                        )
+                    )
+
+            candidate_tracks = []
+            for tid, seq in tracks.items():
+                if len(seq) >= 2:
+                    _, _, score = self.compute_mouth_metrics(seq)
+                    mid_crop = seq[len(seq) // 2].face_crop
+                    candidate_tracks.append({
+                        "track_id": tid,
+                        "score": score,
+                        "face_crop": mid_crop,
+                    })
+
+            return self.select_active_face_in_cue(candidate_tracks)
+        finally:
+            cap.release()
+
