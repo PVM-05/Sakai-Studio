@@ -40,6 +40,25 @@ class VisualVerificationResult:
     reason: str = ""
 
 
+def _parse_time_to_seconds(time_val: Any) -> float:
+    """Chuyển đổi mốc thời gian phụ đề sang giây."""
+    if isinstance(time_val, (int, float)):
+        return max(0.0, float(time_val))
+    if isinstance(time_val, str):
+        cleaned = time_val.strip().replace(",", ".")
+        parts = cleaned.split(":")
+        try:
+            if len(parts) == 3:
+                return float(parts[0]) * 3600.0 + float(parts[1]) * 60.0 + float(parts[2])
+            elif len(parts) == 2:
+                return float(parts[0]) * 60.0 + float(parts[1])
+            elif len(parts) == 1:
+                return float(parts[0])
+        except Exception:
+            return 0.0
+    return 0.0
+
+
 def _open_video_capture_no_hwaccel(video_path: str) -> Optional[cv2.VideoCapture]:
     """Mở luồng đọc video và tắt tăng tốc phần cứng nhằm tránh lỗi giải mã khi nhảy khung hình."""
     if not video_path or not os.path.isfile(video_path):
@@ -874,4 +893,307 @@ class RealPersonVisualVerifier:
             return self.select_active_face_in_cue(candidate_tracks)
         finally:
             cap.release()
+
+
+class VisualSpeakerVerifier:
+    """Bộ điều phối toàn diện cho quá trình kiểm chứng người nói qua thị giác hai nhánh."""
+
+    @classmethod
+    def should_verify_cue(cls, blk: Any, verify_all: bool = False) -> bool:
+        """Kiểm tra điều kiện kích hoạt kiểm chứng thưa cho một câu phụ đề."""
+        if getattr(blk, "is_speaker_locked", False):
+            return False
+        if verify_all:
+            return True
+        if getattr(blk, "review_needed", False):
+            return True
+        if float(getattr(blk, "coverage_ratio", 1.0)) < 0.5:
+            return True
+        conf = getattr(blk, "confidence_level", "high")
+        if conf in ("review_needed", "unassigned", ""):
+            return True
+        speaker = getattr(blk, "speaker", "")
+        if not speaker or speaker in ("Chưa xác định", "unassigned"):
+            return True
+        return False
+
+    @classmethod
+    def apply_decision_matrix(cls, blk: Any, visual_res: VisualVerificationResult) -> bool:
+        """
+        Áp dụng ma trận quyết định hợp nhất tín hiệu âm thanh và thị giác:
+        - CONFIRMED: nếu âm thanh cần rà soát -> nâng lên high, gỡ review_needed.
+        - CORRECTED: nếu âm thanh cần rà soát -> đổi sang nhãn thị giác, nâng lên high, gỡ review_needed.
+                     nếu âm thanh tin cậy cao -> giữ nguyên nhãn âm thanh gốc.
+        - VISUAL_ABSENT / INDISTINGUISHABLE: giữ nguyên nhãn và trạng thái âm thanh.
+        """
+        if getattr(blk, "is_speaker_locked", False):
+            return False
+
+        if hasattr(blk, "visual_status"):
+            blk.visual_status = visual_res.status.value
+        if hasattr(blk, "visual_reason"):
+            blk.visual_reason = visual_res.reason
+
+        status = visual_res.status
+        cur_conf = getattr(blk, "confidence_level", "high")
+        is_review_needed = (
+            getattr(blk, "review_needed", False)
+            or cur_conf in ("review_needed", "unassigned", "")
+            or getattr(blk, "speaker", "") in ("Chưa xác định", "unassigned", "")
+        )
+
+        if status == VisualVerificationStatus.CONFIRMED:
+            if is_review_needed:
+                blk.confidence_level = "high"
+                blk.review_needed = False
+                return True
+            return False
+
+        elif status == VisualVerificationStatus.CORRECTED:
+            if is_review_needed and visual_res.visual_speaker:
+                blk.speaker = visual_res.visual_speaker
+                blk.confidence_level = "high"
+                blk.review_needed = False
+                return True
+            # Nếu âm thanh vốn có độ tin cậy cao, ưu tiên giữ nguyên âm thanh gốc
+            return False
+
+        elif status in (VisualVerificationStatus.VISUAL_ABSENT, VisualVerificationStatus.INDISTINGUISHABLE):
+            return False
+
+        return False
+
+    @classmethod
+    def verify_video_speakers(
+        cls,
+        video_path: str,
+        subtitle_blocks: List[Any],
+        profiles: Optional[Dict[str, Any]] = None,
+        mode: str = "cartoon",
+        verify_all: bool = False,
+    ) -> Dict[int, VisualVerificationResult]:
+        """
+        Xác thực và điều chỉnh nhãn người nói qua hình ảnh video cho toàn bộ câu phụ đề.
+        """
+        if not video_path or not os.path.isfile(video_path) or not subtitle_blocks:
+            return {}
+
+        results: Dict[int, VisualVerificationResult] = {}
+        try:
+            cues_data = []
+            target_indices = []
+            speaker_anchor_counts: Dict[str, int] = {}
+
+            for idx, blk in enumerate(subtitle_blocks):
+                start_s = _parse_time_to_seconds(getattr(blk, "start_time", 0.0))
+                end_s = _parse_time_to_seconds(getattr(blk, "end_time", 0.0))
+                speaker = getattr(blk, "speaker", "")
+                conf = getattr(blk, "confidence_level", "high")
+                review_needed = getattr(blk, "review_needed", False)
+                coverage = float(getattr(blk, "coverage_ratio", 1.0))
+                is_locked = getattr(blk, "is_speaker_locked", False)
+
+                cue_info = {
+                    "id": idx,
+                    "index": getattr(blk, "index", idx + 1),
+                    "start_s": start_s,
+                    "end_s": end_s,
+                    "speaker": speaker,
+                    "confidence_level": conf,
+                    "review_needed": review_needed,
+                    "coverage_ratio": coverage,
+                    "is_speaker_locked": is_locked,
+                }
+                cues_data.append(cue_info)
+
+                if cls.should_verify_cue(blk, verify_all=verify_all):
+                    target_indices.append(idx)
+
+            if not target_indices:
+                return {}
+
+            # Chọn tối đa 5 câu mỏ neo tin cậy cao cho mỗi nhân vật âm thanh
+            anchor_indices = set()
+            for idx, c in enumerate(cues_data):
+                spk = c["speaker"]
+                if (
+                    spk
+                    and spk not in ("Chưa xác định", "unassigned")
+                    and c["confidence_level"] == "high"
+                    and not c["review_needed"]
+                    and c["coverage_ratio"] >= 0.5
+                ):
+                    cnt = speaker_anchor_counts.get(spk, 0)
+                    if cnt < 5 and len(anchor_indices) < 30:
+                        anchor_indices.add(idx)
+                        speaker_anchor_counts[spk] = cnt + 1
+
+            all_sample_indices = sorted(set(target_indices).union(anchor_indices))
+
+            effective_mode = mode
+            if effective_mode == "auto":
+                test_cues = all_sample_indices[:3]
+                real_person_hits = 0
+                cartoon_hits = 0
+                real_verifier = RealPersonVisualVerifier()
+                cartoon_verifier = CartoonAvatarVerifier()
+                for c_idx in test_cues:
+                    c = cues_data[c_idx]
+                    face_res = real_verifier.analyze_cue_faces(video_path, c["start_s"], c["end_s"], num_samples=3)
+                    if face_res.get("status") in ("single_active", "ambiguous"):
+                        real_person_hits += 1
+                    patch = cartoon_verifier.extract_cue_portrait_patch(video_path, c["start_s"], c["end_s"], num_samples=2)
+                    if patch is not None:
+                        cartoon_hits += 1
+                if real_person_hits > cartoon_hits:
+                    effective_mode = "real_person"
+                else:
+                    effective_mode = "cartoon"
+
+            if effective_mode == "cartoon":
+                cartoon_verifier = CartoonAvatarVerifier()
+                patches: Dict[int, np.ndarray] = {}
+                for c_idx in all_sample_indices:
+                    c = cues_data[c_idx]
+                    p = cartoon_verifier.extract_cue_portrait_patch(video_path, c["start_s"], c["end_s"], num_samples=3)
+                    if p is not None:
+                        patches[c_idx] = p
+
+                if not patches:
+                    for t_idx in target_indices:
+                        res = VisualVerificationResult(
+                            cue_index=t_idx,
+                            status=VisualVerificationStatus.VISUAL_ABSENT,
+                            reason="Không phát hiện ảnh chân dung tĩnh trong khung hình",
+                        )
+                        results[t_idx] = res
+                        cls.apply_decision_matrix(subtitle_blocks[t_idx], res)
+                    return results
+
+                cue_to_cluster, _ = cartoon_verifier.cluster_portrait_patches(patches)
+                cluster_map, cluster_reasons = cartoon_verifier.map_clusters_to_speakers(cue_to_cluster, cues_data)
+
+                for t_idx in target_indices:
+                    blk = subtitle_blocks[t_idx]
+                    cur_speaker = getattr(blk, "speaker", "")
+                    if t_idx not in cue_to_cluster:
+                        res = VisualVerificationResult(
+                            cue_index=t_idx,
+                            status=VisualVerificationStatus.VISUAL_ABSENT,
+                            reason="Không tìm thấy chân dung tĩnh trong khoảng thời gian câu thoại",
+                        )
+                    else:
+                        cid = cue_to_cluster[t_idx]
+                        mapped_speaker = cluster_map.get(cid)
+                        reason_str = cluster_reasons.get(cid, "")
+                        if mapped_speaker is None:
+                            res = VisualVerificationResult(
+                                cue_index=t_idx,
+                                status=VisualVerificationStatus.INDISTINGUISHABLE,
+                                cluster_id=cid,
+                                reason=reason_str or f"Cụm {cid} không thể phân biệt danh tính rõ ràng",
+                            )
+                        elif mapped_speaker == cur_speaker:
+                            res = VisualVerificationResult(
+                                cue_index=t_idx,
+                                status=VisualVerificationStatus.CONFIRMED,
+                                visual_speaker=mapped_speaker,
+                                cluster_id=cid,
+                                confidence=0.90,
+                                reason=f"Thị giác xác nhận nhân vật {mapped_speaker} từ cụm {cid}",
+                            )
+                        else:
+                            res = VisualVerificationResult(
+                                cue_index=t_idx,
+                                status=VisualVerificationStatus.CORRECTED,
+                                visual_speaker=mapped_speaker,
+                                cluster_id=cid,
+                                confidence=0.88,
+                                reason=f"Thị giác điều chỉnh từ {cur_speaker} sang {mapped_speaker} theo cụm {cid}",
+                            )
+                    results[t_idx] = res
+                    cls.apply_decision_matrix(blk, res)
+
+            else:  # "real_person"
+                real_verifier = RealPersonVisualVerifier()
+                face_crops: Dict[int, np.ndarray] = {}
+                cue_face_status: Dict[int, str] = {}
+
+                for c_idx in all_sample_indices:
+                    c = cues_data[c_idx]
+                    face_res = real_verifier.analyze_cue_faces(video_path, c["start_s"], c["end_s"], num_samples=6)
+                    st = face_res.get("status", "absent")
+                    cue_face_status[c_idx] = st
+                    if st == "single_active" and face_res.get("face_crop") is not None:
+                        face_crops[c_idx] = face_res["face_crop"]
+
+                cartoon_verifier = CartoonAvatarVerifier()
+                cue_to_cluster: Dict[int, int] = {}
+                cluster_map: Dict[int, Optional[str]] = {}
+                cluster_reasons: Dict[int, str] = {}
+                if face_crops:
+                    cue_to_cluster, _ = cartoon_verifier.cluster_portrait_patches(face_crops)
+                    cluster_map, cluster_reasons = cartoon_verifier.map_clusters_to_speakers(cue_to_cluster, cues_data)
+
+                for t_idx in target_indices:
+                    blk = subtitle_blocks[t_idx]
+                    cur_speaker = getattr(blk, "speaker", "")
+                    st = cue_face_status.get(t_idx, "absent")
+
+                    if st == "absent":
+                        res = VisualVerificationResult(
+                            cue_index=t_idx,
+                            status=VisualVerificationStatus.VISUAL_ABSENT,
+                            reason="Không phát hiện khuôn mặt nào đang nói trong khung hình",
+                        )
+                    elif st == "ambiguous":
+                        res = VisualVerificationResult(
+                            cue_index=t_idx,
+                            status=VisualVerificationStatus.INDISTINGUISHABLE,
+                            reason="Nhiều khuôn mặt cùng cử động phát âm tương đương nhau",
+                        )
+                    elif t_idx in cue_to_cluster:
+                        cid = cue_to_cluster[t_idx]
+                        mapped_speaker = cluster_map.get(cid)
+                        reason_str = cluster_reasons.get(cid, "")
+                        if mapped_speaker is None:
+                            res = VisualVerificationResult(
+                                cue_index=t_idx,
+                                status=VisualVerificationStatus.INDISTINGUISHABLE,
+                                cluster_id=cid,
+                                reason=reason_str or f"Cụm khuôn mặt {cid} không thể phân biệt rõ ràng",
+                            )
+                        elif mapped_speaker == cur_speaker:
+                            res = VisualVerificationResult(
+                                cue_index=t_idx,
+                                status=VisualVerificationStatus.CONFIRMED,
+                                visual_speaker=mapped_speaker,
+                                cluster_id=cid,
+                                confidence=0.90,
+                                reason=f"Thị giác xác nhận khuôn mặt người nói {mapped_speaker}",
+                            )
+                        else:
+                            res = VisualVerificationResult(
+                                cue_index=t_idx,
+                                status=VisualVerificationStatus.CORRECTED,
+                                visual_speaker=mapped_speaker,
+                                cluster_id=cid,
+                                confidence=0.88,
+                                reason=f"Thị giác điều chỉnh từ {cur_speaker} sang {mapped_speaker} theo khuôn mặt cụm {cid}",
+                            )
+                    else:
+                        res = VisualVerificationResult(
+                            cue_index=t_idx,
+                            status=VisualVerificationStatus.VISUAL_ABSENT,
+                            reason="Không trích xuất được khuôn mặt hợp lệ",
+                        )
+
+                    results[t_idx] = res
+                    cls.apply_decision_matrix(blk, res)
+
+            return results
+        except Exception as exc:
+            logger.warning("Lỗi trong quá trình kiểm chứng thị giác: %s. Giữ nguyên kết quả âm thanh.", exc)
+            return results
+
 
