@@ -1908,12 +1908,7 @@ class OmniVoiceInterface(ScrollArea):
         self.chk_visual_verify_all.setEnabled(self.chk_visual_verification.isChecked())
         diarize_options_row.addWidget(self.chk_visual_verify_all)
 
-        self.chk_visual_verification.toggled.connect(
-            lambda checked: (
-                self.combo_visual_mode.setEnabled(checked),
-                self.chk_visual_verify_all.setEnabled(checked),
-            )
-        )
+        self.chk_visual_verification.toggled.connect(self._on_visual_verification_toggled)
 
         diarize_options_row.addStretch(1)
         multi_voice_layout.addLayout(diarize_options_row)
@@ -6990,6 +6985,13 @@ class OmniVoiceInterface(ScrollArea):
     # TỰ ĐỘNG NHẬN DIỆN NHIỀU NGƯỜI NÓI & GÁN GIỌNG NHÂN VẬT
 
     # =========================================================================
+
+    def _on_visual_verification_toggled(self, checked: bool):
+        """Cập nhật trạng thái kích hoạt của các tùy chọn kiểm chứng thị giác phụ thuộc."""
+        if hasattr(self, "combo_visual_mode"):
+            self.combo_visual_mode.setEnabled(checked)
+        if hasattr(self, "chk_visual_verify_all"):
+            self.chk_visual_verify_all.setEnabled(checked)
 
     def _sync_visual_verification_config(self):
         """Đồng bộ trạng thái các điều khiển kiểm chứng thị giác vào cấu hình hệ thống."""

@@ -1296,6 +1296,42 @@ class SpeakerDiarizationCoordinator:
         self.allow_mock = allow_mock
         self.last_provider = ""
 
+    @staticmethod
+    def _sync_profiles_after_visual_verification(detected_profiles: dict, blocks: list) -> None:
+        """Đồng bộ lại số lượng câu thoại, thời lượng và thông tin mẫu giọng của các hồ sơ nhân vật sau kiểm chứng thị giác."""
+        counts = {}
+        durations = {}
+        high_confs = {}
+
+        for blk in blocks:
+            spk = getattr(blk, "speaker", "")
+            if not spk:
+                continue
+            counts[spk] = counts.get(spk, 0) + 1
+            st = _parse_time_to_seconds(getattr(blk, "start_time", 0))
+            et = _parse_time_to_seconds(getattr(blk, "end_time", 0))
+            durations[spk] = durations.get(spk, 0.0) + max(0.0, et - st)
+            conf = getattr(blk, "confidence_level", "")
+            if spk not in high_confs:
+                high_confs[spk] = []
+            high_confs[spk].append(1 if conf == ConfidenceLevel.HIGH.value else 0)
+
+        for spk, prof in list(detected_profiles.items()):
+            cnt = counts.get(spk, 0)
+            prof.utterance_count = cnt
+            prof.total_duration = durations.get(spk, 0.0)
+            conf_list = high_confs.get(spk, [])
+            prof.high_confidence_ratio = (sum(conf_list) / len(conf_list)) if conf_list else 0.0
+
+        for blk in blocks:
+            spk = getattr(blk, "speaker", "")
+            if spk in detected_profiles:
+                prof = detected_profiles[spk]
+                if getattr(prof, "source_audio_path", ""):
+                    blk.voice_ref_path = prof.source_audio_path
+                if not getattr(blk, "voice_instruct", ""):
+                    blk.voice_instruct = getattr(prof, "voice_instruct", "")
+
     def process_video_subtitles(
         self,
         video_path: str,
@@ -1789,15 +1825,10 @@ class SpeakerDiarizationCoordinator:
                         mode=vis_mode,
                         verify_all=vis_verify_all,
                     )
-                    # Đồng bộ lại thông tin mẫu giọng cho các câu thoại được cập nhật nhãn
-                    for blk in blocks:
-                        spk = getattr(blk, "speaker", "")
-                        if spk in detected_profiles:
-                            prof = detected_profiles[spk]
-                            if getattr(prof, "source_audio_path", ""):
-                                blk.voice_ref_path = prof.source_audio_path
-                            if not getattr(blk, "voice_instruct", ""):
-                                blk.voice_instruct = getattr(prof, "voice_instruct", "")
+                    # Đồng bộ lại thống kê hồ sơ và thông tin mẫu giọng sau kiểm chứng thị giác
+                    SpeakerDiarizationCoordinator._sync_profiles_after_visual_verification(
+                        detected_profiles, blocks
+                    )
                 except Exception as vis_err:
                     logger.warning("Không thể thực hiện kiểm chứng thị giác: %s. Giữ nguyên kết quả âm thanh.", vis_err)
 
