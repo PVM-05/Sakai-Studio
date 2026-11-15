@@ -2140,6 +2140,7 @@ class TTSEngine:
                 prefer_cuda=use_cuda,
                 temp_dir=self.voice_prompt_cache_dir,
                 clone_audio_path=clone_audio_for_samples or None,
+                source_video_path=video_path,
             )
             self.log(f"Nhận diện người nói hoàn tất bằng {coordinator.last_provider}.")
 

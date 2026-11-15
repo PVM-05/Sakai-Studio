@@ -1307,6 +1307,7 @@ class SpeakerDiarizationCoordinator:
         prefer_cuda: Optional[bool] = None,
         temp_dir: str = "",
         clone_audio_path: Optional[str] = None,
+        source_video_path: Optional[str] = None,
     ) -> Dict[str, SpeakerVoiceProfile]:
         """
         Nhận diện người nói dựa trên âm thanh WAV đã trích xuất và các mốc phụ đề.
@@ -1767,6 +1768,39 @@ class SpeakerDiarizationCoordinator:
                 exact_speakers=exact_speakers,
                 subtitle_blocks=blocks,
             )
+
+            # Kiểm chứng người nói qua thị giác (Giai đoạn 2)
+            from src.core.config import app_config
+            vis_verif_cfg = getattr(app_config, "mmoTTSVisualVerification", None)
+            if (
+                vis_verif_cfg
+                and getattr(vis_verif_cfg, "value", False)
+                and source_video_path
+                and os.path.isfile(source_video_path)
+            ):
+                try:
+                    from src.ai_engines.visual_speaker_verifier import VisualSpeakerVerifier
+                    vis_mode = getattr(getattr(app_config, "mmoTTSVisualMode", None), "value", "cartoon")
+                    vis_verify_all = getattr(getattr(app_config, "mmoTTSVisualVerifyAll", None), "value", False)
+                    VisualSpeakerVerifier.verify_video_speakers(
+                        video_path=source_video_path,
+                        subtitle_blocks=blocks,
+                        profiles=detected_profiles,
+                        mode=vis_mode,
+                        verify_all=vis_verify_all,
+                    )
+                    # Đồng bộ lại thông tin mẫu giọng cho các câu thoại được cập nhật nhãn
+                    for blk in blocks:
+                        spk = getattr(blk, "speaker", "")
+                        if spk in detected_profiles:
+                            prof = detected_profiles[spk]
+                            if getattr(prof, "source_audio_path", ""):
+                                blk.voice_ref_path = prof.source_audio_path
+                            if not getattr(blk, "voice_instruct", ""):
+                                blk.voice_instruct = getattr(prof, "voice_instruct", "")
+                except Exception as vis_err:
+                    logger.warning("Không thể thực hiện kiểm chứng thị giác: %s. Giữ nguyên kết quả âm thanh.", vis_err)
+
             return detected_profiles
         finally:
             close_speaker_session(session)
