@@ -33,9 +33,9 @@ if os.name == "nt":
                     pass
 
 try:
-    import torch
+    import torch as _torch_preload  # Nạp sẵn thư viện CUDA từ PyTorch cho ONNX Runtime
 except ImportError:
-    pass
+    _torch_preload = None
 
 try:
     import onnxruntime as ort

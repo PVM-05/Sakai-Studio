@@ -59,9 +59,9 @@ class SubtitleDetect:
     # 采样间隔，根据视频帧率在 _init_sample_step 中自适应设置
     SAMPLE_STEP = 3
 
-    def __init__(self, video_path, sub_areas=[]):
+    def __init__(self, video_path, sub_areas=None):
         self.video_path = video_path
-        self.sub_areas = sub_areas
+        self.sub_areas = [] if sub_areas is None else sub_areas
         self._init_sample_step()
 
     def _init_sample_step(self):
@@ -123,7 +123,6 @@ class SubtitleDetect:
         else:
             # PaddleX (PP-OCRv5 Mobile hoặc Server)
             from src.ai_engines.paddle_compat import build_paddleocr
-            from src.core.tools.model_config import ModelConfig
             model_config = ModelConfig()
             
             paddle_engine = build_paddleocr(

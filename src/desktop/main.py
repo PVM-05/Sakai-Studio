@@ -20,7 +20,6 @@ warnings.filterwarnings('ignore', category=UserWarning, module='.*onnxruntime.*'
 warnings.filterwarnings('ignore', message='.*Unsupported Windows version.*')
 import configparser
 import cv2
-import os
 os.environ['OPENCV_FFMPEG_CAPTURE_OPTIONS'] = 'hwaccel;auto'
 import multiprocessing
 from PySide6.QtCore import Qt, QTranslator

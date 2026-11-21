@@ -1,3 +1,6 @@
+import sys
+
+
 def _safe_print(msg: str):
     try:
         print(msg)

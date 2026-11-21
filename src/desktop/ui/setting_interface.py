@@ -13,17 +13,20 @@ from PySide6.QtCore import Qt
 from src.core.config import config, tr, HARDWARD_ACCELERATION_OPTION
 from src.core.tools.constant import InpaintMode, SubtitleDetectMode
 
+
+def get_idx(val, options):
+    try:
+        return list(options).index(val)
+    except Exception:
+        return 0
+
+
 class SettingInterface(QtWidgets.QVBoxLayout):
 
     def __init__(self, parent=None):
         super().__init__()
         self.setContentsMargins(0, 0, 0, 0)
         self.setSpacing(12)
-        
-        # Helper to safely map config values to combo index
-        def get_idx(val, options):
-            try: return list(options).index(val)
-            except: return 0
             
         def create_label(text):
             label = BodyLabel(text, parent)
@@ -239,16 +242,6 @@ class SettingInterface(QtWidgets.QVBoxLayout):
 
         self.addStretch(1)
 
-    def _on_open_advanced_settings(self):
-        w = self.parentWidget()
-        while w and not hasattr(w, 'advancedSettingInterface'):
-            w = w.parentWidget()
-        if w and hasattr(w, 'advancedSettingInterface'):
-            w.switchTo(w.advancedSettingInterface)
-
-    def set_inpaint_mode_enabled(self, enabled):
-        self.inpaint_combo.setEnabled(enabled)
-
     def _on_choose_save_directory(self):
 
         folder = QtWidgets.QFileDialog.getExistingDirectory(
@@ -332,8 +325,9 @@ class SettingInterface(QtWidgets.QVBoxLayout):
                 gpu_title = "GPU CUDA Detected"
 
         gpu_content = f"Chế độ: {performance_tier} | Cấu hình: ProPainter: {max_load_pp} frames, STTN: {max_load_sttn} frames."
-        self.gpu_info_card.setTitle(gpu_title)
-        self.gpu_info_card.setContent(gpu_content)
+        if hasattr(self, 'gpu_info_card'):
+            self.gpu_info_card.setTitle(gpu_title)
+            self.gpu_info_card.setContent(gpu_content)
 
         # Cảnh báo VRAM nếu chạy Tracking + ProPainter trên máy yếu
         is_moving_tracking = getattr(config, 'movingSubtitleTracking', None) and config.movingSubtitleTracking.value
@@ -400,11 +394,16 @@ class SettingInterface(QtWidgets.QVBoxLayout):
             self.ocr_language_combo.blockSignals(True)
             current_ocr_idx = self.ocr_language_combo.currentIndex()
             self.ocr_language_combo.clear()
-            self.ocr_language_combo.addItems([list(tr['OcrLanguage'].values())[i] for i, _ in enumerate(config.ocrLanguage.validator.options)])
+            if 'OcrLanguage' in tr:
+                ocr_items = [list(tr['OcrLanguage'].values())[i] for i, _ in enumerate(config.ocrLanguage.validator.options)]
+            else:
+                ocr_items = ["Tự động phát hiện", "Tiếng Việt", "Tiếng Anh", "Tiếng Trung", "Tiếng Nhật", "Tiếng Hàn"]
+            self.ocr_language_combo.addItems(ocr_items)
             self.ocr_language_combo.setCurrentIndex(current_ocr_idx)
             self.ocr_language_combo.blockSignals(False)
         
-        self.gpu_info_card.setToolTip(tr["Setting"].get("GpuInfoTooltip", "GPU information"))
+        if hasattr(self, 'gpu_info_card'):
+            self.gpu_info_card.setToolTip(tr["Setting"].get("GpuInfoTooltip", "GPU information"))
         self.update_gpu_info()
 
         # Cập nhật lại tự động xuống dòng sau khi đổi ngôn ngữ
@@ -418,8 +417,6 @@ class SettingInterface(QtWidgets.QVBoxLayout):
 
     def _on_inpaint_mode_changed(self, idx):
         try:
-            import json
-            from pathlib import Path
             from src.core.config import config as main_cfg
             main_cfg.save()
 

@@ -7,7 +7,11 @@ import tempfile
 import unittest
 import cv2
 import numpy as np
-from PySide6.QtWidgets import QApplication
+try:
+    import torch  # Nạp trước PySide6 để tránh shibokensupport quét mã nguồn toàn bộ torch
+except ImportError:
+    torch = None
+from PySide6.QtWidgets import QApplication, QWidget
 from PySide6.QtCore import Qt, QUrl, QMimeData, QPointF
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 
@@ -65,10 +69,16 @@ class TestUIDragDropAndFeatures(unittest.TestCase):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def test_setting_interface_instantiation_without_parent(self):
-        """Xác minh SettingInterface có thể khởi tạo an toàn với parent=None."""
+        """Xác minh SettingInterface có thể khởi tạo và cập nhật ngôn ngữ an toàn với parent=None."""
         from src.desktop.ui.setting_interface import SettingInterface
+        host = QWidget()
         setting_layout = SettingInterface(parent=None)
+        host.setLayout(setting_layout)
         self.assertIsNotNone(setting_layout)
+        setting_layout.mask_type_combo.setCurrentIndex(-1)
+        setting_layout.retranslateUi()
+        self.assertGreaterEqual(setting_layout.mask_type_combo.currentIndex(), 0)
+        host.close()
 
     def test_main_window_language_file_path(self):
         """Xác minh translation_file trong main.py trỏ đúng vào thư mục src/core/interface/."""
@@ -76,18 +86,23 @@ class TestUIDragDropAndFeatures(unittest.TestCase):
         import src.core.config as cfg
 
         main_win = MainWindow()
-        core_interface_dir = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "src",
-            "core",
-            "interface",
-        )
-        self.assertTrue(os.path.isdir(core_interface_dir))
-        vi_ini = os.path.join(core_interface_dir, "vi.ini")
-        self.assertTrue(os.path.isfile(vi_ini))
+        try:
+            if hasattr(main_win, "check_update_timer") and main_win.check_update_timer.isActive():
+                main_win.check_update_timer.stop()
+            core_interface_dir = os.path.join(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                "src",
+                "core",
+                "interface",
+            )
+            self.assertTrue(os.path.isdir(core_interface_dir))
+            vi_ini = os.path.join(core_interface_dir, "vi.ini")
+            self.assertTrue(os.path.isfile(vi_ini))
 
-        # Kiểm tra gọi change_language không gặp exception
-        main_win.change_language("vi")
+            # Kiểm tra gọi change_language không gặp exception
+            main_win.change_language("vi")
+        finally:
+            main_win.close()
 
     def test_home_interface_drag_and_drop_video(self):
         """Xác minh kéo thả video vào HomeInterface sẽ tự động nạp video và thêm vào danh sách tác vụ."""

@@ -1,60 +1,32 @@
 ---
 name: video-ai-engineering
-description: Kích hoạt khi làm việc với các mô hình AI (LaMa, STTN, ProPainter, SAM2), xử lý OCR, FFmpeg, CUDA và kiến trúc video pipeline của Sakai Studio.
+description: Kích hoạt khi làm việc với các mô hình AI như LaMa, STTN, ProPainter, SAM2, xử lý OCR, FFmpeg, CUDA và kiến trúc luồng xử lý video của Sakai Studio.
 ---
 
-# Video AI Engineering (Sakai Studio)
+# Kỹ thuật Xử lý Video và Trí tuệ Nhân tạo
 
-Kỹ năng này cung cấp hướng dẫn và ngữ cảnh chuyên sâu để làm việc với pipeline xử lý video, quản lý luồng dữ liệu đồ hoạ và các mô hình AI trong Sakai Studio.
+## 1. Kiến trúc Luồng Dữ liệu Video
+- **Luồng chính:** Video đầu vào -> Trích xuất khung hình và âm thanh qua FFmpeg/OpenCV -> Nhận diện OCR và bám đuổi chuyển động -> Tạo mặt nạ -> Phục hồi nền -> Ghép âm thanh qua FFmpeg -> Video đầu ra.
+- **Đường dẫn mã nguồn thực tế:**
+  - `src/core/main.py` và `src/core/processor.py`: Quản lý luồng thực thi phục hồi nền (`video_inpaint`, `sttn_auto_mode`, `propainter_mode`) và kiểm định chất lượng đầu ra (`src/core/quality.py`).
+  - `src/core/tools/object_tracker.py`: Bám đuổi chuyển động kết hợp CSRT, đối chiếu mẫu và SAM 2.
+  - `src/core/tools/subtitle_detect.py`: Nhận diện vùng văn bản qua RapidOCR ONNX và PaddleOCR.
+  - `src/ai_engines/inpaint/`: Chứa các bộ điều hợp mô hình phục hồi nền LaMa, STTN, ProPainter và OpenCV.
 
-## 1. Kiến trúc Pipeline Xử Lý Video (Architecture)
-- **Luồng dữ liệu chính:** `Video Đầu Vào` -> `Trích xuất Khung Hình/Audio (FFmpeg/OpenCV)` -> `Nhận diện (OCR/Tracking)` -> `Tạo Mask` -> `Phục hồi nền (Inpaint)` -> `Ghép Audio (FFmpeg)` -> `Video Đầu Ra`.
-- **Thành phần chính:**
-  - `backend/main.py`: Quản lý luồng thực thi chính của quá trình inpaint (`video_inpaint`, `sttn_auto_mode`, `propainter_mode`).
-  - `backend/tools/object_tracker.py`: Quản lý bám đuổi chuyển động (CSRT Hybrid, SAM 2).
-  - `backend/tools/subtitle_detect.py`: Quản lý nhận diện văn bản (OCR).
-  - `backend/inpaint/`: Thư mục chứa các adapter cho mô hình phục hồi nền (LaMa, STTN, ProPainter, OpenCV).
+## 2. Đặc tính Mô hình và Giới hạn 6 GB Bộ nhớ Đồ họa
+- **LaMa:** Xử lý theo từng khung hình, tốc độ nhanh, ưu tiên khi vùng mặt nạ thay đổi hình dạng liên tục.
+- **STTN:** Xử lý không gian-thời gian trên chuỗi khung hình lân cận (`STTN_AUTO` theo vùng OCR, `STTN_DET` theo hộp tĩnh). Phải chia đoạn theo `clip_gap` để tránh tràn bộ nhớ.
+- **ProPainter:** Dùng luồng quang học RAFT chất lượng cao nhất nhưng tiêu tốn nhiều bộ nhớ đồ họa; bắt buộc tự động giảm độ phân giải hoặc chia nửa lô xử lý khi phát hiện thiếu bộ nhớ trên card 6 GB.
+- **SAM 2:** Nén mặt nạ nhị phân trên RAM bằng `np.packbits`, chạy `bfloat16` trên GPU NVIDIA.
 
-## 2. Đặc Tính Các Mô Hình AI
-### A. Inpainting (Phục hồi nền)
-- **LaMa (Large Mask Inpainting):**
-  - *Đặc điểm:* Tốc độ siêu nhanh, phù hợp cho xử lý theo từng frame (per-frame inpainting). Rất tốt khi vùng mask liên tục thay đổi hình dáng (như logo xoay, phóng to).
-  - *Sử dụng:* Được ưu tiên tự động kích hoạt trong tính năng "Xóa logo di chuyển".
-- **STTN (Spatio-Temporal Transformer Network):**
-  - *Đặc điểm:* Xử lý theo không gian và thời gian (dựa trên chuỗi frame lân cận). Giữ được sự liền mạch của background khi video chuyển động.
-  - *Phân loại:* `STTN_AUTO` (áp dụng mask theo vùng chữ OCR phát hiện) và `STTN_DET` (áp dụng mask tĩnh cho toàn bộ hộp khoanh).
-  - *Giới hạn:* Phải cắt video thành các chunk (clip_gap) để tránh tràn bộ nhớ.
-- **ProPainter:**
-  - *Đặc điểm:* Chất lượng hoàn thiện cao nhất hiện tại, dùng Optical Flow (RAFT) để khôi phục vùng nền phức tạp.
-  - *Rủi ro:* Rất ngốn VRAM. Nguy cơ cao gây Out of Memory (OOM) nếu cấu hình hệ thống VRAM < 6GB hoặc set `MaxLoadNum` quá cao.
+## 3. Quy tắc An toàn Tài nguyên, OpenCV và PySide6
+- **Thứ tự nạp thư viện:** Trong các tệp giao diện và kiểm thử có dùng cả `torch` và `PySide6`, luôn nạp `import torch` trước `from PySide6 ...` để tránh `shibokensupport` quét mã nguồn toàn bộ `torch` gây trễ 30-45 giây.
+- **Giải phóng bộ nhớ đồ họa:** Tuân thủ chạy tuần tự từng mô hình nặng; sau mỗi giai đoạn phải xóa tham chiếu `del`, gọi `gc.collect()` và `torch.cuda.empty_cache()`.
+- **OpenCV nhảy khung hình:** Bắt buộc tắt tăng tốc phần cứng (`cv2.VIDEO_ACCELERATION_NONE`) khi mở `cv2.VideoCapture` cho tác vụ nhảy hoặc lùi khung hình liên tục để tránh sập bộ giải mã phần cứng FFmpeg.
+- **Âm thanh:** Tách và ghép âm thanh hoàn toàn bằng `FFmpeg` ở bước cuối cùng để bảo toàn đồng bộ hình-tiếng.
 
-### B. Tracking & Segmentation
-- **SAM 2 (Segment Anything Model 2):**
-  - *Đặc điểm:* Bám sát viền pixel chính xác thay vì hộp chữ nhật.
-  - *Tối ưu hóa:* Dữ liệu mask được nén trên RAM bằng `np.packbits` thành dạng nhị phân, tiết kiệm GB I/O đọc/ghi.
-  - *Yêu cầu:* Tối ưu cho NVIDIA GPU, tự động sử dụng `bfloat16`.
-- **ObjectTracker (RobustWatermarkTracker):**
-  - *Đặc điểm:* Hybrid tracking (Template Matching + CSRT) làm phương án dự phòng mặc định.
-  - *Anti-drift:* Sử dụng đối chiếu mẫu gốc (original_template) liên tục để chống hiện tượng bám nhầm vào nền video.
-
-### C. OCR
-- Các kết quả nhận diện rời rạc trong cùng một vùng khoanh (sub_areas) sẽ được tự động gộp (merge) lại thành một hộp lớn (Bounding Box) duy nhất nếu dùng để tracking.
-
-## 3. Quản Lý Tài Nguyên & CUDA
-- **CUDA / Tensor Cores:** Tự động kích hoạt TF32 (`torch.backends.cuda.matmul.allow_tf32 = True`) cho dòng card NVIDIA RTX 30/40 Series trở lên để tối đa hóa tốc độ.
-- **Tràn Bộ Nhớ (OOM):** 
-  - Các pipeline phân luồng xử lý cần dọn dẹp biến tạm liên tục (`del`, `gc.collect()`).
-  - Khi đọc tiến/lùi (Backward tracking), xử lý theo mô hình Chunk-based, đưa frame ra khỏi list bằng `pop()` sau khi dùng xong để giải phóng RAM tức thì.
-
-## 4. Xử Lý Đa Phương Tiện (FFmpeg & OpenCV)
-- **OpenCV HW Acceleration:** 
-  - Bắt buộc phải tắt HW Acceleration (`cv2.VIDEO_ACCELERATION_NONE`) khi gọi `VideoCapture` cho tác vụ nhảy frame liên tục (như Backward Tracking) để tránh lỗi crash FFmpeg HW Decoder Pool.
-- **Xử lý Âm thanh:** Giao phó toàn bộ cho `FFmpeg`. Xử lý hình ảnh riêng biệt, rồi muxing (ghép) vào sau cùng để đảm bảo không lệch đồng bộ (A/V sync).
-
-## 5. Bảng Kiểm Tra (Checklist)
-Khi sửa lỗi hoặc thêm tính năng liên quan đến xử lý Video/AI, bắt buộc phải duyệt qua:
-- [ ] Tính năng mới có cảnh báo người dùng về phần cứng yếu không (Ví dụ: Cảnh báo VRAM)?
-- [ ] Nếu là tác vụ nền (Background Thread), nó có kiểm tra biến cờ (cancel flag) để dừng khẩn cấp không?
-- [ ] Có đảm bảo dọn rác bộ nhớ (`gc.collect()`) sau khi tải hoặc hoàn thành chuỗi inference không?
-- [ ] Các loại dữ liệu mask (4-tuple box tĩnh, SAM2 packed nhị phân) có được hàm `get_mask()` trong `main.py` hỗ trợ tương thích ngược không?
-- [ ] Giao diện (UI) phản hồi trạng thái mô hình rõ ràng bằng tiếng Việt không có lỗi hiển thị?
+## 4. Danh sách Kiểm tra trước khi Hoàn tất
+- [ ] Tuân thủ giới hạn 6 GB bộ nhớ đồ họa, có cơ chế thu hồi bộ nhớ và dự phòng khi thiếu tài nguyên.
+- [ ] Luồng chạy nền có kiểm tra cờ hủy để dừng tức thì và giải phóng tiến trình con qua `ProcessManager`.
+- [ ] Tương thích ngược với cả mặt nạ hộp 4 tọa độ, đa giác và mặt nạ nén nhị phân SAM 2.
+- [ ] Văn bản hiển thị và thông báo lỗi trên giao diện sử dụng 100% tiếng Việt chuẩn mực.

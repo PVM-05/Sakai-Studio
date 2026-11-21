@@ -808,7 +808,7 @@ def export_html_command(
     metavar='NAME',
     default='$VIDEO_NAME-Scenes.csv',
     type=click.STRING,
-    help='Filename format to use for the scene list CSV file. You can use the $VIDEO_NAME macro in the file name. Note that you may have to wrap the name using single quotes or use escape characters (e.g. -f=\$VIDEO_NAME-Scenes.csv).%s'
+    help=r'Filename format to use for the scene list CSV file. You can use the $VIDEO_NAME macro in the file name. Note that you may have to wrap the name using single quotes or use escape characters (e.g. -f=\$VIDEO_NAME-Scenes.csv).%s'
     % (USER_CONFIG.get_help_string('list-scenes', 'filename')),
 )
 @click.option(
@@ -946,7 +946,7 @@ def split_video_command(
     args: Optional[str],
     mkvmerge: bool,
 ):
-    """Split input video using ffmpeg or mkvmerge.
+    r"""Split input video using ffmpeg or mkvmerge.
 
 Examples:
 
@@ -1089,7 +1089,7 @@ def save_images_command(
     height: Optional[int],
     width: Optional[int],
 ):
-    """Create images for each detected scene.
+    r"""Create images for each detected scene.
 
 Images can be resized
 

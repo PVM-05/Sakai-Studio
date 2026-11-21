@@ -338,7 +338,6 @@ class ExternalDiarizationVerifier:
 
         pipeline = None
         try:
-            import gc
             import torch
             from pyannote.audio import Pipeline  # type: ignore
 
@@ -445,7 +444,6 @@ class ExternalDiarizationVerifier:
         finally:
             if pipeline is not None:
                 del pipeline
-            import gc
             gc.collect()
             try:
                 import torch

@@ -1014,7 +1014,7 @@ class _ProgressBarCanvas(QWidget):
         self.owner = owner
 
     def paintEvent(self, event):
-        from PySide6.QtGui import QPainter, QColor, QPainterPath
+        from PySide6.QtGui import QColor
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
 

@@ -24,7 +24,7 @@ import json
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional, Any, Dict, Union, Tuple
+from typing import List, Optional, Any, Dict, Set, Union, Tuple
 
 import numpy as np
 import soundfile as sf

@@ -17,7 +17,6 @@ import os
 from string import Template
 import time
 from typing import Dict, List, Tuple, Optional
-from string import Template
 
 from scenedetect.detectors import AdaptiveDetector
 from scenedetect.frame_timecode import FrameTimecode

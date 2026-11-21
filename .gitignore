@@ -105,6 +105,7 @@ scratch/
 .ai/
 .gemini/
 
-# Superpowers SDD artifacts
+# Superpowers SDD & Graphify artifacts
 .superpowers/
+graphify-out/
 

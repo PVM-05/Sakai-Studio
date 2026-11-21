@@ -2091,7 +2091,6 @@ class ProSubtitleRemover:
                                         for f_i in range(f_start, f_end + 1):
                                             self._srt_entries.append((f_i, text))
                             if w_dir and os.path.exists(w_dir):
-                                import shutil
                                 shutil.rmtree(w_dir, ignore_errors=True)
                         except Exception as exc:
                             logger.warning(f"Automatic Whisper Speech-to-Text export failed: {exc}", exc_info=True)
