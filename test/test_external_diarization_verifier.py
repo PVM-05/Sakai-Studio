@@ -6,6 +6,15 @@ from src.ai_engines.speaker_diarization import ExternalDiarizationVerifier
 from src.core.config import app_config
 
 
+@pytest.fixture(autouse=True)
+def _restore_deep_diarization_config():
+    orig = app_config.mmoTTSDeepDiarization.value
+    try:
+        yield
+    finally:
+        app_config.mmoTTSDeepDiarization.value = orig
+
+
 class DummyBlock:
     def __init__(self, start_time="00:00:01,000", end_time="00:00:04,000", speaker="spk_0", speaker_id="spk_0"):
         self.start_time = start_time

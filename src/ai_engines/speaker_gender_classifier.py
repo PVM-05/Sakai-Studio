@@ -283,7 +283,7 @@ class SpeakerGenderClassifier:
             channel_conflict = abs(p_emb - p_ac) > 0.45
             # Trong vùng giao thoa nhạy cảm thanh điệu 155 - 195 Hz, tăng trọng số của vector CAM++
             if 155.0 <= f0_base <= 195.0:
-                w_emb = 0.62
+                w_emb = 0.60
             else:
                 w_emb = 0.35
             p_female = w_emb * p_emb + (1.0 - w_emb) * p_ac

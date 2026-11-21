@@ -81,7 +81,7 @@ Tài liệu này quy định kiến trúc, mô hình toán học, giao diện l�
    - Cung cấp lớp `SpeakerGenderClassifier` với các phương thức tĩnh:
      - `extract_representative_embedding(embedding=None, prototypes=None) -> Optional[np.ndarray]`
      - `predict_from_embedding(embedding: np.ndarray) -> float`
-     - `predict_from_acoustics(f0_list: List[float], centroid: float, iqr_f0: float, band_energies: Optional[np.ndarray]) -> Tuple[float, float]`
+     - `predict_from_acoustics(f0_list: List[float], centroid: float, iqr_f0: float, band_energies: Optional[np.ndarray]) -> Tuple[float, float, float]`
      - `classify(f0_list, centroid=1500.0, iqr_f0=15.0, band_energies=None, allow_child=None, embedding=None, prototypes=None) -> Dict[str, Any]`
 2. **`src/ai_engines/speaker_diarization.py`:**
    - Khi xây dựng `profile.prototypes` trong `SpeakerDiarizationCoordinator.process_video_subtitles`, tính thêm vector trung bình chuẩn hóa L2 `profile.prototypes["mean"]` từ tất cả các đoạn thoại tin cậy của nhân vật.

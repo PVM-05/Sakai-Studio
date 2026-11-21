@@ -1336,6 +1336,8 @@ class SpeakerDiarizationCoordinator:
                     if not hasattr(prof, "prototypes") or prof.prototypes is None:
                         prof.prototypes = {}
                     prof.prototypes["mean"] = (mean_vec / norm_v).astype(np.float32)
+            elif block_embeddings is not None and cnt == 0 and hasattr(prof, "prototypes") and isinstance(prof.prototypes, dict):
+                prof.prototypes.pop("mean", None)
 
         for blk in blocks:
             spk = getattr(blk, "speaker", "")
