@@ -2210,6 +2210,7 @@ class TTSEngine:
                     iqr_f0=iqr_val,
                     band_energies=band_arr,
                     allow_child=False,
+                    prototypes=prof_data.get("prototypes") or getattr(prof, "prototypes", None),
                 )
 
                 # Nhận diện phương ngữ tiếng Việt từ phụ đề của nhân vật
@@ -4407,13 +4408,8 @@ class VoiceRecommendationEngine:
 
 class AcousticClassifier:
     """
-    Bộ phân loại âm học đa chiều (Multi-Feature Acoustic Classifier).
-    Tách biệt độc lập hoàn toàn giữa Giới tính (gender) và Nhóm tuổi (age_group).
-    Phân tích kết hợp F0 median, F0 IQR/variance, Trọng tâm phổ (Spectral Centroid)
-    và 8 dải năng lượng âm sắc để phân biệt chính xác:
-    - Giọng nữ trầm vs Giọng nam cao ở vùng giao thoa (155 - 190 Hz)
-    - Giọng trẻ em (F0 > 250 Hz + centroid cao) tách bạch giới tính
-    - Giọng người già / trung niên / thanh niên / thiếu niên
+    Bộ phân loại âm học đa chiều kết hợp học máy trên vector CAM++ 192 chiều (Giai đoạn 3).
+    Tách biệt độc lập giữa Giới tính và Nhóm tuổi, ủy quyền tính toán cho SpeakerGenderClassifier.
     """
 
     @classmethod
@@ -4424,117 +4420,20 @@ class AcousticClassifier:
         iqr_f0: float = 15.0,
         band_energies: Optional[np.ndarray] = None,
         allow_child: Optional[bool] = None,
+        embedding: Optional[np.ndarray] = None,
+        prototypes: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        if not f0_list:
-            return {
-                "gender": "male",
-                "gender_confidence": 0.5,
-                "age_group": "young_adult",
-                "pitch_level": "moderate",
-                "pitch_hz": 150.0,
-                "style_tag": "natural",
-                "review_needed": False,
-            }
+        from src.ai_engines.speaker_gender_classifier import SpeakerGenderClassifier
 
-        median_f0 = float(np.median(f0_list))
-        pitch_hz = round(median_f0, 1)
-
-        # Tính tỷ lệ năng lượng dải thấp (100-450Hz: trầm) so với dải cao (1500-3800Hz: thanh/sáng)
-        low_high_ratio = 1.0
-        if band_energies is not None and len(band_energies) >= 8:
-            low_energy = float(np.sum(band_energies[0:2]))
-            high_energy = float(np.sum(band_energies[5:8])) + 1e-6
-            low_high_ratio = low_energy / high_energy
-
-        # 1. Phát hiện Giọng Trẻ Em (Child)
-        if allow_child is None:
-            is_child = (median_f0 >= 250.0 and centroid > 2350.0) or (median_f0 >= 285.0)
-        elif allow_child is True:
-            is_child = (median_f0 >= 240.0 and centroid > 2000.0) or (median_f0 >= 265.0)
-        else:
-            is_child = False
-
-        if is_child:
-            age_group = "child"
-            pitch_level = "very_high" if median_f0 > 275.0 else "high"
-            style_tag = "hoat_hinh"
-            if low_high_ratio < 0.9 or centroid > 2300.0:
-                gender = "female"
-            else:
-                gender = "male"
-            gender_confidence = 0.70
-            return {
-                "gender": gender,
-                "gender_confidence": gender_confidence,
-                "age_group": age_group,
-                "pitch_level": pitch_level,
-                "pitch_hz": pitch_hz,
-                "style_tag": style_tag,
-                "review_needed": True,
-            }
-
-        # 2. Phân loại Giới tính cho Người lớn (Adult Gender Classification)
-        # Giọng nam tiếng Việt có thể đạt 165 Hz khi nói câu hỏi hoặc thanh điệu cao (dấu sắc/ngã)
-        if median_f0 < 165.0:
-            gender = "male"
-            gender_confidence = min(0.98, 0.82 + (165.0 - median_f0) / 100.0)
-        elif median_f0 > 185.0:
-            gender = "female"
-            gender_confidence = min(0.98, 0.82 + (median_f0 - 185.0) / 100.0)
-        else:
-            # Vùng giao thoa F0 165 - 185 Hz:
-            # Chỉ coi là nữ khi thiếu hụt năng lượng lồng ngực (low_high_ratio <= 1.15) VÀ trọng tâm phổ thanh sáng (> 1650 Hz)
-            if centroid >= 1650.0 and low_high_ratio <= 1.15:
-                gender = "female"
-            else:
-                gender = "male"
-            gender_confidence = 0.70
-
-        # 3. Phân loại Nhóm tuổi cho Người lớn (Adult Age Group Classification)
-        if gender == "male":
-            if (median_f0 < 105.0 and centroid < 1000.0) or (median_f0 < 95.0 and iqr_f0 > 25.0):
-                age_group = "elderly"
-                pitch_level = "very_low"
-                style_tag = "ke_chuyen"
-            elif median_f0 < 120.0 and (centroid < 1300.0 or iqr_f0 > 22.0):
-                age_group = "middle_aged"
-                pitch_level = "low"
-                style_tag = "ke_chuyen"
-            elif centroid > 1900.0 and iqr_f0 > 22.0 and median_f0 > 155.0:
-                age_group = "teenager"
-                pitch_level = "high"
-                style_tag = "soi_noi"
-            else:
-                age_group = "young_adult"
-                pitch_level = "low" if median_f0 < 120.0 else ("high" if median_f0 > 155.0 else "moderate")
-                style_tag = "thuyet_minh"
-        else:  # female
-            if (median_f0 < 165.0 and centroid < 1300.0) or (median_f0 < 155.0 and iqr_f0 > 25.0):
-                age_group = "elderly"
-                pitch_level = "low"
-                style_tag = "ke_chuyen"
-            elif median_f0 < 185.0 and (centroid < 1600.0 or iqr_f0 > 20.0):
-                age_group = "middle_aged"
-                pitch_level = "low"
-                style_tag = "ke_chuyen"
-            elif centroid > 2100.0 and iqr_f0 > 22.0 and median_f0 > 225.0:
-                age_group = "teenager"
-                pitch_level = "high"
-                style_tag = "soi_noi"
-            else:
-                age_group = "young_adult"
-                pitch_level = "high" if median_f0 > 215.0 else "moderate"
-                style_tag = "tam_su"
-
-        return {
-            "gender": gender,
-            "gender_confidence": round(gender_confidence, 2),
-            "age_group": age_group,
-            "pitch_level": pitch_level,
-            "pitch_hz": pitch_hz,
-            "style_tag": style_tag,
-            "review_needed": gender_confidence < 0.80,
-        }
+        return SpeakerGenderClassifier.classify(
+            f0_list=f0_list,
+            centroid=centroid,
+            iqr_f0=iqr_f0,
+            band_energies=band_energies,
+            allow_child=allow_child,
+            embedding=embedding,
+            prototypes=prototypes,
+        )
 
 
 class VietnameseAccentClassifier:

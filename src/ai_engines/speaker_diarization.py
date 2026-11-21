@@ -1295,13 +1295,18 @@ class SpeakerDiarizationCoordinator:
         self.last_provider = ""
 
     @staticmethod
-    def _sync_profiles_after_visual_verification(detected_profiles: dict, blocks: list) -> None:
-        """Đồng bộ lại số lượng câu thoại, thời lượng và thông tin mẫu giọng của các hồ sơ nhân vật sau kiểm chứng thị giác."""
+    def _sync_profiles_after_visual_verification(
+        detected_profiles: dict,
+        blocks: list,
+        block_embeddings: Optional[Dict[int, np.ndarray]] = None,
+    ) -> None:
+        """Đồng bộ lại số lượng câu thoại, thời lượng, vector trung bình và thông tin mẫu giọng của các hồ sơ nhân vật sau kiểm chứng thị giác."""
         counts = {}
         durations = {}
         high_confs = {}
+        spk_embs: Dict[str, List[np.ndarray]] = {}
 
-        for blk in blocks:
+        for idx, blk in enumerate(blocks):
             spk = getattr(blk, "speaker", "")
             if not spk:
                 continue
@@ -1313,6 +1318,10 @@ class SpeakerDiarizationCoordinator:
             if spk not in high_confs:
                 high_confs[spk] = []
             high_confs[spk].append(1 if conf == ConfidenceLevel.HIGH.value else 0)
+            if block_embeddings and idx in block_embeddings:
+                emb_val = block_embeddings[idx]
+                if emb_val is not None and isinstance(emb_val, np.ndarray) and emb_val.size > 0:
+                    spk_embs.setdefault(spk, []).append(emb_val)
 
         for spk, prof in list(detected_profiles.items()):
             cnt = counts.get(spk, 0)
@@ -1320,6 +1329,13 @@ class SpeakerDiarizationCoordinator:
             prof.total_duration = durations.get(spk, 0.0)
             conf_list = high_confs.get(spk, [])
             prof.high_confidence_ratio = (sum(conf_list) / len(conf_list)) if conf_list else 0.0
+            if spk in spk_embs and spk_embs[spk]:
+                mean_vec = np.mean(np.stack(spk_embs[spk], axis=0), axis=0).astype(np.float32)
+                norm_v = float(np.linalg.norm(mean_vec))
+                if norm_v > 1e-12:
+                    if not hasattr(prof, "prototypes") or prof.prototypes is None:
+                        prof.prototypes = {}
+                    prof.prototypes["mean"] = (mean_vec / norm_v).astype(np.float32)
 
         for blk in blocks:
             spk = getattr(blk, "speaker", "")
@@ -1672,6 +1688,11 @@ class SpeakerDiarizationCoordinator:
                         profile.prototypes["low_energy"] = embeddings[low_pos]
                         profile.prototypes["high_energy"] = embeddings[high_pos]
 
+                    mean_emb = np.mean(np.stack([embeddings[p] for p in members], axis=0), axis=0).astype(np.float32)
+                    mean_norm = float(np.linalg.norm(mean_emb))
+                    if mean_norm > 1e-12:
+                        profile.prototypes["mean"] = (mean_emb / mean_norm).astype(np.float32)
+
                 # Ưu tiên các đoạn thoại có mức độ tin cậy cao, không bị lẫn người nói
                 high_conf_members = [
                     pos for pos in members
@@ -1823,9 +1844,13 @@ class SpeakerDiarizationCoordinator:
                         mode=vis_mode,
                         verify_all=vis_verify_all,
                     )
-                    # Đồng bộ lại thống kê hồ sơ và thông tin mẫu giọng sau kiểm chứng thị giác
+                    # Đồng bộ lại thống kê hồ sơ, vector trung bình và thông tin mẫu giọng sau kiểm chứng thị giác
+                    block_emb_map = {
+                        valid_indices[pos]: embeddings[pos]
+                        for pos in range(min(len(valid_indices), len(embeddings)))
+                    }
                     SpeakerDiarizationCoordinator._sync_profiles_after_visual_verification(
-                        detected_profiles, blocks
+                        detected_profiles, blocks, block_embeddings=block_emb_map
                     )
                 except Exception as vis_err:
                     logger.warning("Không thể thực hiện kiểm chứng thị giác: %s. Giữ nguyên kết quả âm thanh.", vis_err)

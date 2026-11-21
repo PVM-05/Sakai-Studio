@@ -144,7 +144,7 @@ Use `StartLine`..`EndLine` with `read_file`. Refresh: `python .agents/skills/cod
   - `_free_gpu_vram` L8460-8474
   - `retranslateUi` L8476-8534
 
-## `src/ai_engines/tts_engine.py` (4832L)
+## `src/ai_engines/tts_engine.py` (4731L)
 - `class DubbingReport` L59-114
   - `to_dict` L87-114
 - `def get_readable_path` L117-119
@@ -158,7 +158,7 @@ Use `StartLine`..`EndLine` with `read_file`. Refresh: `python .agents/skills/cod
 - `def is_audio_quality_acceptable_for_voice_lock` L506-533
 - `def apply_dynamic_ducking` L536-598
 - `def build_voice_design_instruct` L601-625
-- `class TTSEngine` L911-4224
+- `class TTSEngine` L911-4225
   - `__init__` L921-1044
   - `request_cancel` L1046-1048
   - `reset_cancel` L1050-1052
@@ -183,38 +183,38 @@ Use `StartLine`..`EndLine` with `read_file`. Refresh: `python .agents/skills/cod
   - `_get_or_create_fallback_anchor` L1790-1815
   - `build_distinct_anchors` L1817-1930
   - `_extract_acoustic_features` L1933-2008
-  - `detect_speakers_from_video` L2010-2340
-  - `detect_speakers_from_srt_text` L2342-2628
-  - `generate_single` L2630-2775
-  - `generate_batch` L2777-2806
-  - `synthesize_preview` L2808-2817
-  - `generate_audio_for_block` L2819-2826
-  - `_safe_time_stretch` L2829-2903
-  - `_overlay_audio_segment` L2906-2956
-  - `_calculate_safe_target_duration` L2959-2981
-  - `_trim_silence_padding` L2984-3002
-  - `_compute_block_cache_path` L3004-3033
-  - `_compute_character_prompt_key` L3036-3049
-  - `_prepare_and_lock_character_prompts` L3051-3166
-  - `synthesize_blocks` L3168-3859
-  - `_verify_and_refine_voice_consistency` L3861-3976
-  - `_get_video_duration` L3978-3997
-  - `_has_audio_stream` L4000-4016
-  - `mix_audio_ducking` L4019-4147
-  - `dub_video` L4149-4224
-- `def get_effective_instruct` L4235-4239
-- `def build_distinct_voice_pool` L4242-4275
-- `class VoiceRecommendationEngine` L4278-4405
-  - `calculate_voice_match` L4284-4383
-  - `recommend_voices` L4386-4405
-- `class AcousticClassifier` L4408-4537
-  - `classify` L4420-4537
-- `class VietnameseAccentClassifier` L4540-4581
-  - `classify` L4562-4581
-- `class GlobalVoiceAllocator` L4584-4781
-  - `allocate_distinct_voices` L4591-4764
-  - `_apply_preset_to_profile` L4767-4781
-- `def verify_speaker_acoustic_distinction` L4784-4821
+  - `detect_speakers_from_video` L2010-2341
+  - `detect_speakers_from_srt_text` L2343-2629
+  - `generate_single` L2631-2776
+  - `generate_batch` L2778-2807
+  - `synthesize_preview` L2809-2818
+  - `generate_audio_for_block` L2820-2827
+  - `_safe_time_stretch` L2830-2904
+  - `_overlay_audio_segment` L2907-2957
+  - `_calculate_safe_target_duration` L2960-2982
+  - `_trim_silence_padding` L2985-3003
+  - `_compute_block_cache_path` L3005-3034
+  - `_compute_character_prompt_key` L3037-3050
+  - `_prepare_and_lock_character_prompts` L3052-3167
+  - `synthesize_blocks` L3169-3860
+  - `_verify_and_refine_voice_consistency` L3862-3977
+  - `_get_video_duration` L3979-3998
+  - `_has_audio_stream` L4001-4017
+  - `mix_audio_ducking` L4020-4148
+  - `dub_video` L4150-4225
+- `def get_effective_instruct` L4236-4240
+- `def build_distinct_voice_pool` L4243-4276
+- `class VoiceRecommendationEngine` L4279-4406
+  - `calculate_voice_match` L4285-4384
+  - `recommend_voices` L4387-4406
+- `class AcousticClassifier` L4409-4436
+  - `classify` L4416-4436
+- `class VietnameseAccentClassifier` L4439-4480
+  - `classify` L4461-4480
+- `class GlobalVoiceAllocator` L4483-4680
+  - `allocate_distinct_voices` L4490-4663
+  - `_apply_preset_to_profile` L4666-4680
+- `def verify_speaker_acoustic_distinction` L4683-4720
 
 ## `src/desktop/ui/home_interface.py` (2741L)
 - `def _load_adjacent_video_frames` L37-69
@@ -412,7 +412,7 @@ Use `StartLine`..`EndLine` with `read_file`. Refresh: `python .agents/skills/cod
   - `on_finished` L2256-2288
   - `reset_ui_state` L2290-2302
 
-## `src/ai_engines/speaker_diarization.py` (1839L)
+## `src/ai_engines/speaker_diarization.py` (1864L)
 - `class ConfidenceLevel` L32-37
 - `class CharacterVoiceProfile` L41-236
   - `source_audio_sample` L74-75
@@ -449,10 +449,10 @@ Use `StartLine`..`EndLine` with `read_file`. Refresh: `python .agents/skills/cod
 - `def detect_speech_segments_vad` L1144-1221
 - `def trim_silence_vad` L1224-1243
 - `def _calculate_safe_audio_padding` L1246-1276
-- `class SpeakerDiarizationCoordinator` L1279-1835
+- `class SpeakerDiarizationCoordinator` L1279-1860
   - `__init__` L1282-1295
-  - `_sync_profiles_after_visual_verification` L1298-1331
-  - `process_video_subtitles` L1333-1835
+  - `_sync_profiles_after_visual_verification` L1298-1347
+  - `process_video_subtitles` L1349-1860
 
 ## `src/desktop/ui/component/video_display_component.py` (1818L)
 - `def format_seconds_to_hms` L13-20

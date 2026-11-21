@@ -2,6 +2,10 @@
 import os
 import sys
 import numpy as np
+try:
+    import torch  # Nạp trước qfluentwidgets/PySide6 theo kỹ năng pyside6-fluent-testing
+except ImportError:
+    torch = None
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -152,3 +156,42 @@ def test_edge_cases_invalid_embeddings_fallback_gracefully():
     empty_res = SpeakerGenderClassifier.classify(f0_list=[], embedding=None)
     assert empty_res["gender"] == "male"
     assert empty_res["gender_confidence"] == 0.5
+
+
+def test_acoustic_classifier_delegates_with_embedding_and_prototypes():
+    """AcousticClassifier.classify trong tts_engine.py nhận tham số embedding/prototypes và ủy quyền sang SpeakerGenderClassifier."""
+    from src.ai_engines.tts_engine import AcousticClassifier
+
+    res = AcousticClassifier.classify(
+        f0_list=[171.0, 172.0, 173.0],
+        centroid=1620.0,
+        iqr_f0=15.0,
+        allow_child=False,
+        prototypes={"mean": SpeakerGenderClassifier.get_female_centroid()},
+    )
+    assert res["gender"] == "female"
+    assert res["gender_confidence"] >= 0.70
+
+
+def test_diarization_sync_updates_mean_prototype_after_visual_reassignment():
+    """Khi kiểm chứng thị giác đổi nhãn người nói, _sync_profiles_after_visual_verification cập nhật lại prototypes['mean']."""
+    from src.ai_engines.speaker_diarization import CharacterVoiceProfile, SpeakerDiarizationCoordinator
+    from src.ai_engines.translator import SubtitleBlock
+
+    p1 = CharacterVoiceProfile(speaker_id="Người nói 1", display_name="Người nói 1")
+    p2 = CharacterVoiceProfile(speaker_id="Người nói 2", display_name="Người nói 2")
+    profiles = {"Người nói 1": p1, "Người nói 2": p2}
+
+    b0 = SubtitleBlock(index=1, start_time="00:00:01,000", end_time="00:00:03,000", text="Câu 1", speaker="Người nói 2")
+    b1 = SubtitleBlock(index=2, start_time="00:00:04,000", end_time="00:00:06,000", text="Câu 2", speaker="Người nói 2")
+    blocks = [b0, b1]
+
+    female_vec = SpeakerGenderClassifier.get_female_centroid()
+    block_embs = {0: female_vec, 1: female_vec}
+
+    SpeakerDiarizationCoordinator._sync_profiles_after_visual_verification(
+        profiles, blocks, block_embeddings=block_embs
+    )
+    assert "mean" in p2.prototypes
+    assert np.allclose(p2.prototypes["mean"], female_vec, atol=1e-4)
+
