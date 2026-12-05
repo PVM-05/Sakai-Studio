@@ -505,6 +505,8 @@ def compute_vmaf(
         if duration is not None:
             cmd += ["-t", f"{duration:.3f}"]
         cmd += ["-i", reference_path]
+        if start > 0:
+            cmd += ["-ss", f"{start:.3f}"]
         if duration is not None:
             cmd += ["-t", f"{duration:.3f}"]
         cmd += [
@@ -529,6 +531,27 @@ def compute_vmaf(
         return _read_vmaf_score(log_path)
 
 
+_RAPID_OCR_CACHE = None
+
+
+def _get_residual_rapid_ocr():
+    """Khởi tạo và tái sử dụng một thực thể RapidOCR duy nhất để tăng tốc kiểm định."""
+    global _RAPID_OCR_CACHE
+    if _RAPID_OCR_CACHE is None:
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+        except ImportError:
+            from rapidocr import RapidOCR
+        _RAPID_OCR_CACHE = RapidOCR()
+    return _RAPID_OCR_CACHE
+
+
+def clear_ocr_cache():
+    """Giải phóng bộ nhớ đệm RapidOCR phục vụ hậu kiểm."""
+    global _RAPID_OCR_CACHE
+    _RAPID_OCR_CACHE = None
+
+
 def residual_ocr_verification(
     frame: np.ndarray,
     mask: Optional[np.ndarray] = None,
@@ -544,7 +567,8 @@ def residual_ocr_verification(
     # Cắt vùng quan tâm (ROI) dựa trên mặt nạ để tối ưu tốc độ nhận diện
     target_crop = frame
     if mask is not None and np.any(mask > 0):
-        bin_m = (mask > 0).astype(np.uint8) if mask.dtype != np.uint8 else mask
+        m_2d = np.any(mask > 0, axis=2) if mask.ndim == 3 else (mask > 0)
+        bin_m = m_2d.astype(np.uint8)
         contours, _ = cv2.findContours(bin_m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         if contours:
             x, y, w, h = cv2.boundingRect(np.vstack(contours))
@@ -555,11 +579,7 @@ def residual_ocr_verification(
                 target_crop = frame[y1:y2, x1:x2]
 
     try:
-        try:
-            from rapidocr_onnxruntime import RapidOCR
-        except ImportError:
-            from rapidocr import RapidOCR
-        ocr = RapidOCR()
+        ocr = _get_residual_rapid_ocr()
         output = ocr(target_crop)
         results = output[0] if isinstance(output, tuple) and output else output
         detected_texts = []

@@ -1,4 +1,5 @@
 import multiprocessing
+import queue as queue_mod
 import threading
 from enum import Enum
 
@@ -13,10 +14,10 @@ class Command(Enum):
 
 class SubtitleRemoverRemoteCall:
     """
-    远程回调函数类，用于在多进程环境中传递回调函数
+    Lớp điều phối tín hiệu giữa tiến trình giao diện chính và tiến trình con xử lý video.
     """
-    def __init__(self):
-        self.queue = multiprocessing.Queue()
+    def __init__(self, maxsize: int = 128):
+        self.queue = multiprocessing.Queue(maxsize=maxsize)
         self.callbacks = {}
         self.running = True
         threading.Thread(target=self.run, daemon=True).start()
@@ -24,7 +25,12 @@ class SubtitleRemoverRemoteCall:
     def run(self):
         try:
             while self.running:
-                cmd, args = self.queue.get(block=True)
+                try:
+                    cmd, args = self.queue.get(block=True, timeout=0.5)
+                except queue_mod.Empty:
+                    continue
+                except (EOFError, OSError, ValueError):
+                    break
                 if cmd == Command.FINISH:
                     break
                 callback = self.callbacks.get(cmd)
@@ -35,6 +41,10 @@ class SubtitleRemoverRemoteCall:
 
     def stop(self):
         self.running = False
+        try:
+            self.queue.put_nowait((Command.FINISH, (None,)))
+        except Exception:
+            pass
 
     def register_update_progress_callback(self, callback):
         self.callbacks[Command.PROGRESS] = callback
@@ -55,29 +65,47 @@ class SubtitleRemoverRemoteCall:
         self.callbacks[Command.RESULT] = callback
 
     @staticmethod
+    def _safe_put_nonblocking(queue, item):
+        try:
+            queue.put_nowait(item)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _safe_put_with_timeout(queue, item, timeout: float = 2.0):
+        try:
+            queue.put(item, timeout=timeout)
+        except Exception:
+            pass
+
+    @staticmethod
     def remote_call_update_progress(queue, progress, isFinished, frame_no=0):
-        queue.put((Command.PROGRESS, (progress, isFinished, frame_no)))
+        item = (Command.PROGRESS, (progress, isFinished, frame_no))
+        if isFinished or int(progress) >= 100:
+            SubtitleRemoverRemoteCall._safe_put_with_timeout(queue, item, timeout=1.0)
+        else:
+            SubtitleRemoverRemoteCall._safe_put_nonblocking(queue, item)
 
     @staticmethod
     def remote_call_append_log(queue, *args):
-        queue.put((Command.LOG, (*args,)))
+        SubtitleRemoverRemoteCall._safe_put_with_timeout(queue, (Command.LOG, (*args,)), timeout=2.0)
 
     @staticmethod
     def remote_call_finish(queue, *args):
-        queue.put((Command.FINISH, (None,)))
+        SubtitleRemoverRemoteCall._safe_put_with_timeout(queue, (Command.FINISH, (None,)), timeout=2.0)
 
     @staticmethod
     def remote_call_catch_error(queue, e):
-        queue.put((Command.ERROR, (e,)))
+        SubtitleRemoverRemoteCall._safe_put_with_timeout(queue, (Command.ERROR, (e,)), timeout=2.0)
 
     @staticmethod
     def remote_call_manage_process(queue, pid):
-        queue.put((Command.MANAGE_PROCESS, (pid,)))
+        SubtitleRemoverRemoteCall._safe_put_with_timeout(queue, (Command.MANAGE_PROCESS, (pid,)), timeout=2.0)
 
     @staticmethod
     def remote_call_update_preview_with_comp(queue, *args):
-        queue.put((Command.UPDATE_PREVIEW_WITH_COMP, (*args,)))
+        SubtitleRemoverRemoteCall._safe_put_nonblocking(queue, (Command.UPDATE_PREVIEW_WITH_COMP, (*args,)))
 
     @staticmethod
     def remote_call_report_result(queue, status, output_path="", detail=""):
-        queue.put((Command.RESULT, (status, output_path, detail)))
+        SubtitleRemoverRemoteCall._safe_put_with_timeout(queue, (Command.RESULT, (status, output_path, detail)), timeout=2.0)

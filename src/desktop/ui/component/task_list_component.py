@@ -7,10 +7,10 @@ from enum import Enum, unique
 from dataclasses import dataclass
 from functools import cached_property
 
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QMenu, QAbstractItemView, QTableWidgetItem, QHeaderView
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QAbstractItemView, QTableWidgetItem, QHeaderView
 from PySide6.QtCore import Qt, Signal, QModelIndex, QUrl, QEvent
-from qfluentwidgets import TableWidget, BodyLabel, FluentIcon, InfoBar, InfoBarPosition
-from PySide6.QtGui import QAction, QColor, QBrush
+from qfluentwidgets import TableWidget, BodyLabel, CaptionLabel, FluentIcon, InfoBar, InfoBarPosition, RoundMenu, Action
+from PySide6.QtGui import QColor, QBrush
 import platform
 import subprocess
 
@@ -76,6 +76,7 @@ class TaskListComponent(QWidget):
     # 定义信号
     task_selected = Signal(int, str)  # 任务被选中时发出信号，参数为任务索引和视频路径
     task_deleted = Signal(int)  # 任务被删除时发出信号，参数为任务索引
+    selection_applied = Signal(list)  # Phát danh sách chỉ số tác vụ vừa được áp dụng vùng chọn hàng loạt
     
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -117,6 +118,12 @@ class TaskListComponent(QWidget):
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self.show_context_menu)
         self.table.clicked.connect(self.on_task_clicked)
+        self.table.currentCellChanged.connect(self._on_current_cell_changed)
+
+        self.empty_state_label = CaptionLabel("Chưa có video nào — kéo thả tệp vào đây hoặc bấm Mở", self)
+        self.empty_state_label.setAlignment(Qt.AlignCenter)
+        self.empty_state_label.setWordWrap(True)
+        self.empty_state_label.setStyleSheet("color: #888888; padding: 14px;")
         
         self.setAcceptDrops(True)
         self.table.setAcceptDrops(True)
@@ -124,7 +131,14 @@ class TaskListComponent(QWidget):
         if hasattr(self.table, 'viewport') and self.table.viewport():
             self.table.viewport().installEventFilter(self)
 
-        layout.addWidget(self.table)
+        layout.addWidget(self.table, 1)
+        layout.addWidget(self.empty_state_label)
+        self._sync_empty_state()
+
+    def _sync_empty_state(self):
+        has_rows = len(self.tasks) > 0
+        if hasattr(self, 'empty_state_label'):
+            self.empty_state_label.setVisible(not has_rows)
 
     def eventFilter(self, watched, event):
         if watched in (self.table, getattr(self.table, 'viewport', lambda: None)()):
@@ -162,6 +176,7 @@ class TaskListComponent(QWidget):
     def dropEvent(self, event):
         mime = event.mimeData()
         if mime and hasattr(mime, 'hasUrls') and mime.hasUrls():
+            was_empty = (len(self.tasks) == 0 or self.current_task_index < 0)
             added_any = False
             for url in mime.urls():
                 p = os.path.abspath(os.path.normpath(url.toLocalFile())) if url.toLocalFile() else ""
@@ -169,6 +184,8 @@ class TaskListComponent(QWidget):
                     self.add_task(p)
                     added_any = True
             if added_any:
+                if was_empty and self.tasks:
+                    self.select_task(0)
                 event.acceptProposedAction()
                 return
         super().dropEvent(event)
@@ -182,8 +199,9 @@ class TaskListComponent(QWidget):
         # 覆盖相同路径的任务
         for row, task in enumerate(self.tasks[:]):
             if task.path == video_path:
-                self.delete_task(row)
-                continue
+                if not self.delete_task(row):
+                    return False
+                break
                 
         # 获取文件名
         file_name = os.path.basename(video_path)
@@ -231,6 +249,7 @@ class TaskListComponent(QWidget):
         
         # 滚动到最新添加的行
         self.table.scrollToBottom()
+        self._sync_empty_state()
         self.save_session()
         return True
 
@@ -262,34 +281,34 @@ class TaskListComponent(QWidget):
                 self.table.scrollTo(self.table.model().index(index, 0))
                 
     def update_task_status(self, index, status):
-        """更新任务状态
-        
-        Args:
-            index: 任务索引
-            status: 任务状态
-        """
+        """Cập nhật trạng thái tác vụ và màu hiển thị tương ứng."""
         if 0 <= index < len(self.tasks):
             self.tasks[index].status = status
             status_item = self.table.item(index, 2)
             if status_item:
-                status_item.setText(status.value)
-                
-                # 根据状态设置不同颜色
+                status_map = {
+                    TaskStatus.PENDING: tr['TaskList']['Pending'],
+                    TaskStatus.PROCESSING: tr['TaskList']['Processing'],
+                    TaskStatus.COMPLETED: tr['TaskList']['Completed'],
+                    TaskStatus.WARNING: TaskStatus.WARNING.value,
+                    TaskStatus.FAILED: tr['TaskList']['Failed'],
+                }
+                status_item.setText(status_map.get(status, status.value))
+
                 if status == TaskStatus.COMPLETED:
-                    status_item.setForeground(QBrush(QColor("#2ecc71")))  # 绿色
+                    status_item.setForeground(QBrush(QColor("#2ecc71")))
                 elif status == TaskStatus.WARNING:
-                    status_item.setForeground(QBrush(QColor("#f39c12")))  # 橙色
+                    status_item.setForeground(QBrush(QColor("#f39c12")))
                 elif status == TaskStatus.PROCESSING:
-                    status_item.setForeground(QBrush(QColor("#3498db")))  # 蓝色
+                    status_item.setForeground(QBrush(QColor("#3498db")))
                 elif status == TaskStatus.FAILED:
-                    status_item.setForeground(QBrush(QColor("#e74c3c")))  # 红色
-            
-            # 如果是当前处理的任务，滚动到可见区域
+                    status_item.setForeground(QBrush(QColor("#e74c3c")))
+                else:
+                    status_item.setForeground(QBrush())
+
             if index == self.current_task_index:
                 self.table.scrollTo(self.table.model().index(index, 0))
-                
-            # 选中当前行
-            self.table.selectRow(index)
+
             self.save_session()
     
     def get_pending_tasks(self):
@@ -328,125 +347,167 @@ class TaskListComponent(QWidget):
                 return idx
         return -1  # 没找到返回-1
         
-    def show_context_menu(self, pos):
-        """显示右键菜单
-        
-        Args:
-            pos: 鼠标位置
-        """
-        index = self.table.indexAt(pos)
-        if index.isValid():
-            menu = QMenu(self)
-            
-            # 打开视频文件位置
-            open_video_location_action = QAction(tr['TaskList']['OpenSourceVideoLocation'], self)
-            open_video_location_action.triggered.connect(lambda: self.open_file_location(self.tasks[index.row()].path))
-            menu.addAction(open_video_location_action)
-            
-            # 打开目标文件位置
-            def open_target_location():
-                task = self.tasks[index.row()]
-                path = task.output_path
-                if task.status != TaskStatus.COMPLETED:
-                    InfoBar.warning(
-                        title=tr['TaskList']['Warning'],
-                        content=tr['TaskList']['TargetFileNotFound'],
-                        parent=self.get_root_parent(),
-                        duration=3000
-                    )
-                    return
-                self.open_file_location(path)
-            open_target_location_action = QAction(tr['TaskList']['OpenTargetVideoLocation'], self)
-            open_target_location_action.triggered.connect(open_target_location)
-            menu.addAction(open_target_location_action)
+    def apply_selection_to_pending_tasks(self, source_row: int) -> int:
+        """Nhân bản vùng phụ đề và nét vẽ tự do từ tác vụ nguồn sang toàn bộ tác vụ đang chờ."""
+        if not (0 <= source_row < len(self.tasks)):
+            return 0
+        import copy
+        source_task = self.tasks[source_row]
+        sub_areas = source_task.options.get(TaskOptions.SUB_AREAS.value, [])
+        freehand = source_task.options.get(TaskOptions.FREEHAND_STROKES.value, [])
+        if not sub_areas and not freehand:
+            return 0
 
-            reset_task_status_action = QAction(tr['TaskList']['ResetTaskStatus'], self)
-            reset_task_status_action.triggered.connect((lambda: (
-                    self.update_task_status(index.row(), TaskStatus.PENDING), 
-                    self.update_task_progress(index.row(), 0)
-                )
-            ))
-            menu.addAction(reset_task_status_action)
-            
-            # Áp dụng vùng xóa phụ đề cho tất cả các nhiệm vụ
-            apply_areas_to_all_action = QAction("Áp dụng vùng xóa sub cho tất cả nhiệm vụ", self)
-            def apply_areas_to_all():
-                current_task = self.tasks[index.row()]
-                sub_areas = current_task.options.get(TaskOptions.SUB_AREAS.value, [])
-                if not sub_areas:
-                    InfoBar.warning(
-                        title="Cảnh báo",
-                        content="Nhiệm vụ được chọn chưa có vùng phụ đề nào được thiết lập.",
-                        parent=self.get_root_parent(),
-                        duration=3000
-                    )
-                    return
-                for i, t in enumerate(self.tasks):
-                    if i != index.row() and t.status == TaskStatus.PENDING:
-                        t.options[TaskOptions.SUB_AREAS.value] = list(sub_areas)
-                InfoBar.success(
-                    title="Thành công",
-                    content="Đã áp dụng vùng phụ đề cho tất cả các nhiệm vụ đang chờ.",
+        updated_indices = []
+        for i, t in enumerate(self.tasks):
+            if i != source_row and t.status == TaskStatus.PENDING:
+                t.options[TaskOptions.SUB_AREAS.value] = copy.deepcopy(list(sub_areas))
+                t.options[TaskOptions.FREEHAND_STROKES.value] = copy.deepcopy(list(freehand))
+                updated_indices.append(i)
+        if updated_indices:
+            self.save_session()
+            self.selection_applied.emit(updated_indices)
+        return len(updated_indices)
+
+    def show_context_menu(self, pos):
+        """Hiển thị menu chuột phải chuẩn Fluent cho danh sách tác vụ."""
+        index = self.table.indexAt(pos)
+        if not index.isValid():
+            return
+        row = index.row()
+        if not (0 <= row < len(self.tasks)):
+            return
+
+        target_task = self.tasks[row]
+        is_active = (target_task.status == TaskStatus.PROCESSING)
+        menu = RoundMenu(parent=self)
+
+        open_video_location_action = Action(FluentIcon.FOLDER, tr['TaskList']['OpenSourceVideoLocation'], self)
+        open_video_location_action.triggered.connect(lambda: self.open_file_location(target_task.path))
+        menu.addAction(open_video_location_action)
+
+        def open_target_location():
+            path = target_task.output_path
+            if target_task.status not in (TaskStatus.COMPLETED, TaskStatus.WARNING) and not (path and os.path.exists(path)):
+                InfoBar.warning(
+                    title=tr['TaskList']['Warning'],
+                    content=tr['TaskList']['TargetFileNotFound'],
                     parent=self.get_root_parent(),
                     duration=3000
                 )
-            apply_areas_to_all_action.triggered.connect(apply_areas_to_all)
-            menu.addAction(apply_areas_to_all_action)
+                return
+            self.open_file_location(path)
 
-            # Di chuyển lên
-            move_up_action = QAction(tr['TaskList']['MoveUp'], self)
-            row = index.row()
-            can_move_up = row > 0 and self.tasks[row].status in (TaskStatus.PENDING, TaskStatus.FAILED) and self.tasks[row-1].status in (TaskStatus.PENDING, TaskStatus.FAILED)
-            move_up_action.setEnabled(can_move_up)
-            move_up_action.triggered.connect(lambda: self.move_task_up(index.row()))
-            menu.addAction(move_up_action)
-            
-            # Di chuyển xuống
-            move_down_action = QAction(tr['TaskList']['MoveDown'], self)
-            can_move_down = row < len(self.tasks) - 1 and self.tasks[row].status in (TaskStatus.PENDING, TaskStatus.FAILED) and self.tasks[row+1].status in (TaskStatus.PENDING, TaskStatus.FAILED)
-            move_down_action.setEnabled(can_move_down)
-            move_down_action.triggered.connect(lambda: self.move_task_down(index.row()))
-            menu.addAction(move_down_action)
+        open_target_location_action = Action(FluentIcon.DOCUMENT, tr['TaskList']['OpenTargetVideoLocation'], self)
+        open_target_location_action.triggered.connect(open_target_location)
+        menu.addAction(open_target_location_action)
 
-            # 删除任务
-            delete_action = QAction(tr['TaskList']['DeleteTask'], self)
-            delete_action.triggered.connect(lambda: self.delete_task(index.row()))
-            menu.addAction(delete_action)
-            
-            # 显示菜单
-            menu.exec_(self.table.viewport().mapToGlobal(pos))
-    
-    def delete_task(self, row):
-        """删除任务
-        
-        Args:
-            row: 行索引
-        """
+        menu.addSeparator()
+
+        reset_task_status_action = Action(FluentIcon.SYNC, tr['TaskList']['ResetTaskStatus'], self)
+        reset_task_status_action.setEnabled(not is_active)
+
+        def reset_task():
+            if 0 <= row < len(self.tasks) and self.tasks[row].status != TaskStatus.PROCESSING:
+                self.tasks[row]._output_path = None
+                self.update_task_status(row, TaskStatus.PENDING)
+                self.update_task_progress(row, 0)
+
+        reset_task_status_action.triggered.connect(reset_task)
+        menu.addAction(reset_task_status_action)
+
+        apply_areas_to_all_action = Action(FluentIcon.COPY, "Áp dụng vùng xóa phụ đề cho tất cả nhiệm vụ", self)
+
+        def apply_areas_to_all():
+            source_task = self.tasks[row]
+            has_source = bool(
+                source_task.options.get(TaskOptions.SUB_AREAS.value)
+                or source_task.options.get(TaskOptions.FREEHAND_STROKES.value)
+            )
+            if not has_source:
+                InfoBar.warning(
+                    title="Cảnh báo",
+                    content="Nhiệm vụ được chọn chưa có vùng phụ đề nào được thiết lập.",
+                    parent=self.get_root_parent(),
+                    duration=3000
+                )
+                return
+            updated_count = self.apply_selection_to_pending_tasks(row)
+            if updated_count > 0:
+                InfoBar.success(
+                    title="Thành công",
+                    content=f"Đã áp dụng vùng phụ đề cho {updated_count} nhiệm vụ đang chờ.",
+                    parent=self.get_root_parent(),
+                    duration=3000
+                )
+            else:
+                InfoBar.warning(
+                    title="Không có nhiệm vụ chờ",
+                    content="Không có nhiệm vụ đang chờ nào khác để áp dụng vùng phụ đề.",
+                    parent=self.get_root_parent(),
+                    duration=3000
+                )
+
+        apply_areas_to_all_action.triggered.connect(apply_areas_to_all)
+        menu.addAction(apply_areas_to_all_action)
+
+        menu.addSeparator()
+
+        move_up_action = Action(FluentIcon.UP, tr['TaskList']['MoveUp'], self)
+        can_move_up = row > 0 and self.tasks[row].status in (TaskStatus.PENDING, TaskStatus.FAILED) and self.tasks[row - 1].status in (TaskStatus.PENDING, TaskStatus.FAILED)
+        move_up_action.setEnabled(can_move_up)
+        move_up_action.triggered.connect(lambda: self.move_task_up(row))
+        menu.addAction(move_up_action)
+
+        move_down_action = Action(FluentIcon.DOWN, tr['TaskList']['MoveDown'], self)
+        can_move_down = row < len(self.tasks) - 1 and self.tasks[row].status in (TaskStatus.PENDING, TaskStatus.FAILED) and self.tasks[row + 1].status in (TaskStatus.PENDING, TaskStatus.FAILED)
+        move_down_action.setEnabled(can_move_down)
+        move_down_action.triggered.connect(lambda: self.move_task_down(row))
+        menu.addAction(move_down_action)
+
+        delete_action = Action(FluentIcon.DELETE, tr['TaskList']['DeleteTask'], self)
+        delete_action.setEnabled(not is_active)
+        delete_action.triggered.connect(lambda: self.delete_task(row))
+        menu.addAction(delete_action)
+
+        menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    def delete_task(self, row, force: bool = False):
+        """Xóa tác vụ khỏi danh sách và cập nhật chỉ số hiện tại an toàn."""
         if 0 <= row < len(self.tasks):
-            # 从列表中删除
+            if not force and self.tasks[row].status == TaskStatus.PROCESSING:
+                InfoBar.warning(
+                    title=tr['TaskList']['Warning'],
+                    content="Không thể xóa nhiệm vụ đang xử lý. Vui lòng bấm Dừng trước.",
+                    parent=self.get_root_parent(),
+                    duration=3000
+                )
+                return False
             del self.tasks[row]
-            
-            # 从表格中删除
             self.table.removeRow(row)
-                
-            # 如果删除的是当前任务，重置当前任务索引
+
             if row == self.current_task_index:
                 self.current_task_index = -1
-                
-            # 发出任务删除信号
+            elif row < self.current_task_index:
+                self.current_task_index -= 1
+
+            self._sync_empty_state()
             self.task_deleted.emit(row)
             self.save_session()
-    
+            return True
+        return False
+
+    def _on_current_cell_changed(self, current_row, current_col, prev_row, prev_col):
+        if current_row != prev_row and 0 <= current_row < len(self.tasks):
+            if current_row != self.current_task_index:
+                self.current_task_index = current_row
+                self.task_selected.emit(current_row, self.tasks[current_row].path)
+
     def on_task_clicked(self, index):
-        """任务被点击时的处理
-        
-        Args:
-            index: 索引
-        """
+        """Xử lý khi nhấp chuột chọn một tác vụ trong bảng (tránh phát trùng khi vừa chuyển dòng)."""
         row = index.row()
-        if 0 <= row < len(self.tasks):
+        if 0 <= row < len(self.tasks) and row != self.current_task_index:
             self.current_task_index = row
-            # 发出信号，通知外部加载对应视频
             self.task_selected.emit(row, self.tasks[row].path)
             
     def set_current_task(self, index):
@@ -497,11 +558,11 @@ class TaskListComponent(QWidget):
             
         path = os.path.abspath(path)
         if platform.system() == "Windows":
-            subprocess.run(['explorer', '/select,', os.path.normpath(path)])
+            subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
         elif platform.system() == "Darwin":
-            subprocess.run(['open', '-R', path])
+            subprocess.Popen(['open', '-R', path])
         else:
-            subprocess.run(['xdg-open', os.path.dirname(path)])
+            subprocess.Popen(['xdg-open', os.path.dirname(path)])
 
     def get_root_parent(self):
         parent = self
@@ -547,6 +608,7 @@ class TaskListComponent(QWidget):
                 TaskStatus.PENDING: tr['TaskList']['Pending'],
                 TaskStatus.PROCESSING: tr['TaskList']['Processing'],
                 TaskStatus.COMPLETED: tr['TaskList']['Completed'],
+                TaskStatus.WARNING: TaskStatus.WARNING.value,
                 TaskStatus.FAILED: tr['TaskList']['Failed']
             }
             status_text = status_map.get(task.status, task.status.value)
@@ -560,6 +622,8 @@ class TaskListComponent(QWidget):
             # Cập nhật màu sắc chữ trạng thái
             if task.status == TaskStatus.COMPLETED:
                 item2.setForeground(QBrush(QColor("#2ecc71")))
+            elif task.status == TaskStatus.WARNING:
+                item2.setForeground(QBrush(QColor("#f39c12")))
             elif task.status == TaskStatus.PROCESSING:
                 item2.setForeground(QBrush(QColor("#3498db")))
             elif task.status == TaskStatus.FAILED:
@@ -568,6 +632,7 @@ class TaskListComponent(QWidget):
             self.table.setItem(row, 0, item0)
             self.table.setItem(row, 1, item1)
             self.table.setItem(row, 2, item2)
+        self._sync_empty_state()
 
     def move_task_up(self, row):
         """Đẩy nhiệm vụ lên trên trong hàng đợi"""
@@ -577,11 +642,17 @@ class TaskListComponent(QWidget):
             return
         if self.tasks[row-1].status not in (TaskStatus.PENDING, TaskStatus.FAILED):
             return
-            
-        # Tráo đổi
+
         self.tasks[row], self.tasks[row-1] = self.tasks[row-1], self.tasks[row]
+        if self.current_task_index == row:
+            self.current_task_index = row - 1
+        elif self.current_task_index == row - 1:
+            self.current_task_index = row
         self.refresh_table()
-        self.table.selectRow(row-1)
+        self.table.blockSignals(True)
+        target_sel = self.current_task_index if 0 <= self.current_task_index < len(self.tasks) else (row - 1)
+        self.table.selectRow(target_sel)
+        self.table.blockSignals(False)
         self.save_session()
 
     def move_task_down(self, row):
@@ -592,11 +663,18 @@ class TaskListComponent(QWidget):
             return
         if self.tasks[row+1].status not in (TaskStatus.PENDING, TaskStatus.FAILED):
             return
-            
-        # Tráo đổi
+
         self.tasks[row], self.tasks[row+1] = self.tasks[row+1], self.tasks[row]
+        if self.current_task_index == row:
+            self.current_task_index = row + 1
+        elif self.current_task_index == row + 1:
+            self.current_task_index = row
         self.refresh_table()
-        self.table.selectRow(row+1)
+        self.table.blockSignals(True)
+        target_sel = self.current_task_index if 0 <= self.current_task_index < len(self.tasks) else (row + 1)
+        self.table.selectRow(target_sel)
+        self.table.blockSignals(False)
+        self.save_session()
 
     def retranslateUi(self):
         """Cập nhật tiêu đề bảng hàng đợi khi thay đổi ngôn ngữ nóng"""
@@ -724,10 +802,13 @@ class TaskListComponent(QWidget):
                     continue
 
                 status_str = item.get("status", "PENDING")
-                try:
-                    status = TaskStatus[status_str]
-                except Exception:
+                if status_str == "PROCESSING":
                     status = TaskStatus.PENDING
+                else:
+                    try:
+                        status = TaskStatus[status_str]
+                    except Exception:
+                        status = TaskStatus.PENDING
 
                 opts = item.get("options", {})
 

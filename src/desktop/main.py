@@ -103,11 +103,11 @@ class SubtitleExtractorGUI(FluentWindow):
                 f"{language}.ini"
             )
             if os.path.exists(core_translation):
-                tr.read(core_translation, encoding='utf-8')
+                tr.read(core_translation, encoding='utf-8-sig')
             else:
                 fallback = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backend', 'interface', f"{language}.ini")
                 if os.path.exists(fallback):
-                    tr.read(fallback, encoding='utf-8')
+                    tr.read(fallback, encoding='utf-8-sig')
             
             # 2. Cập nhật tiêu đề cửa sổ chính
             self.setWindowTitle("Sakai Studio v" + VERSION)
@@ -208,6 +208,18 @@ class SubtitleExtractorGUI(FluentWindow):
                 self.omnivoiceInterface.closeEvent(event)
             except Exception:
                 pass
+        if hasattr(self, "toolsInterface") and self.toolsInterface is not None:
+            try:
+                self.toolsInterface.closeEvent(event)
+            except Exception:
+                pass
+            for sub_name in ("home_interface", "extractor_interface", "translation_interface", "ytdlp_interface"):
+                sub_w = getattr(self.toolsInterface, sub_name, None)
+                if sub_w is not None and hasattr(sub_w, "closeEvent"):
+                    try:
+                        sub_w.closeEvent(event)
+                    except Exception:
+                        pass
         for thread in self.findChildren(QtCore.QThread):
             if thread.isRunning():
                 for stop_method in ("stop", "cancel", "request_cancel"):
@@ -257,13 +269,8 @@ class SubtitleExtractorGUI(FluentWindow):
         self.move(x, y)
 
     def keyPressEvent(self, event):
-        """Xử lý sự kiện bàn phím"""
-        # Kiểm tra tổ hợp phím Ctrl+C
-        if event.key() == QtCore.Qt.Key_C and event.modifiers() == QtCore.Qt.ControlModifier:
-            print("\nỨng dụng được người dùng yêu cầu thoát bằng phím tắt Ctrl+C...")
-            self.close()
-        else:
-            super().keyPressEvent(event)
+        """Chuyển tiếp sự kiện bàn phím theo hành vi chuẩn của hệ điều hành."""
+        super().keyPressEvent(event)
 
 
 # Định danh tương thích cho các mô-đun và kiểm thử gọi MainWindow

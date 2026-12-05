@@ -1,12 +1,143 @@
 import os
 import queue
+import re
+import shutil
 import subprocess
 import threading
+from typing import Dict, List, Optional
 
 import cv2
 import numpy as np
 
 from .ffmpeg_cli import FFmpegCLI
+
+
+_ALLOWED_COLOR_SPACES = {
+    "bt709", "bt470bg", "smpte170m", "smpte240m", "bt2020nc", "bt2020c", "fcc", "ycgco",
+}
+_ALLOWED_COLOR_PRIMARIES = {
+    "bt709", "bt470m", "bt470bg", "smpte170m", "smpte240m", "film", "bt2020", "smpte428", "smpte431", "smpte432",
+}
+_ALLOWED_COLOR_TRANSFERS = {
+    "bt709", "gamma22", "gamma28", "smpte170m", "smpte240m", "linear", "log100", "log316",
+    "iec61966-2-4", "bt1361e", "iec61966-2-1", "bt2020-10", "bt2020-12", "smpte2084", "arib-std-b67",
+}
+_ALLOWED_COLOR_RANGES = {"tv", "pc", "mpeg", "jpeg"}
+
+
+def _resolve_ffprobe_path() -> Optional[str]:
+    """Tìm đường dẫn ffprobe cùng thư mục với ffmpeg hoặc trong PATH."""
+    ffmpeg_path = FFmpegCLI.instance().ffmpeg_path
+    if ffmpeg_path and os.path.isabs(ffmpeg_path):
+        ff_dir = os.path.dirname(ffmpeg_path)
+        for name in ("ffprobe.exe", "ffprobe"):
+            cand = os.path.join(ff_dir, name)
+            if os.path.isfile(cand):
+                return cand
+    return shutil.which("ffprobe")
+
+
+def probe_video_color_metadata(video_path: str) -> Dict[str, str]:
+    """Đọc thông số không gian màu gốc (dải màu, chuẩn màu) của video đầu vào."""
+    if not video_path:
+        return {}
+    startupinfo = None
+    creationflags = 0
+    if os.name == 'nt':
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        creationflags = 0x08000000
+
+    meta: Dict[str, str] = {}
+    ffprobe_path = _resolve_ffprobe_path()
+    if ffprobe_path:
+        try:
+            res = subprocess.run(
+                [
+                    ffprobe_path,
+                    '-v', 'error',
+                    '-select_streams', 'v:0',
+                    '-show_entries', 'stream=color_space,color_transfer,color_primaries,color_range',
+                    '-of', 'default=noprint_wrappers=1',
+                    video_path,
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                startupinfo=startupinfo,
+                creationflags=creationflags,
+                timeout=8,
+            )
+            if res.returncode == 0 and res.stdout:
+                for line in res.stdout.decode('utf-8', errors='ignore').splitlines():
+                    if '=' not in line:
+                        continue
+                    k, v = line.split('=', 1)
+                    k = k.strip()
+                    v = v.strip().lower()
+                    if v and v != 'unknown':
+                        meta[k] = v
+                if meta:
+                    return meta
+        except Exception:
+            pass
+
+    # Dự phòng: đọc từ ffmpeg -hide_banner -i
+    try:
+        ffmpeg_path = FFmpegCLI.instance().ffmpeg_path
+        res = subprocess.run(
+            [ffmpeg_path, '-hide_banner', '-i', video_path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            startupinfo=startupinfo,
+            creationflags=creationflags,
+            timeout=8,
+        )
+        stderr_txt = (res.stderr or b'').decode('utf-8', errors='ignore').lower()
+        m = re.search(r'yuv\w+\(([^)]+)\)', stderr_txt)
+        if m:
+            tokens = [t.strip() for t in m.group(1).split(',')]
+            for tok in tokens:
+                if '/' in tok:
+                    parts = [p.strip() for p in tok.split('/')]
+                    for p in parts:
+                        if p in _ALLOWED_COLOR_SPACES and 'color_space' not in meta:
+                            meta['color_space'] = p
+                        if p in _ALLOWED_COLOR_PRIMARIES and 'color_primaries' not in meta:
+                            meta['color_primaries'] = p
+                        if p in _ALLOWED_COLOR_TRANSFERS and 'color_transfer' not in meta:
+                            meta['color_transfer'] = p
+                else:
+                    if tok in _ALLOWED_COLOR_RANGES:
+                        meta['color_range'] = tok
+                    if tok in _ALLOWED_COLOR_SPACES:
+                        meta.setdefault('color_space', tok)
+                    if tok in _ALLOWED_COLOR_PRIMARIES:
+                        meta.setdefault('color_primaries', tok)
+                    if tok in _ALLOWED_COLOR_TRANSFERS:
+                        meta.setdefault('color_transfer', tok)
+    except Exception:
+        pass
+    return meta
+
+
+def build_color_metadata_ffmpeg_args(color_meta: Optional[Dict[str, str]]) -> List[str]:
+    """Chuyển thông số màu hợp lệ sang tham số FFmpeg để giữ nguyên màu gốc khi xuất."""
+    if not color_meta or not isinstance(color_meta, dict):
+        return []
+    args: List[str] = []
+    cs = str(color_meta.get('color_space', '')).strip().lower()
+    if cs in _ALLOWED_COLOR_SPACES:
+        args.extend(['-colorspace', cs])
+    cp = str(color_meta.get('color_primaries', '')).strip().lower()
+    if cp in _ALLOWED_COLOR_PRIMARIES:
+        args.extend(['-color_primaries', cp])
+    ct = str(color_meta.get('color_transfer', '')).strip().lower()
+    if ct in _ALLOWED_COLOR_TRANSFERS:
+        args.extend(['-color_trc', ct])
+    cr = str(color_meta.get('color_range', '')).strip().lower()
+    if cr in _ALLOWED_COLOR_RANGES:
+        args.extend(['-color_range', cr])
+    return args
 
 
 class FramePrefetcher:
@@ -23,11 +154,17 @@ class FramePrefetcher:
         self._thread.start()
 
     def _read_loop(self):
-        while not self._stopped:
-            ret, frame = self.cap.read()
-            self._buffer.put((ret, frame))
-            if not ret:
-                break
+        try:
+            while not self._stopped:
+                ret, frame = self.cap.read()
+                self._buffer.put((ret, frame))
+                if not ret:
+                    break
+        except Exception:
+            try:
+                self._buffer.put((False, None), timeout=0.5)
+            except Exception:
+                pass
 
     def read(self):
         """读取下一帧，接口与 cv2.VideoCapture.read() 一致。"""
@@ -116,13 +253,19 @@ class FFmpegVideoWriter:
 
     def _build_extra_args(self, codec):
         gop_size = str(max(1, int(self.fps)))
+        color_args = build_color_metadata_ffmpeg_args(getattr(self, 'color_metadata', None))
         if codec == 'h264_nvenc':
             return [
                 '-c:v', 'h264_nvenc',
                 '-pix_fmt', 'yuv420p',
                 '-g', gop_size,
-                '-cq', '19',
-                '-preset', 'p1',
+                '-rc', 'vbr',
+                '-cq', '18',
+                '-b:v', '0',
+                '-preset', 'p5',
+                '-spatial-aq', '1',
+                '-temporal-aq', '1',
+                *color_args,
             ]
         if codec == 'h264_amf':
             return [
@@ -132,6 +275,7 @@ class FFmpegVideoWriter:
                 '-rc', 'cqp',
                 '-qp_i', '19',
                 '-qp_p', '19',
+                *color_args,
             ]
         if codec == 'h264_qsv':
             return [
@@ -139,19 +283,22 @@ class FFmpegVideoWriter:
                 '-pix_fmt', 'yuv420p',
                 '-g', gop_size,
                 '-global_quality', '19',
+                *color_args,
             ]
         return [
             '-c:v', 'libx264',
             '-pix_fmt', 'yuv420p',
             '-g', gop_size,
             '-crf', '17',
-            '-preset', 'ultrafast',
+            '-preset', 'fast',
+            *color_args,
         ]
 
     def _start_process(self, codec):
         w, h = self.size
         self._codec = codec
         extra_args = self._build_extra_args(codec)
+        vf_args = ['-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2'] if (w % 2 != 0 or h % 2 != 0) else []
         cmd = [
             FFmpegCLI.instance().ffmpeg_path,
             '-y',
@@ -161,6 +308,7 @@ class FFmpegVideoWriter:
             '-pix_fmt', 'bgr24',
             '-r', str(self.fps),
             '-i', '-',
+            *vf_args,
             *extra_args,
             '-loglevel', 'error',
             self.output_path,
@@ -176,16 +324,19 @@ class FFmpegVideoWriter:
             cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             startupinfo=startupinfo,
             creationflags=creationflags,
         )
 
-    def __init__(self, output_path, fps, size):
+    def __init__(self, output_path, fps, size, color_metadata=None):
         self.output_path = output_path
         self.fps = fps
         self.size = size
+        self.color_metadata = color_metadata or {}
         self._fallback_buffer = []
+        self._frames_written = 0
+        self._can_fallback_cpu = True
         w, h = size
 
         # Mặc định sử dụng CPU encoding libx264; chỉ bật GPU khi khung hình đủ lớn (>=256x256)
@@ -225,34 +376,59 @@ class FFmpegVideoWriter:
         self._fallback_buffer.clear()
 
     def write(self, frame):
-        """写入一帧（numpy BGR 数组）。"""
+        """Ghi một khung hình BGR vào luồng mã hóa FFmpeg."""
         if frame.dtype != np.uint8:
             frame = np.clip(frame, 0, 255).astype(np.uint8)
         raw = frame.tobytes()
-        if self._codec != 'libx264' and len(self._fallback_buffer) < 16:
-            self._fallback_buffer.append(raw)
+        in_buffer = False
+        if self._codec != 'libx264' and self._can_fallback_cpu:
+            if len(self._fallback_buffer) < 16:
+                self._fallback_buffer.append(raw)
+                in_buffer = True
+            else:
+                # Bộ mã hóa GPU đã chạy ổn định qua 16 khung đầu -> giải phóng RAM đệm
+                self._fallback_buffer.clear()
+                self._can_fallback_cpu = False
         try:
-            if self._process.poll() is not None and self._codec != 'libx264':
+            if self._process.poll() is not None and self._codec != 'libx264' and self._can_fallback_cpu:
                 self._fallback_to_cpu()
+                self._can_fallback_cpu = False
+                if not in_buffer and self._process and self._process.stdin:
+                    self._process.stdin.write(raw)
+                self._frames_written += 1
                 return
             self._process.stdin.write(raw)
+            self._frames_written += 1
         except (BrokenPipeError, OSError):
-            if self._codec != 'libx264':
+            if self._codec != 'libx264' and self._can_fallback_cpu:
                 self._fallback_to_cpu()
+                self._can_fallback_cpu = False
+                if not in_buffer and self._process and self._process.stdin:
+                    try:
+                        self._process.stdin.write(raw)
+                        self._frames_written += 1
+                    except (BrokenPipeError, OSError):
+                        pass
 
     def release(self):
-        """关闭管道并等待编码完成。"""
+        """Đóng ống dẫn và chờ tiến trình mã hóa FFmpeg kết thúc."""
         try:
             if self._process.stdin:
                 self._process.stdin.close()
         except (BrokenPipeError, OSError):
+            pass
+        stderr_msg = b""
+        try:
+            if self._process.stderr:
+                stderr_msg = self._process.stderr.read() or b""
+        except Exception:
             pass
         try:
             self._process.wait(timeout=600)
         except subprocess.TimeoutExpired:
             self._process.terminate()
             self._process.wait(timeout=5)
-        if self._process.returncode != 0 and self._codec != 'libx264' and self._fallback_buffer:
+        if self._process.returncode != 0 and self._codec != 'libx264' and self._can_fallback_cpu and self._fallback_buffer:
             self._fallback_to_cpu()
             try:
                 if self._process.stdin:
@@ -260,8 +436,15 @@ class FFmpegVideoWriter:
             except (BrokenPipeError, OSError):
                 pass
             try:
+                if self._process.stderr:
+                    stderr_msg = self._process.stderr.read() or b""
+            except Exception:
+                pass
+            try:
                 self._process.wait(timeout=600)
             except subprocess.TimeoutExpired:
                 self._process.terminate()
                 self._process.wait(timeout=5)
+        elif self._process.returncode != 0 and stderr_msg:
+            print(f"[FFmpegVideoWriter] Lỗi mã hóa ({self._codec}): {stderr_msg.decode('utf-8', errors='ignore').strip()}")
         self._fallback_buffer.clear()

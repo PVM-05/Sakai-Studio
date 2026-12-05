@@ -37,13 +37,15 @@ class SubtitleExporter:
     def export_srt(output_path: str, subtitle_items: List[Dict[str, Any]], fps: float) -> str:
         """Xuất file phụ đề dạng chuẩn SRT."""
         lines = []
-        for idx, item in enumerate(subtitle_items, 1):
+        seq = 1
+        for item in subtitle_items:
             start_str = frame_to_timestamp_srt(item['start_frame'], fps)
             end_str = frame_to_timestamp_srt(item['end_frame'], fps)
             text = item.get('translated_text') or item.get('text', '')
             if not text.strip():
                 continue
-            lines.append(f"{idx}\n{start_str} --> {end_str}\n{text}\n")
+            lines.append(f"{seq}\n{start_str} --> {end_str}\n{text}\n")
+            seq += 1
 
         content = "\n".join(lines)
         with open(output_path, "w", encoding="utf-8") as f:
@@ -51,18 +53,31 @@ class SubtitleExporter:
         return output_path
 
     @staticmethod
-    def export_ass(output_path: str, subtitle_items: List[Dict[str, Any]], fps: float, style_type: str = "tiktok_yellow", sub_areas: list = None) -> str:
+    def export_ass(
+        output_path: str,
+        subtitle_items: List[Dict[str, Any]],
+        fps: float,
+        style_type: str = "tiktok_yellow",
+        sub_areas: list = None,
+        video_width: int = 0,
+        video_height: int = 0,
+    ) -> str:
         """Xuất file phụ đề dạng chuẩn ASS với phong cách TikTok / Shorts viền đen nổi bật."""
         import json
         from pathlib import Path
         mmo_cfg = {}
-        cfg_path = Path(output_path).parent.parent / "config" / "mmo_settings.json"
-        if os.path.exists(cfg_path):
-            try:
-                with open(cfg_path, 'r', encoding='utf-8') as f:
-                    mmo_cfg = json.load(f)
-            except Exception:
-                pass
+        project_root = Path(__file__).resolve().parent.parent.parent.parent
+        for cfg_candidate in (
+            project_root / "config" / "mmo_settings.json",
+            Path(output_path).parent.parent / "config" / "mmo_settings.json",
+        ):
+            if os.path.exists(cfg_candidate):
+                try:
+                    with open(cfg_candidate, 'r', encoding='utf-8') as f:
+                        mmo_cfg = json.load(f)
+                    break
+                except Exception:
+                    pass
                 
         font_name = mmo_cfg.get('sub_font_name', 'Arial')
         outline_size = int(mmo_cfg.get('sub_outline_size', '3'))
@@ -70,9 +85,13 @@ class SubtitleExporter:
         
         primary_color = "&H0000FFFF" if "yellow" in style_type else "&H00FFFFFF"
 
+        play_res_x = int(video_width) if video_width and int(video_width) > 0 else 1920
+        play_res_y = int(video_height) if video_height and int(video_height) > 0 else 1080
         header = f"""[Script Info]
 Title: MMO Translated Subtitles
 ScriptType: v4.00+
+PlayResX: {play_res_x}
+PlayResY: {play_res_y}
 WrapStyle: 0
 ScaledBorderAndShadow: yes
 

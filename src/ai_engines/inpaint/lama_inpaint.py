@@ -24,8 +24,8 @@ class LamaInpaint:
         else:
             orig_height, orig_width = np.array(image).shape[:2]
         image, mask = prepare_img_and_mask(image, mask, self.device)
-        # Đảm bảo mask được binarize thành 0 và 1 (tránh bị chia 255 ở prepare_img_and_mask làm nhạt mask)
-        mask = (mask > 0).float()
+        # Dùng ngưỡng 0.1 để tránh đuôi làm mềm Gaussian siêu nhỏ làm phồng lỗ xóa
+        mask = (mask > 0.1).float()
         
         device_type = "cuda" if self.device.type == "cuda" else "cpu"
         # LAMA uses Fast Fourier Convolution (FFC). cuFFT in FP16 requires power-of-2 dimensions.
@@ -39,33 +39,33 @@ class LamaInpaint:
             cur_res = cur_res[:orig_height, :orig_width]
             if is_bgr:
                 cur_res = cv2.cvtColor(cur_res, cv2.COLOR_RGB2BGR)
-            
-        import gc
-        gc.collect()
-        if torch.cuda.is_available(): torch.cuda.empty_cache()
-            
+
         return cur_res
 
     def _inpaint_batch(self, images: List[np.ndarray], masks: List[np.ndarray]):
-        """批量推理：将多帧分小批次送入 GPU，避免单次推理过大导致卡死"""
+        """Xử lý theo lô nhỏ tự điều chỉnh theo VRAM, tự lùi về từng khung nếu gặp tràn bộ nhớ."""
         if len(images) == 1:
             return [self.inpaint(images[0], masks[0])]
 
         orig_height, orig_width = images[0].shape[:2]
-        
-        # Tính mini_batch_size động theo VRAM khả dụng thay vì hardcode 4
+
         from src.core.tools.hardware_accelerator import HardwareAccelerator
         vram_mb = HardwareAccelerator.instance().get_available_vram_mb()
-        if vram_mb > 0:
-            # LAMA cần nhiều RAM hơn do FFC, ước lượng an toàn ~16 bytes per pixel cho toàn bộ tensor
+        if orig_width * orig_height > 1280 * 720:
+            mini_batch_size = 1
+        elif vram_mb > 0:
             bytes_per_frame = orig_width * orig_height * 16
-            mini_batch_size = max(1, min(4, int(vram_mb * 1024 * 1024 / bytes_per_frame)))
+            mini_batch_size = max(1, min(4, int(vram_mb * 1024 * 1024 / max(1, bytes_per_frame))))
         else:
             mini_batch_size = 4
-            
+
         results = [None] * len(images)
         for start in range(0, len(images), mini_batch_size):
             end = min(start + mini_batch_size, len(images))
+            if end - start == 1:
+                results[start] = self.inpaint(images[start], masks[start])
+                continue
+
             batch_imgs = []
             batch_masks = []
             for i in range(start, end):
@@ -76,29 +76,40 @@ class LamaInpaint:
             padded_imgs = np.stack([pad_img_to_modulo(img, 8) for img in batch_imgs])
             padded_masks = np.stack([pad_img_to_modulo(m, 8) for m in batch_masks])
 
-            img_tensor = torch.from_numpy(padded_imgs).to(self.device)
-            mask_tensor = torch.from_numpy(padded_masks).to(self.device)
-            mask_tensor = (mask_tensor > 0) * 1
+            img_tensor = None
+            mask_tensor = None
+            try:
+                img_tensor = torch.from_numpy(padded_imgs).to(self.device)
+                mask_tensor = torch.from_numpy(padded_masks).to(self.device)
+                mask_tensor = (mask_tensor > 0.1) * 1
 
-            device_type = "cuda" if self.device.type == "cuda" else "cpu"
-            # LAMA uses Fast Fourier Convolution (FFC). cuFFT in FP16 requires power-of-2 dimensions.
-            # To support arbitrary crop sizes, we must use FP32.
-            dtype = torch.float32
+                device_type = "cuda" if self.device.type == "cuda" else "cpu"
+                dtype = torch.float32
 
-            with torch.inference_mode(), torch.autocast(device_type=device_type, dtype=dtype):
-                inpainted = self.model(img_tensor, mask_tensor)
-                batch_results = inpainted.permute(0, 2, 3, 1).detach().cpu().numpy()
-                batch_results = np.clip(batch_results * 255, 0, 255).astype('uint8')
+                with torch.inference_mode(), torch.autocast(device_type=device_type, dtype=dtype):
+                    inpainted = self.model(img_tensor, mask_tensor)
+                    batch_results = inpainted.permute(0, 2, 3, 1).detach().cpu().numpy()
+                    batch_results = np.clip(batch_results * 255, 0, 255).astype('uint8')
 
-            for i in range(end - start):
-                res = batch_results[i][:orig_height, :orig_width]
-                res = cv2.cvtColor(res, cv2.COLOR_RGB2BGR)
-                results[start + i] = res
-
-            del img_tensor, mask_tensor, padded_imgs, padded_masks
-            import gc
-            gc.collect()
-            if torch.cuda.is_available(): torch.cuda.empty_cache()
+                for i in range(end - start):
+                    res = batch_results[i][:orig_height, :orig_width]
+                    res = cv2.cvtColor(res, cv2.COLOR_RGB2BGR)
+                    results[start + i] = res
+            except Exception as exc:
+                err_lower = str(exc).lower()
+                is_oom = isinstance(exc, MemoryError) or "out of memory" in err_lower or "unable to allocate" in err_lower
+                if not is_oom:
+                    raise
+                del img_tensor, mask_tensor
+                img_tensor = None
+                mask_tensor = None
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                for i in range(start, end):
+                    results[i] = self.inpaint(images[i], masks[i])
+            finally:
+                del img_tensor, mask_tensor, padded_imgs, padded_masks
 
         return results
 
@@ -133,6 +144,8 @@ class LamaInpaint:
             input_mask = mask_list
             is_mask_list = True
         elif is_mask_list:
+            if not input_mask:
+                return [f.copy() for f in input_frames]
             first_m = input_mask[0]
             ref_mask = first_m[:, :, None] if first_m.ndim == 2 else first_m
             union_mask = np.zeros_like(ref_mask)
@@ -146,9 +159,9 @@ class LamaInpaint:
         H_ori, W_ori = calc_mask.shape[:2]
         H_ori = int(H_ori + 0.5)
         W_ori = int(W_ori + 0.5)
-        # 确定去字幕的垂直高度部分
+        # Mở rộng ngữ cảnh nền 96px giúp tích chập tần số FFC đọc đủ cấu trúc xung quanh
         split_h = int(W_ori * 3 / 16)
-        inpaint_area = get_inpaint_area_by_mask(W_ori, H_ori, split_h, calc_mask)
+        inpaint_area = get_inpaint_area_by_mask(W_ori, H_ori, split_h, calc_mask, multiple=8, padding=96)
         # 高分辨率帧存储列表
         frames_hr = [f.copy() for f in input_frames]
         comps = {}  # 存放补全后帧的字典
@@ -181,10 +194,11 @@ class LamaInpaint:
 
         # 如果存在去除部分
         if inpaint_area:
+            feather_px = getattr(config.maskFeather, 'value', 4) if hasattr(config, 'maskFeather') else 4
             for j in range(len(frames_hr)):
                 frame = frames_hr[j]
                 if is_mask_list:
-                    m_j = input_mask[j]
+                    m_j = input_mask[min(j, len(input_mask) - 1)]
                     cur_mask = m_j[:, :, None] if m_j.ndim == 2 else m_j
                 else:
                     cur_mask = calc_mask
@@ -193,14 +207,13 @@ class LamaInpaint:
                     mask_area = cur_mask[inpaint_area[k][0]:inpaint_area[k][1], inpaint_area[k][2]:inpaint_area[k][3], :]
                     comp = comps[k][j]
                     
-                    # Xác định phương pháp hòa trộn dựa trên cấu hình
                     use_poisson = False
                     if hasattr(config, 'poissonBlending'):
                         use_poisson = config.poissonBlending.value
                     method = 'poisson' if use_poisson else 'feather'
                     
                     original_crop = frame[inpaint_area[k][0]:inpaint_area[k][1], inpaint_area[k][2]:inpaint_area[k][3], :]
-                    blended = blend_inpaint(original_crop, comp, mask_area, method=method, feather_pixels=8)
+                    blended = blend_inpaint(original_crop, comp, mask_area, method=method, feather_pixels=feather_px)
                     frame[inpaint_area[k][0]:inpaint_area[k][1], inpaint_area[k][2]:inpaint_area[k][3], :] = blended
                 inpainted_frames.append(frame)
         else:

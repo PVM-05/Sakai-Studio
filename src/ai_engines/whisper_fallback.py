@@ -224,8 +224,21 @@ def run_ffmpeg_whisper_segments(
             "-af", filter_expr,
             "-f", "null", "-",
         ]
+        startupinfo = None
+        creationflags = 0
+        if os.name == "nt":
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            creationflags = 0x08000000
         try:
-            subprocess.run(cmd, check=True, capture_output=True, timeout=timeout)
+            subprocess.run(
+                cmd,
+                check=True,
+                capture_output=True,
+                timeout=timeout,
+                startupinfo=startupinfo,
+                creationflags=creationflags,
+            )
         except subprocess.CalledProcessError as exc:
             stderr = (exc.stderr or b"")
             if isinstance(stderr, bytes):
@@ -270,6 +283,7 @@ def run_whisper_segments(audio_path: str, model_size: str = "tiny",
             f"faster-whisper import failed; Whisper fallback disabled: {exc}"
         )
         return None
+    model = None
     try:
         model = WhisperModel(model_size, device="auto", compute_type=compute_type)
         segments, _info = model.transcribe(audio_path, language=language)
@@ -282,9 +296,26 @@ def run_whisper_segments(audio_path: str, model_size: str = "tiny",
     except Exception as exc:
         logger.warning(f"Whisper transcription failed: {exc}")
         return None
+    finally:
+        if model is not None:
+            del model
+            try:
+                import gc, torch
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
 
 
 def _find_ffmpeg_executable() -> Optional[str]:
+    try:
+        from src.core.tools.ffmpeg_cli import FFmpegCLI
+        cli_path = FFmpegCLI.instance().ffmpeg_path
+        if cli_path:
+            return cli_path
+    except Exception:
+        pass
     if shutil.which("ffmpeg"):
         return "ffmpeg"
     possible_paths = [

@@ -28,7 +28,7 @@ except ImportError:
     get_device = None
 
 from src.core.config import config
-from src.core.tools.inpaint_tools import get_inpaint_area_by_mask, blend_inpaint
+from src.core.tools.inpaint_tools import get_inpaint_area_by_mask, blend_inpaint, detect_scene_cuts_in_frames
 from src.core.tools.model_config import ModelConfig
 
 import warnings
@@ -171,14 +171,13 @@ class PropainterInpaint:
         self.sub_video_length = sub_video_length
         # Length of local neighboring frames.'
         self.neighbor_length = 10
-        # Mask dilation for video and flow masking
-        self.mask_dilation = 4
+        # Mặt nạ truyền vào đã nở sẵn từ get_mask, chỉ nở tối thiểu cho biến hình ảnh và vừa đủ cho RAFT
+        self.flow_mask_dilation = 4
+        self.mask_dilation = 1
         # Stride of global reference frames
         self.ref_stride = 10
         # Iterations for RAFT inference
         self.raft_iter = 20
-        # Stride of global reference frames
-        self.ref_stride = 10
         # 设置raft模型
         self.fix_raft = self.init_raft_model()
         # 设置fix_flow模型
@@ -211,26 +210,54 @@ class PropainterInpaint:
         return model
 
     def inpaint(self, frames, mask):
+        if not frames:
+            return []
+        if isinstance(frames[0], np.ndarray):
+            if len(frames) >= 4:
+                scene_segments = detect_scene_cuts_in_frames(frames)
+                if len(scene_segments) > 1:
+                    out_frames = []
+                    is_mask_seq = isinstance(mask, (list, tuple))
+                    for seg_s, seg_e in scene_segments:
+                        seg_m = list(mask[seg_s:seg_e]) if is_mask_seq else mask
+                        out_frames.extend(self._inpaint_single_scene(frames[seg_s:seg_e], seg_m))
+                    return out_frames
+        return self._inpaint_single_scene(frames, mask)
+
+    def _inpaint_single_scene(self, frames, mask):
+        if not frames:
+            return []
+        if len(frames) == 1:
+            f0 = frames[0]
+            if not isinstance(f0, np.ndarray):
+                f0 = cv2.cvtColor(np.asarray(f0), cv2.COLOR_RGB2BGR)
+            m0 = mask[0] if isinstance(mask, (list, tuple)) and mask else mask
+            if m0 is None:
+                return [f0.copy()]
+            m0_u8 = (m0[:, :, 0] if m0.ndim == 3 else m0)
+            m0_u8 = ((m0_u8 > 0.05) if m0_u8.dtype != np.uint8 else (m0_u8 > 0)).astype(np.uint8) * 255
+            if not np.any(m0_u8 > 0):
+                return [f0.copy()]
+            return [cv2.inpaint(f0, m0_u8, 3, cv2.INPAINT_TELEA)]
         if isinstance(frames[0], np.ndarray):
             frames = [Image.fromarray(cv2.cvtColor(f, cv2.COLOR_BGR2RGB)) for f in frames]
         size = frames[0].size
         frames_len = len(frames)
+        flow_dil = getattr(self, 'flow_mask_dilation', 4)
         flow_masks, masks_dilated = read_mask(mask, frames_len, size,
-                                              flow_mask_dilates=self.mask_dilation,
+                                              flow_mask_dilates=flow_dil,
                                               mask_dilates=self.mask_dilation)
+        if len(flow_masks) > frames_len:
+            flow_masks = flow_masks[:frames_len]
+        if len(masks_dilated) > frames_len:
+            masks_dilated = masks_dilated[:frames_len]
         w, h = size
-        # for saving the masked frames or video
-        masked_frame_for_save = []
-        for i in range(len(frames)):
-            mask_ = np.expand_dims(np.array(masks_dilated[i]), 2).repeat(3, axis=2) / 255.
-            img = np.array(frames[i])
-            green = np.zeros([h, w, 3])
-            green[:, :, 1] = 255
-            alpha = 0.6
-            # alpha = 1.0
-            fuse_img = (1 - alpha) * img + alpha * green
-            fuse_img = mask_ * fuse_img + (1 - mask_) * img
-            masked_frame_for_save.append(fuse_img.astype(np.uint8))
+        if w <= 720:
+            raft_iters = self.raft_iter
+        elif w <= 1280:
+            raft_iters = min(self.raft_iter, 16)
+        else:
+            raft_iters = min(self.raft_iter, 12)
 
         frames_inp = [np.array(f).astype(np.uint8) for f in frames]
         frames = to_tensors()(frames).unsqueeze(0) * 2 - 1
@@ -256,16 +283,16 @@ class PropainterInpaint:
                 for f in range(0, video_length, short_clip_len):
                     end_f = min(video_length, f + short_clip_len)
                     if f == 0:
-                        flows_f, flows_b = self.fix_raft(frames[:, f:end_f], iters=self.raft_iter)
+                        flows_f, flows_b = self.fix_raft(frames[:, f:end_f], iters=raft_iters)
                     else:
-                        flows_f, flows_b = self.fix_raft(frames[:, f - 1:end_f], iters=self.raft_iter)
+                        flows_f, flows_b = self.fix_raft(frames[:, f - 1:end_f], iters=raft_iters)
                     gt_flows_f_list.append(flows_f)
                     gt_flows_b_list.append(flows_b)
                 gt_flows_f = torch.cat(gt_flows_f_list, dim=1)
                 gt_flows_b = torch.cat(gt_flows_b_list, dim=1)
                 gt_flows_bi = (gt_flows_f, gt_flows_b)
             else:
-                gt_flows_bi = self.fix_raft(frames, iters=self.raft_iter)
+                gt_flows_bi = self.fix_raft(frames, iters=raft_iters)
 
             if self.use_half:
                 frames, flow_masks, masks_dilated = frames.half(), flow_masks.half(), masks_dilated.half()
@@ -298,6 +325,7 @@ class PropainterInpaint:
             else:
                 pred_flows_bi, _ = self.fix_flow_complete.forward_bidirect_flow(gt_flows_bi, flow_masks)
                 pred_flows_bi = self.fix_flow_complete.combine_flow(gt_flows_bi, pred_flows_bi, flow_masks)
+            del gt_flows_bi, flow_masks
 
             # ---- image propagation ----
             masked_frames = frames * (1 - masks_dilated)
@@ -331,11 +359,12 @@ class PropainterInpaint:
                                                                        'nearest')
                 updated_frames = frames * (1 - masks_dilated) + prop_imgs.view(b, t, 3, h, w) * masks_dilated
                 updated_masks = updated_local_masks.view(b, t, 1, h, w)
+            del masked_frames
 
-        ori_frames = frames_inp
-        comp_frames = [None] * video_length
+        accum_frames = [None] * video_length
+        accum_weights = [0.0] * video_length
 
-        neighbor_stride = self.neighbor_length // 2
+        neighbor_stride = max(1, self.neighbor_length // 2)
         if video_length > self.sub_video_length:
             ref_num = self.sub_video_length // self.ref_stride
         else:
@@ -355,91 +384,101 @@ class PropainterInpaint:
                 pred_flows_bi[0][:, neighbor_ids[:-1], :, :, :], pred_flows_bi[1][:, neighbor_ids[:-1], :, :, :])
 
             with torch.no_grad():
-                # 1.0 indicates mask
                 l_t = len(neighbor_ids)
                 pred_img = self.model(selected_imgs, selected_pred_flows_bi, selected_masks, selected_update_masks, l_t)
                 pred_img = pred_img.view(-1, 3, h, w)
                 pred_img = (pred_img + 1) / 2
                 pred_img = pred_img.cpu().permute(0, 2, 3, 1).numpy() * 255
-                binary_masks = masks_dilated[0, neighbor_ids, :, :, :].cpu().permute(
-                    0, 2, 3, 1).numpy().astype(np.uint8)
                 for i in range(len(neighbor_ids)):
                     idx = neighbor_ids[i]
-                    img = np.array(pred_img[i]).astype(np.float32) * binary_masks[i] \
-                          + ori_frames[idx].astype(np.float32) * (1 - binary_masks[i])
-                    if comp_frames[idx] is None:
-                        comp_frames[idx] = img
+                    w_i = max(0.25, 1.0 - 0.5 * abs(idx - f) / float(neighbor_stride))
+                    img = np.asarray(pred_img[i], dtype=np.float32)
+                    if accum_frames[idx] is None:
+                        accum_frames[idx] = img * w_i
                     else:
-                        comp_frames[idx] = comp_frames[idx] * 0.5 + img * 0.5
+                        accum_frames[idx] += img * w_i
+                    accum_weights[idx] += w_i
 
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-        # save videos frame
-        comp_frames = [cv2.cvtColor(i.astype(np.uint8), cv2.COLOR_RGB2BGR) for i in comp_frames]
+        comp_frames = [
+            cv2.cvtColor(np.clip(accum_frames[i] / max(accum_weights[i], 1e-5), 0, 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
+            if accum_frames[i] is not None else cv2.cvtColor(frames_inp[i], cv2.COLOR_RGB2BGR)
+            for i in range(video_length)
+        ]
         return comp_frames
 
-    def __call__(self, input_frames: List[np.ndarray], input_mask: np.ndarray):
+    def __call__(self, input_frames: List[np.ndarray], input_mask):
         """
         :param input_frames: 原视频帧
-        :param input_mask: 字幕区域mask
+        :param input_mask: Mặt nạ đơn hoặc danh sách mặt nạ theo từng khung hình
         """
-        mask = input_mask[:, :, None] if input_mask.ndim == 2 else input_mask
+        is_mask_list = isinstance(input_mask, (list, tuple))
+        if is_mask_list:
+            if not input_mask:
+                return [f.copy() for f in input_frames]
+            first_m = input_mask[0]
+            ref_mask = first_m[:, :, None] if first_m.ndim == 2 else first_m
+            union_mask = np.zeros_like(ref_mask, dtype=np.float32)
+            for m in input_mask:
+                m_3d = (m[:, :, None] if m.ndim == 2 else m).astype(np.float32)
+                union_mask = np.maximum(union_mask, m_3d)
+            mask = union_mask
+        else:
+            mask = input_mask[:, :, None] if input_mask.ndim == 2 else input_mask
+
         H_ori, W_ori = mask.shape[:2]
         H_ori = int(H_ori + 0.5)
         W_ori = int(W_ori + 0.5)
-        # 确定去字幕的垂直高度部分
         split_h = int(W_ori * 3 / 16)
-        inpaint_area = get_inpaint_area_by_mask(W_ori, H_ori, split_h, mask, multiple=16)
-        # 初始化帧存储变量
-        # 高分辨率帧存储列表
+        inpaint_area = get_inpaint_area_by_mask(W_ori, H_ori, split_h, mask, multiple=16, padding=64)
+
         frames_hr = [f.copy() for f in input_frames]
-        frames_scaled = {}  # 存放缩放后帧的字典
-        masks_scaled = {}  # 存放缩放后遮罩的字典
-        comps = {}  # 存放补全后帧的字典
-        # 存储最终的视频帧
+        frames_scaled = {}
+        masks_scaled = {}
+        comps = {}
         inpainted_frames = []
         for k in range(len(inpaint_area)):
-            frames_scaled[k] = []  # 为每个去除部分初始化一个列表
-            masks_scaled[k] = []  # 为每个去除部分初始化一个列表
+            frames_scaled[k] = []
+            masks_scaled[k] = []
 
-        # 读取并缩放帧
         for j in range(len(frames_hr)):
             image = frames_hr[j]
-            # 对每个去除部分进行切割和缩放
+            if is_mask_list:
+                m_j = input_mask[min(j, len(input_mask) - 1)]
+                cur_mask = m_j[:, :, None] if m_j.ndim == 2 else m_j
+            else:
+                cur_mask = mask
             for k in range(len(inpaint_area)):
-                image_crop = image[inpaint_area[k][0]:inpaint_area[k][1], inpaint_area[k][2]:inpaint_area[k][3], :]  # 切割
-                mask_crop = mask[inpaint_area[k][0]:inpaint_area[k][1], inpaint_area[k][2]:inpaint_area[k][3], :]  # 切割
-                frames_scaled[k].append(image_crop)  # 将缩放后的帧添加到对应列表
-                masks_scaled[k].append(mask_crop)  # 将缩放后的遮罩添加到对应列表
+                y1_a, y2_a, x1_a, x2_a = inpaint_area[k]
+                frames_scaled[k].append(image[y1_a:y2_a, x1_a:x2_a, :])
+                masks_scaled[k].append(cur_mask[y1_a:y2_a, x1_a:x2_a, :])
 
-        # 处理每一个去除部分
         for k in range(len(inpaint_area)):
-            # 调用inpaint函数进行处理
-            comps[k] = self.inpaint(frames_scaled[k], masks_scaled[k][0])
+            mask_arg = masks_scaled[k] if is_mask_list else masks_scaled[k][0]
+            comps[k] = self.inpaint(frames_scaled[k], mask_arg)
             del frames_scaled[k], masks_scaled[k]
             gc.collect()
 
-        # 如果存在去除部分
         if inpaint_area:
+            feather_px = getattr(config.maskFeather, 'value', 4) if hasattr(config, 'maskFeather') else 4
             for j in range(len(frames_hr)):
-                frame = frames_hr[j]  # 取出原始帧
-                # 对于模式中的每一个段落
+                frame = frames_hr[j]
+                if is_mask_list:
+                    m_j = input_mask[min(j, len(input_mask) - 1)]
+                    cur_mask = m_j[:, :, None] if m_j.ndim == 2 else m_j
+                else:
+                    cur_mask = mask
                 for k in range(len(inpaint_area)):
-                    comp = comps[k][j]  # 获取补全后的帧
-                    # 实现遮罩区域内的图像融合 (Feather Blending)
-                    original_crop = frame[inpaint_area[k][0]:inpaint_area[k][1], inpaint_area[k][2]:inpaint_area[k][3], :]
-                    mask_area = mask[inpaint_area[k][0]:inpaint_area[k][1], inpaint_area[k][2]:inpaint_area[k][3], :]
-                    
-                    use_poisson = False
-                    if hasattr(config, 'poissonBlending'):
-                        use_poisson = config.poissonBlending.value
+                    y1_a, y2_a, x1_a, x2_a = inpaint_area[k]
+                    comp = comps[k][j]
+                    original_crop = frame[y1_a:y2_a, x1_a:x2_a, :]
+                    mask_area = cur_mask[y1_a:y2_a, x1_a:x2_a, :]
+                    use_poisson = bool(hasattr(config, 'poissonBlending') and config.poissonBlending.value)
                     method = 'poisson' if use_poisson else 'feather'
-                    
-                    blended = blend_inpaint(original_crop, comp, mask_area, method=method, feather_pixels=8)
-                    frame[inpaint_area[k][0]:inpaint_area[k][1], inpaint_area[k][2]:inpaint_area[k][3], :] = blended
-                # 将最终帧添加到列表
+                    blended = blend_inpaint(original_crop, comp, mask_area, method=method, feather_pixels=feather_px)
+                    frame[y1_a:y2_a, x1_a:x2_a, :] = blended
                 inpainted_frames.append(frame)
-                # print(f'processing frame, {len(frames_hr) - j} left')
         else:
             inpainted_frames = frames_hr
         return inpainted_frames

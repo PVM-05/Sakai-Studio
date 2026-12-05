@@ -245,15 +245,15 @@ class HistoryActionWidget(QtWidgets.QWidget):
 class ThumbnailDownloader(QThread):
     finished_sig = Signal(bytes)
 
-    def __init__(self, url):
-        super().__init__()
+    def __init__(self, url, parent=None):
+        super().__init__(parent)
         self.url = url
 
     def run(self):
         thumb_data = None
         try:
             req = urllib.request.Request(self.url, headers={'User-Agent': 'Mozilla/5.0'})
-            with urllib.request.urlopen(req) as response:
+            with urllib.request.urlopen(req, timeout=15) as response:
                 thumb_data = response.read()
         except Exception as e:
             print("Error downloading thumbnail:", e)
@@ -306,8 +306,8 @@ class YtdlpAnalysisWorker(QThread):
     finished_sig = Signal(dict)
     error_sig = Signal(str)
 
-    def __init__(self, url, cookiefile=None, browser_cookies=None):
-        super().__init__()
+    def __init__(self, url, cookiefile=None, browser_cookies=None, parent=None):
+        super().__init__(parent)
         self.url = normalize_video_url(url)
         self.cookiefile = cookiefile
         self.browser_cookies = browser_cookies
@@ -319,7 +319,7 @@ class YtdlpAnalysisWorker(QThread):
             ydl_opts = {
                 'noplaylist': False,
                 'extract_flat': 'in_playlist',
-                'ignoreerrors': True,
+                'ignoreerrors': False,
                 'allow_unverified_js': True,
                 'remote_components': ['ejs:github'],
                 'js_runtimes': {
@@ -339,6 +339,8 @@ class YtdlpAnalysisWorker(QThread):
                 if cookie_path:
                     ydl_opts['cookiefile'] = cookie_path
 
+            if yt_dlp is None:
+                raise RuntimeError("Thư viện yt_dlp chưa được cài đặt trong môi trường hiện tại.")
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 result_info = ydl.extract_info(self.url, download=False)
         except Exception as e:
@@ -348,6 +350,8 @@ class YtdlpAnalysisWorker(QThread):
             self.error_sig.emit(error_msg)
         elif result_info is not None:
             self.finished_sig.emit(result_info)
+        else:
+            self.error_sig.emit("Không thể phân tích liên kết hoặc video không tồn tại / bị giới hạn truy cập.")
 
 
 class YtdlpWorker(QThread):
@@ -359,8 +363,8 @@ class YtdlpWorker(QThread):
     error_sig = Signal(str)            # Error message
     finished_sig = Signal(str)         # Path of the downloaded file
 
-    def __init__(self, url, save_dir, format_opt, selected_format_id=None, selected_format_type=None, cookiefile=None, preferred_container=None, preferred_audio_format=None, concurrent_fragments=4, custom_filename=None, browser_cookies=None):
-        super().__init__()
+    def __init__(self, url, save_dir, format_opt, selected_format_id=None, selected_format_type=None, cookiefile=None, preferred_container=None, preferred_audio_format=None, concurrent_fragments=4, custom_filename=None, browser_cookies=None, parent=None):
+        super().__init__(parent)
         self.url = normalize_video_url(url)
         self.save_dir = save_dir
         self.format_opt = format_opt
@@ -452,7 +456,7 @@ class YtdlpWorker(QThread):
             'logger': YtdlpLogger(self.log_sig),
             'noprogress': True,
             'noplaylist': True,
-            'ignoreerrors': True,
+            'ignoreerrors': False,
             'allow_unverified_js': True,
             'remote_components': ['ejs:github'],
             'concurrent_fragment_downloads': self.concurrent_fragments,
@@ -511,9 +515,13 @@ class YtdlpWorker(QThread):
         error_msg = None
         cancelled = False
         try:
+            if yt_dlp is None:
+                raise RuntimeError("Thư viện yt_dlp chưa được cài đặt trong môi trường hiện tại.")
             self.status_sig.emit('downloading')
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(self.url, download=True)
+                if not info or not isinstance(info, dict):
+                    raise RuntimeError("Không thể trích xuất dữ liệu video từ nguồn tải.")
                 if info.get('_type') == 'playlist':
                     entries = info.get('entries') or []
                     if entries and entries[0]:
@@ -575,6 +583,7 @@ class YtdlpInterface(ScrollArea):
         self.settings = load_settings()
         self.download_queue = []
         self.current_queue_index = -1
+        self._queue_cancelled = False
         self.download_history = self.settings.get('download_history', [])
         
         self.__init_widgets()
@@ -1236,34 +1245,36 @@ class YtdlpInterface(ScrollArea):
                 main_win.toolsInterface.open_video_in_remover(self.downloaded_filepath)
 
     def download_thumbnail_file(self):
-        if not self.current_thumbnail_url:
+        if not self.current_thumbnail_url and not self.current_thumbnail_bytes:
             return
         
         default_name = "thumbnail.jpg"
         save_path, _ = FolderMemoryDialog.getSaveFileName(
             self, 
-            "Lưu ảnh Thumbnail / Save Thumbnail", 
+            "Lưu ảnh thu nhỏ", 
             default_filename=default_name, 
-            filter_str="Images (*.jpg *.png);;All Files (*)",
+            filter_str="Ảnh (*.jpg *.png);;Tất cả tệp (*)",
             category="video"
         )
         if save_path:
             try:
-                req = urllib.request.Request(self.current_thumbnail_url, headers={'User-Agent': 'Mozilla/5.0'})
-                with urllib.request.urlopen(req) as response:
-                    data = response.read()
+                data = self.current_thumbnail_bytes
+                if not data:
+                    req = urllib.request.Request(self.current_thumbnail_url, headers={'User-Agent': 'Mozilla/5.0'})
+                    with urllib.request.urlopen(req, timeout=10) as response:
+                        data = response.read()
                 with open(save_path, 'wb') as f:
                     f.write(data)
                 InfoBar.success(
                     title=tr['Ytdlp']['Title'],
-                    content=f"Đã lưu thumbnail tại: {os.path.basename(save_path)}",
+                    content=f"Đã lưu ảnh thu nhỏ tại: {os.path.basename(save_path)}",
                     duration=3000,
                     parent=self
                 )
             except Exception as e:
                 InfoBar.error(
                     title=tr['Ytdlp']['Title'],
-                    content=f"Lỗi tải thumbnail: {e}",
+                    content=f"Lỗi tải ảnh thu nhỏ: {e}",
                     duration=5000,
                     parent=self
                 )
@@ -1314,6 +1325,13 @@ class YtdlpInterface(ScrollArea):
             )
             return
 
+        if hasattr(self, 'analysis_worker') and self.analysis_worker is not None:
+            try:
+                if self.analysis_worker.isRunning():
+                    return
+            except (RuntimeError, Exception):
+                self.analysis_worker = None
+
         self.settings['last_url'] = url
         save_settings(self.settings)
 
@@ -1337,16 +1355,9 @@ class YtdlpInterface(ScrollArea):
         self.open_folder_btn.hide()
         self.open_remover_btn.hide()
 
-        if hasattr(self, 'analysis_worker') and self.analysis_worker is not None:
-            try:
-                if self.analysis_worker.isRunning():
-                    return
-            except (RuntimeError, Exception):
-                self.analysis_worker = None
-
         cookies_file = self.cookies_input.text().strip()
         browser_cookies = self.browser_cookies_combo.currentText()
-        self.analysis_worker = YtdlpAnalysisWorker(url, cookies_file, browser_cookies)
+        self.analysis_worker = YtdlpAnalysisWorker(url, cookies_file, browser_cookies, parent=self)
         self.track_thread(self.analysis_worker)
         self.analysis_worker.finished_sig.connect(self.on_analysis_success)
         self.analysis_worker.error_sig.connect(self.on_analysis_failed)
@@ -1368,9 +1379,9 @@ class YtdlpInterface(ScrollArea):
         
         # Populate Metadata details
         self.meta_card.show()
-        raw_title = info.get('title', 'Unknown Title')
+        raw_title = info.get('title') or 'Không rõ tiêu đề'
         self.meta_title.setText(raw_title)
-        self.meta_author.setText(info.get('uploader') or info.get('channel', 'Unknown Channel'))
+        self.meta_author.setText(info.get('uploader') or info.get('channel') or 'Không rõ kênh')
         
         # Auto-fill output filename input with sanitized title
         safe_title = re.sub(r'[\\/*?:"<>|]', '_', raw_title)
@@ -1381,14 +1392,16 @@ class YtdlpInterface(ScrollArea):
         self.is_playlist = is_playlist_type
         
         if is_playlist_type:
-            raw_entries = info.get('entries', [])
+            raw_entries = info.get('entries') or []
             entries = [e for e in raw_entries if isinstance(e, dict)]
             self.playlist_entries = entries
             self.meta_duration.setText(f"Danh sách phát: {len(entries)} video")
             
             thumb_url = info.get('thumbnail')
-            if not thumb_url and entries and entries[0]:
-                thumb_url = entries[0].get('thumbnail') or (entries[0].get('thumbnails')[0].get('url') if entries[0].get('thumbnails') else None)
+            if not thumb_url and entries and isinstance(entries[0], dict):
+                thumbs = entries[0].get('thumbnails')
+                first_thumb = thumbs[0] if isinstance(thumbs, list) and thumbs and isinstance(thumbs[0], dict) else {}
+                thumb_url = entries[0].get('thumbnail') or first_thumb.get('url')
             
             # Populate Playlist Checklist Table
             self.playlist_card.show()
@@ -1455,7 +1468,9 @@ class YtdlpInterface(ScrollArea):
 
         # Setup thumbnail downloader
         self.thumbnail_label.setPixmap(QtGui.QPixmap())
-        self.thumbnail_label.setText("Loading...")
+        self.thumbnail_label.setText("Đang tải...")
+        self._thumb_req_id = getattr(self, "_thumb_req_id", 0) + 1
+        cur_thumb_req = self._thumb_req_id
         
         if thumb_url:
             if hasattr(self, 'thumb_downloader') and self.thumb_downloader is not None:
@@ -1465,9 +1480,11 @@ class YtdlpInterface(ScrollArea):
                         self.thumb_downloader.wait(300)
                 except Exception:
                     pass
-            self.thumb_downloader = ThumbnailDownloader(thumb_url)
+            self.thumb_downloader = ThumbnailDownloader(thumb_url, parent=self)
             self.track_thread(self.thumb_downloader)
-            self.thumb_downloader.finished_sig.connect(self.on_thumbnail_downloaded)
+            self.thumb_downloader.finished_sig.connect(
+                lambda data, r_id=cur_thumb_req: self.on_thumbnail_downloaded(data) if r_id == getattr(self, "_thumb_req_id", r_id) else None
+            )
             self.thumb_downloader.finished.connect(self.thumb_downloader.deleteLater)
             self.thumb_downloader.start()
 
@@ -1494,7 +1511,7 @@ class YtdlpInterface(ScrollArea):
                 }
             ]
         else:
-            formats = info.get('formats', [])
+            formats = info.get('formats') or []
             self.formats_list.clear()
             
             for f in formats:
@@ -1822,6 +1839,10 @@ class YtdlpInterface(ScrollArea):
                 )
                 return
             self.download_queue.pop(row)
+            if row < self.current_queue_index:
+                self.current_queue_index -= 1
+            elif row == self.current_queue_index:
+                self.current_queue_index = -1
             self.update_queue_table()
 
     def clear_queue(self):
@@ -1841,6 +1862,7 @@ class YtdlpInterface(ScrollArea):
         if self.is_worker_running():
             return
             
+        self._queue_cancelled = False
         self.download_btn.setEnabled(False)
         self.add_queue_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
@@ -1848,6 +1870,11 @@ class YtdlpInterface(ScrollArea):
         self.process_next_queue_item()
 
     def process_next_queue_item(self):
+        if getattr(self, '_queue_cancelled', False):
+            self.current_queue_index = -1
+            self.reset_ui_state()
+            self.start_queue_btn.setEnabled(True)
+            return
         # Find next Pending item
         next_idx = -1
         for idx, item in enumerate(self.download_queue):
@@ -1905,7 +1932,8 @@ class YtdlpInterface(ScrollArea):
             preferred_audio_format=item.get('preferred_audio_format', 'mp3'),
             concurrent_fragments=item.get('concurrent_fragments', 4),
             custom_filename=item.get('custom_filename'),
-            browser_cookies=item.get('browser_cookies')
+            browser_cookies=item.get('browser_cookies'),
+            parent=self
         )
         self.worker.progress_sig.connect(self.on_queue_progress)
         self.worker.speed_sig.connect(self.on_speed)
@@ -1935,10 +1963,12 @@ class YtdlpInterface(ScrollArea):
         if status == 'downloading':
             self.status_label.setText(tr['Ytdlp']['StatusDownloading'])
         elif status == 'cancelled':
+            self._queue_cancelled = True
             self.status_label.setText(tr['Ytdlp']['StatusCancelled'])
-            if self.current_queue_index >= 0:
+            if 0 <= self.current_queue_index < len(self.download_queue):
                 self.download_queue[self.current_queue_index]['status'] = tr['Ytdlp']['StatusCancelled']
                 self.update_queue_table()
+            self.current_queue_index = -1
             self.reset_ui_state()
             self.start_queue_btn.setEnabled(True)
         elif status == 'error':
@@ -1949,10 +1979,16 @@ class YtdlpInterface(ScrollArea):
         self.worker = None
         friendly_msg = translate_ytdlp_error(err)
         self.log_console.appendPlainText(f"\nERROR: {err}\n-> Hướng xử lý: {friendly_msg}")
-        if self.current_queue_index >= 0:
+        if 0 <= self.current_queue_index < len(self.download_queue):
             self.download_queue[self.current_queue_index]['status'] = tr['Ytdlp']['StatusQueueFailed']
             self.update_queue_table()
         
+        if getattr(self, '_queue_cancelled', False):
+            self.current_queue_index = -1
+            self.reset_ui_state()
+            self.start_queue_btn.setEnabled(True)
+            return
+
         self.download_btn.setEnabled(False)
         self.add_queue_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
@@ -1963,7 +1999,7 @@ class YtdlpInterface(ScrollArea):
     @Slot(str)
     def on_queue_finished(self, filename):
         self.worker = None
-        if self.current_queue_index >= 0:
+        if 0 <= self.current_queue_index < len(self.download_queue):
             item = self.download_queue[self.current_queue_index]
             item['status'] = tr['Ytdlp']['StatusQueueSuccess']
             item['progress'] = 100.0
@@ -1972,6 +2008,12 @@ class YtdlpInterface(ScrollArea):
             # Save to history list
             self.add_to_history(filename, item['title'], item['format_desc'], item['thumbnail_bytes'])
             
+        if getattr(self, '_queue_cancelled', False):
+            self.current_queue_index = -1
+            self.reset_ui_state()
+            self.start_queue_btn.setEnabled(True)
+            return
+
         self.download_btn.setEnabled(False)
         self.add_queue_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
@@ -2181,7 +2223,7 @@ class YtdlpInterface(ScrollArea):
         custom_fn = self.filename_input.text().strip() if hasattr(self, 'filename_input') else None
         browser_cookies = self.browser_cookies_combo.currentText()
         self.worker = YtdlpWorker(
-            url, save_dir, format_opt, selected_format_id, selected_format_type, cookies_file, pref_container, pref_audio, self.get_selected_threads(), custom_fn, browser_cookies
+            url, save_dir, format_opt, selected_format_id, selected_format_type, cookies_file, pref_container, pref_audio, self.get_selected_threads(), custom_fn, browser_cookies, parent=self
         )
         self.worker.progress_sig.connect(self.on_progress)
         self.worker.speed_sig.connect(self.on_speed)
@@ -2196,10 +2238,38 @@ class YtdlpInterface(ScrollArea):
         self.worker.start()
 
     def cancel_download(self):
+        self._queue_cancelled = True
         if self.is_worker_running():
             self.worker.cancel()
             self.cancel_btn.setEnabled(False)
             self.log_console.appendPlainText("\nĐang hủy quá trình tải...")
+        elif self.current_queue_index >= 0:
+            self.current_queue_index = -1
+            self.status_label.setText(tr['Ytdlp']['StatusCancelled'])
+            self.reset_ui_state()
+            self.start_queue_btn.setEnabled(True)
+            self.log_console.appendPlainText("\nĐã hủy hàng đợi tải xuống.")
+
+    def closeEvent(self, event):
+        self._queue_cancelled = True
+        try:
+            if self.is_worker_running():
+                self.worker.cancel()
+            threads = list(getattr(self, '_active_threads', set()))
+            for t in (self.worker, self.analysis_worker, self.thumb_downloader):
+                if t is not None and t not in threads:
+                    threads.append(t)
+            for t in threads:
+                try:
+                    if t.isRunning():
+                        t.quit()
+                        if not t.wait(2000):
+                            t.setParent(None)
+                except RuntimeError:
+                    pass
+        except Exception:
+            pass
+        super().closeEvent(event)
 
     @Slot(float)
     def on_progress(self, val):
@@ -2231,7 +2301,6 @@ class YtdlpInterface(ScrollArea):
                 parent=self
             )
         elif status == 'error':
-            self.status_label.setText(tr['Ytdlp']['StatusFailed'].format(""))
             self.reset_ui_state()
             self.start_queue_btn.setEnabled(True)
 

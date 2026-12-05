@@ -424,14 +424,23 @@ class ExternalDiarizationVerifier:
                     logger.warning("Cổng kiểm soát chất lượng từ chối phân đoạn pyannote. Hoàn trả CAM++.")
                     return campp_speakers
 
-                # Gán nhãn phụ đề
+                # Gán nhãn phụ đề (bảo toàn các khối người dùng đã khóa phân vai)
                 assigned_cues = assign_cues_with_coverage(cues, tracks, mapping)
                 for ac, blk in zip(assigned_cues, subtitle_blocks):
+                    if getattr(blk, "is_speaker_locked", False):
+                        continue
                     assigned_spk = ac.get("assigned_speaker")
                     if assigned_spk:
                         if hasattr(blk, "speaker_id"):
                             blk.speaker_id = assigned_spk
                         blk.speaker = assigned_spk
+                        if assigned_spk not in campp_speakers:
+                            campp_speakers[assigned_spk] = CharacterVoiceProfile(
+                                speaker_id=assigned_spk,
+                                display_name=assigned_spk,
+                            )
+                        prof = campp_speakers[assigned_spk]
+                        prof.utterance_count = getattr(prof, "utterance_count", 0) + 1
                     if ac.get("review_needed"):
                         blk.review_needed = True
                         if hasattr(blk, "confidence_level"):

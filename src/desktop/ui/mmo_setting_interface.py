@@ -48,10 +48,21 @@ class DoubleSpinBoxSettingCard(SettingCard):
         if self.configItem:
             self.spinBox.setValue(float(self.configItem.value))
             self.spinBox.valueChanged.connect(self._onValueChanged)
+            self.configItem.valueChanged.connect(self._onConfigChanged)
 
     def _onValueChanged(self, value):
         if self.configItem:
             config.set(self.configItem, float(value))
+
+    def _onConfigChanged(self, value):
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            return
+        if abs(self.spinBox.value() - num) > 1e-6:
+            self.spinBox.blockSignals(True)
+            self.spinBox.setValue(num)
+            self.spinBox.blockSignals(False)
 
 
 class LineEditSettingCard(SettingCard):
@@ -70,10 +81,18 @@ class LineEditSettingCard(SettingCard):
         if self.configItem:
             self.lineEdit.setText(str(self.configItem.value or ""))
             self.lineEdit.textChanged.connect(self._onTextChanged)
+            self.configItem.valueChanged.connect(self._onConfigChanged)
 
     def _onTextChanged(self, text: str):
         if self.configItem:
             config.set(self.configItem, text.strip())
+
+    def _onConfigChanged(self, value):
+        text_val = str(value or "")
+        if self.lineEdit.text() != text_val:
+            self.lineEdit.blockSignals(True)
+            self.lineEdit.setText(text_val)
+            self.lineEdit.blockSignals(False)
 
 
 class TTSPreviewCard(SettingCard):
@@ -138,11 +157,11 @@ class TTSPreviewWorker(QThread):
         self.save_path = save_path
 
     def run(self):
+        engine = None
         try:
             engine = TTSEngine.from_app_config()
             if self.action == "save_prompt":
                 ok = engine.save_voice_prompt(self.save_path)
-                engine.unload_model()
                 if ok:
                     self.finishedSignal.emit(True, self.save_path, "Đã trích xuất và lưu tệp đặc trưng giọng mẫu thành công.")
                 else:
@@ -155,13 +174,18 @@ class TTSPreviewWorker(QThread):
                 elif not engine.language_id or engine.language_id == "auto":
                     engine.language_id = "vi"
                 out_wav = engine.synthesize_preview(self.text)
-                engine.unload_model()
                 if out_wav and os.path.exists(out_wav):
                     self.finishedSignal.emit(True, out_wav, "Đã tổng hợp giọng đọc tiếng Việt nghe thử thành công.")
                 else:
                     self.finishedSignal.emit(False, "", "Không thể tạo tệp âm thanh nghe thử.")
         except Exception as e:
             self.finishedSignal.emit(False, "", str(e))
+        finally:
+            if engine is not None:
+                try:
+                    engine.unload_model()
+                except Exception:
+                    pass
 
 
 class MMOSettingInterface(ScrollArea):
@@ -534,16 +558,23 @@ class MMOSettingInterface(ScrollArea):
         if not save_path:
             return
 
+        if self._preview_worker is not None and self._preview_worker.isRunning():
+            InfoBar.warning("Đang bận", "Hệ thống đang xử lý tác vụ giọng mẫu khác, vui lòng đợi.", parent=self, duration=2500)
+            return
+
         self.savePromptCard.button.setEnabled(False)
         InfoBar.info("Đang xử lý", "Đang mã hóa đặc trưng giọng mẫu trên card đồ họa...", parent=self, duration=3000)
 
-        self._preview_worker = TTSPreviewWorker(action="save_prompt", save_path=save_path, parent=self)
-        self._preview_worker.finishedSignal.connect(self._on_worker_finished)
-        self._preview_worker.start()
+        worker = TTSPreviewWorker(action="save_prompt", save_path=save_path, parent=self)
+        self._preview_worker = worker
+        worker.finishedSignal.connect(self._on_worker_finished)
+        worker.finished.connect(lambda w=worker: setattr(self, "_preview_worker", None) if self._preview_worker is w else None)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
 
     def _run_preview_synthesis(self, text: str, instruct: str = ""):
         """Chạy tổng hợp âm thanh nghe thử tiếng Việt trên luồng nền."""
-        if self._preview_worker and self._preview_worker.isRunning():
+        if self._preview_worker is not None and self._preview_worker.isRunning():
             return
 
         if instruct and hasattr(self, "customInstructCard"):
@@ -553,9 +584,12 @@ class MMOSettingInterface(ScrollArea):
         self.previewCard.previewBtn.setText("Đang Tổng Hợp...")
         InfoBar.info("Đang tổng hợp giọng đọc tiếng Việt", "Hệ thống đang chạy mô hình trên card đồ họa, vui lòng đợi...", parent=self, duration=3000)
 
-        self._preview_worker = TTSPreviewWorker(action="preview", text=text, instruct=instruct, parent=self)
-        self._preview_worker.finishedSignal.connect(self._on_worker_finished)
-        self._preview_worker.start()
+        worker = TTSPreviewWorker(action="preview", text=text, instruct=instruct, parent=self)
+        self._preview_worker = worker
+        worker.finishedSignal.connect(self._on_worker_finished)
+        worker.finished.connect(lambda w=worker: setattr(self, "_preview_worker", None) if self._preview_worker is w else None)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
 
     def _on_worker_finished(self, success: bool, file_path: str, message: str):
         self.previewCard.previewBtn.setEnabled(True)

@@ -142,12 +142,22 @@ def _build_box_uint8_mask(size: Tuple[int, int], coords_list, dilation: int = 8,
             else:
                 mask[y1:y2, x1:x2] = 255
 
-    has_sam2_mask_already = any(c is not None and not isinstance(c, dict) and len(c) == 5 for c in coords_list)
+    has_sam2_mask_already = any(
+        c is not None and not isinstance(c, dict) and not isinstance(c, np.ndarray) and len(c) == 5
+        for c in coords_list
+    )
     is_smart_mask_on = getattr(config, 'mmoSmartTextMask', None) and config.mmoSmartTextMask.value
     if frame is not None and not has_sam2_mask_already and not is_smart_mask_on and getattr(config, 'sam2Refine', None) and config.sam2Refine.value:
         try:
             from src.ai_engines.segmentation import refine_mask_with_sam2
-            valid_boxes = [c[:4] for c in coords_list if c is not None and not isinstance(c, dict) and len(c) >= 4]
+            valid_boxes = []
+            for c in coords_list:
+                if c is None or isinstance(c, dict):
+                    continue
+                if isinstance(c, np.ndarray) and c.ndim == 2 and c.shape[0] >= 3:
+                    valid_boxes.append((int(np.min(c[:, 0])), int(np.max(c[:, 0])), int(np.min(c[:, 1])), int(np.max(c[:, 1]))))
+                elif isinstance(c, (tuple, list)) and len(c) >= 4 and all(isinstance(v, (int, float, np.integer, np.floating)) for v in c[:4]):
+                    valid_boxes.append(tuple(int(v) for v in c[:4]))
             if valid_boxes:
                 boxes = [[max(0, c[0] - max(int(dilation), calc_adaptive_padding(abs(c[3] - c[2])))),
                           max(0, c[2] - max(int(dilation), calc_adaptive_padding(abs(c[3] - c[2])))),
@@ -163,6 +173,72 @@ def _build_box_uint8_mask(size: Tuple[int, int], coords_list, dilation: int = 8,
             print(f"SAM 2 refinement skipped: {exc}")
 
     return mask
+
+
+def _expand_translucent_bar_mask(crop: np.ndarray, crop_mask: np.ndarray) -> np.ndarray:
+    """Phát hiện dải nền bán trong suốt đồng nhất bao quanh phụ đề và mở rộng mặt nạ để xóa sạch cả thanh mờ."""
+    if crop is None or crop_mask is None or crop.size == 0 or crop_mask.size == 0:
+        return crop_mask
+    h, w = crop_mask.shape[:2]
+    if h < 12 or w < 16 or not np.any(crop_mask > 0):
+        return crop_mask
+
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+    gray_f = gray.astype(np.float32)
+
+    # Dùng 2 hàng biên trên/dưới (nếu không chứa chữ) làm tham chiếu nền tự nhiên bên ngoài
+    text_dilated = cv2.dilate((crop_mask > 0).astype(np.uint8), np.ones((3, 5), np.uint8), iterations=1)
+    top_clean = gray_f[:2, :][text_dilated[:2, :] == 0]
+    bot_clean = gray_f[-2:, :][text_dilated[-2:, :] == 0]
+    if top_clean.size < max(4, w // 4) or bot_clean.size < max(4, w // 4):
+        return crop_mask
+    top_luma = float(np.median(top_clean))
+    bot_luma = float(np.median(bot_clean))
+    # Nếu cảnh có đường chân trời (trên sáng dưới tối lệch rõ rệt), không mở rộng thành thanh nền
+    if abs(top_luma - bot_luma) > 22.0:
+        return crop_mask
+    clean_border = np.concatenate([top_clean, bot_clean])
+    outer_luma = 0.5 * (top_luma + bot_luma)
+
+    # Nếu biên ngoài tự nó đã có độ nhiễu quá lớn (cảnh phức tạp), không mở rộng thành thanh nền
+    if float(np.std(clean_border)) > 26.0:
+        return crop_mask
+
+    row_is_bar = np.zeros(h, dtype=bool)
+    for r in range(h):
+        bg_pixels = gray_f[r, text_dilated[r] == 0]
+        if bg_pixels.size < max(8, int(w * 0.35)):
+            continue
+        row_med = float(np.median(bg_pixels))
+        row_std = float(np.std(bg_pixels))
+        if abs(row_med - outer_luma) >= 12.0 and row_std <= 24.0:
+            row_is_bar[r] = True
+
+    # Chỉ chấp nhận dải liên tiếp đủ dày (>= 6 hàng) và có giao với vùng chữ
+    text_rows = np.any(crop_mask > 0, axis=1)
+    bar_rows = np.zeros(h, dtype=bool)
+    start_r = None
+    for r in range(h + 1):
+        active = (r < h and row_is_bar[r])
+        if active and start_r is None:
+            start_r = r
+        elif not active and start_r is not None:
+            if (r - start_r) >= 6 and np.any(text_rows[start_r:r]):
+                bar_rows[start_r:r] = True
+            start_r = None
+
+    if not np.any(bar_rows):
+        return crop_mask
+
+    out_mask = crop_mask.copy()
+    bar_luma = float(np.median(gray_f[bar_rows]))
+    # Đánh dấu các điểm ảnh trên những hàng thuộc thanh nền có độ sáng khớp dải nền mờ
+    tol = max(18.0, abs(bar_luma - outer_luma) * 0.65)
+    for r in np.where(bar_rows)[0]:
+        match_cols = np.abs(gray_f[r] - bar_luma) <= tol
+        if np.count_nonzero(match_cols) >= int(w * 0.6):
+            out_mask[r, match_cols] = 255
+    return out_mask
 
 
 def _build_text_stroke_uint8_mask(frame: np.ndarray, size: Tuple[int, int], coords_list, dilation: int = 8) -> np.ndarray:
@@ -213,14 +289,39 @@ def _build_text_stroke_uint8_mask(frame: np.ndarray, size: Tuple[int, int], coor
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
         crop_mask = np.zeros_like(gray)
 
-        # Chỉ phân tách Canny + Otsu khi vùng chọn có độ biến thiên sáng tối thực sự
-        if float(gray.std()) >= 2.0:
+        # Chỉ phân tách Canny + Otsu + LAB khi vùng chọn có độ biến thiên sáng tối hoặc màu sắc thực sự
+        lab_dist_std = 0.0
+        lab_otsu = None
+        if crop.ndim == 3 and crop.shape[2] >= 3:
+            try:
+                lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).astype(np.float32)
+                med_l = float(np.median(lab[:, :, 0]))
+                med_a = float(np.median(lab[:, :, 1]))
+                med_b = float(np.median(lab[:, :, 2]))
+                lab_dist = np.sqrt(
+                    (lab[:, :, 0] - med_l) ** 2
+                    + 1.5 * (lab[:, :, 1] - med_a) ** 2
+                    + 1.5 * (lab[:, :, 2] - med_b) ** 2
+                )
+                lab_dist_std = float(lab_dist.std())
+                if lab_dist_std >= 6.0:
+                    lab_u8 = np.clip(lab_dist, 0, 255).astype(np.uint8)
+                    _, candidate_lab = cv2.threshold(lab_u8, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+                    fill_ratio = float(np.count_nonzero(candidate_lab)) / float(max(1, candidate_lab.size))
+                    if 0.005 <= fill_ratio <= 0.75:
+                        lab_otsu = candidate_lab
+            except Exception:
+                lab_otsu = None
+
+        if float(gray.std()) >= 2.0 or lab_otsu is not None:
             blurred = cv2.GaussianBlur(gray, (3, 3), 0)
             edges = cv2.Canny(blurred, 30, 120)
             _, otsu = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
             if np.mean(otsu) > 127:
                 otsu = cv2.bitwise_not(otsu)
             combined = cv2.bitwise_or(edges, otsu)
+            if lab_otsu is not None:
+                combined = cv2.bitwise_or(combined, lab_otsu)
             kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
             closed = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, kernel)
             contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -241,6 +342,15 @@ def _build_text_stroke_uint8_mask(frame: np.ndarray, size: Tuple[int, int], coor
                 crop_mask[by1:by2, bx1:bx2] = 255
             else:
                 crop_mask[:, :] = 255
+
+        # Ôm trọn bóng đổ bất đối xứng nhẹ ở phía dưới và bên phải chữ
+        if np.any(crop_mask > 0) and crop_mask.shape[0] > 4 and crop_mask.shape[1] > 4:
+            shadow_shift = np.zeros_like(crop_mask)
+            shadow_shift[2:, 2:] = crop_mask[:-2, :-2]
+            crop_mask = cv2.bitwise_or(crop_mask, shadow_shift)
+
+        # Mở rộng ôm trọn thanh nền bán trong suốt nếu chữ nằm trên dải mờ đồng nhất
+        crop_mask = _expand_translucent_bar_mask(crop, crop_mask)
 
         # Tính độ giãn nở thích ứng theo độ dày nét chữ đo được
         eff_dilation = dilation
@@ -311,11 +421,11 @@ def _apply_freehand_strokes_uint8(mask: np.ndarray, strokes_list, dilation: int 
 
 
 def _finalize_float_mask(mask: np.ndarray, feather_pixels: int = 8) -> np.ndarray:
-    """Làm mềm biên Gaussian và chuẩn hóa mặt nạ sang float32 trong khoảng [0.0, 1.0]."""
+    """Làm mềm biên Gaussian ra phía ngoài, giữ nguyên lõi chữ bằng 1.0."""
     if feather_pixels > 0 and np.any(mask > 0):
         ksize = 2 * int(feather_pixels) + 1
         blurred = cv2.GaussianBlur(mask, (ksize, ksize), 0)
-        return blurred.astype(np.float32) / 255.0
+        return np.maximum(blurred.astype(np.float32) / 255.0, (mask > 0).astype(np.float32))
     return (mask > 0).astype(np.float32)
 
 
@@ -380,7 +490,7 @@ def create_combined_mask(size, coords_list=None, strokes_list=None, dilation=8, 
 
     return _finalize_float_mask(mask, feather_pixels=feather_pixels)
 
-def get_inpaint_area_by_mask(W, H, h, mask, multiple=1):
+def get_inpaint_area_by_mask(W, H, h, mask, multiple=1, padding=32):
     """
     获取字幕去除区域，根据mask来确定需要填补的区域和高度，
     并根据模型要求调整区域大小为指定倍数
@@ -391,6 +501,7 @@ def get_inpaint_area_by_mask(W, H, h, mask, multiple=1):
         h: 检测区域高度
         mask: 遮罩图像
         multiple: 区域尺寸需要满足的倍数，默认为1
+        padding: Lề đệm ngữ cảnh xung quanh vùng mặt nạ
     
     Returns:
         调整后的绘画区域列表，格式为[(ymin, ymax, xmin, xmax), ...]
@@ -404,9 +515,10 @@ def get_inpaint_area_by_mask(W, H, h, mask, multiple=1):
     
     # 使用连通组件分析找出mask中的所有孤岛
     # 首先确保mask是二值图像
-    binary_mask = (mask > 0).astype(np.uint8) * 255
-    if binary_mask.ndim == 3:
-        binary_mask = binary_mask.squeeze(-1)
+    if mask.ndim == 3:
+        binary_mask = (np.any(mask > 0, axis=2)).astype(np.uint8) * 255
+    else:
+        binary_mask = (mask > 0).astype(np.uint8) * 255
     
     # 查找连通组件
     num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(binary_mask, connectivity=8)
@@ -517,14 +629,29 @@ def get_inpaint_area_by_mask(W, H, h, mask, multiple=1):
                     ymax = H
                     ymin = max(0, H - h)
         
-        # Tối ưu: Lấy Bounding Box nhỏ nhất bao quanh các phụ đề theo chiều ngang
+        # Tối ưu: Lấy Bounding Box nhỏ nhất bao quanh các phụ đề theo chiều ngang và đảm bảo chiều cao phủ hết phụ đề nhiều dòng (kể cả video dọc)
         min_x = min([island[5] for island in group])
         max_x = max([island[6] for island in group])
-        
-        # Thêm padding (lề đệm) khoảng 32 pixel
-        padding = 32
-        xmin = max(0, min_x - padding)
-        xmax = min(W, max_x + padding)
+        pad = max(0, int(padding))
+
+        eff_h = max(h, min(H, (max_y - min_y) + 2 * pad))
+        if eff_h > h:
+            ymin = max(0, min_y - pad)
+            ymax = min(H, max_y + pad)
+            if (ymax - ymin) < eff_h:
+                ymin = max(0, ymax - eff_h)
+                ymax = min(H, ymin + eff_h)
+        elif min_y - pad >= 0 and max_y + pad <= H and (max_y - min_y + 2 * pad) <= eff_h:
+            ymin = max(0, min_y - pad)
+            ymax = min(H, ymin + eff_h)
+            if ymax - ymin < eff_h:
+                ymin = max(0, H - eff_h)
+        else:
+            ymin = max(0, min(ymin, min_y - pad))
+            ymax = min(H, max(ymax, max_y + pad))
+
+        xmin = max(0, min_x - pad)
+        xmax = min(W, max_x + pad)
         
         # 调整区域大小为指定倍数
         if multiple > 1:
@@ -658,107 +785,154 @@ def is_frame_number_in_ab_sections(frame_no, ab_sections):
             return True
     return False
 
+def detect_scene_cuts_in_frames(
+    frames: List[np.ndarray],
+    hist_threshold: float = 0.45,
+    luma_threshold: float = 28.0,
+) -> List[Tuple[int, int]]:
+    """Phát hiện ranh giới chuyển cảnh trong danh sách khung hình để tránh bóng ma giữa các cảnh."""
+    n = len(frames)
+    if n <= 0:
+        return []
+    if n == 1:
+        return [(0, 1)]
+
+    def _frame_signature(img: np.ndarray):
+        small = cv2.resize(img, (160, 90), interpolation=cv2.INTER_AREA)
+        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+        hist = cv2.calcHist([hsv], [0, 1], None, [16, 16], [0, 180, 0, 256])
+        cv2.normalize(hist, hist, 0, 1, cv2.NORM_MINMAX)
+        luma = float(np.mean(hsv[:, :, 2]))
+        return small.astype(np.float32), hist, luma
+
+    segments: List[Tuple[int, int]] = []
+    seg_start = 0
+    prev_small, prev_hist, prev_luma = _frame_signature(frames[0])
+
+    for i in range(1, n):
+        cur_small, cur_hist, cur_luma = _frame_signature(frames[i])
+        correl = cv2.compareHist(prev_hist, cur_hist, cv2.HISTCMP_CORREL)
+        hist_dist = 1.0 - float(correl)
+        luma_diff = abs(cur_luma - prev_luma)
+        mad = float(np.mean(np.abs(cur_small - prev_small)))
+        if (hist_dist > hist_threshold and mad > 12.0) or (luma_diff > luma_threshold and hist_dist > 0.25):
+            segments.append((seg_start, i))
+            seg_start = i
+        prev_small, prev_hist, prev_luma = cur_small, cur_hist, cur_luma
+
+    segments.append((seg_start, n))
+    return segments
+
+
+def _local_color_match(
+    original_crop: np.ndarray,
+    inpainted_crop: np.ndarray,
+    core_mask_u8: np.ndarray,
+) -> np.ndarray:
+    """Cân bằng sáng và màu cục bộ theo vành nền sạch quanh mặt nạ, tránh lệch màu dải ngang."""
+    h, w = core_mask_u8.shape[:2]
+    if h < 4 or w < 4 or not np.any(core_mask_u8 > 0):
+        return inpainted_crop
+
+    inner_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
+    outer_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (25, 25))
+    inner_ring = cv2.dilate(core_mask_u8, inner_kernel)
+    outer_ring = cv2.dilate(core_mask_u8, outer_kernel)
+    border_mask = cv2.subtract(outer_ring, inner_ring)
+
+    if not np.any(border_mask > 0):
+        fallback_dilate = cv2.dilate(core_mask_u8, cv2.getStructuringElement(cv2.MORPH_RECT, (15, 15)))
+        border_mask = cv2.subtract(fallback_dilate, core_mask_u8)
+    if not np.any(border_mask > 0):
+        return inpainted_crop
+
+    orig_f = original_crop.astype(np.float32)
+    inp_f = inpainted_crop.astype(np.float32)
+    border_f = (border_mask > 0).astype(np.float32)
+
+    scale_w = max(8, w // 4)
+    scale_h = max(8, h // 4)
+    diff_map = (orig_f - inp_f) * border_f[:, :, np.newaxis]
+
+    diff_small = cv2.resize(diff_map, (scale_w, scale_h), interpolation=cv2.INTER_AREA)
+    weight_small = cv2.resize(border_f, (scale_w, scale_h), interpolation=cv2.INTER_AREA)
+
+    blur_k = max(15, min(61, ((max(scale_w, scale_h) // 2) * 2 + 1)))
+    diff_blur = cv2.GaussianBlur(diff_small, (blur_k, blur_k), 0)
+    weight_blur = cv2.GaussianBlur(weight_small, (blur_k, blur_k), 0)
+
+    local_shift_small = diff_blur / (weight_blur[:, :, np.newaxis] + 1e-4)
+    local_shift = cv2.resize(local_shift_small, (w, h), interpolation=cv2.INTER_LINEAR)
+    local_shift = np.clip(local_shift, -18.0, 18.0)
+
+    return np.clip(inp_f + local_shift, 0, 255).astype(np.uint8)
+
+
 def blend_inpaint(original_crop: np.ndarray, inpainted_crop: np.ndarray, mask_crop: np.ndarray, 
                  method: str = 'feather', feather_pixels: int = 8) -> np.ndarray:
     """
-    Hòa trộn vùng ảnh đã xóa phụ đề vào khung hình gốc sử dụng Gaussian Feather Blending hoặc Poisson Blending.
-    
-    Args:
-        original_crop: Vùng ảnh gốc (BGR)
-        inpainted_crop: Vùng ảnh đã được phục chế/inpaint (BGR)
-        mask_crop: Mặt nạ chữ (dạng float32 trong khoảng [0, 1] hoặc uint8 trong khoảng [0, 255])
-        method: Phương pháp hòa trộn ('feather' hoặc 'poisson')
-        feather_pixels: Bán kính làm mềm biên (áp dụng cho feather blending)
+    Hòa trộn vùng ảnh đã xóa phụ đề vào khung hình gốc, khử làm mềm kép và cân bằng màu cục bộ.
     """
-    # Đảm bảo mask là kênh đơn (2D)
     if mask_crop.ndim == 3:
         if mask_crop.shape[2] == 1:
             mask_crop = mask_crop[:, :, 0]
         else:
             mask_crop = cv2.cvtColor(mask_crop, cv2.COLOR_BGR2GRAY)
-            
-    # Nếu mask rỗng (không có pixel nào > 0), trả về vùng ảnh gốc
+
     if mask_crop.max() == 0:
         return original_crop.copy()
-        
-    # Áp dụng Mean Color Transfer để đồng bộ hóa ánh sáng (Luminance Matching)
-    # Tính giá trị màu trung bình của vùng viền quanh mặt nạ ở cả 2 ảnh
-    # Viền mặt nạ được xác định bằng cách lùi (dilate) mặt nạ rồi trừ đi mặt nạ gốc
-    bin_mask_for_border = (mask_crop > 0).astype(np.uint8)
-    kernel_border = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 15))
-    dilated_for_border = cv2.dilate(bin_mask_for_border, kernel_border)
-    border_mask = cv2.subtract(dilated_for_border, bin_mask_for_border)
-    
-    if np.any(border_mask > 0):
-        mean_orig = cv2.mean(original_crop, mask=border_mask)[:3]
-        mean_inpaint = cv2.mean(inpainted_crop, mask=border_mask)[:3]
-        
-        # Tính khoảng chênh lệch màu sắc (shift)
-        shift = np.array(mean_orig) - np.array(mean_inpaint)
-        
-        # Dịch chuyển toàn bộ màu của vùng inpaint (chỉ dịch chuyển phần trong mask để tránh méo màu viền ngoài)
-        shift_img = np.zeros_like(inpainted_crop, dtype=np.float32)
-        shift_img[:, :] = shift
-        
-        # Áp dụng dịch chuyển màu
-        inpainted_crop_float = inpainted_crop.astype(np.float32) + shift_img
-        inpainted_crop = np.clip(inpainted_crop_float, 0, 255).astype(np.uint8)
-        
-    if method == 'poisson':
-        # Chuẩn bị mặt nạ nhị phân uint8 cho seamlessClone (giá trị phải là 0 hoặc 255)
-        # Tiến hành nở mask (dilation) nhẹ 2px để biên hòa trộn Poisson có vùng chuyển tiếp ổn định
-        bin_mask = (mask_crop > 0).astype(np.uint8) * 255
-        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
-        bin_mask = cv2.dilate(bin_mask, kernel)
-        
-        # Lấy bounding box của mask để tính toán tâm chính xác
-        x, y, w_mask, h_mask = cv2.boundingRect(bin_mask)
-        if w_mask == 0 or h_mask == 0:
-            return original_crop.copy()
-            
-        # Tâm của vùng cần clone phải là tâm của bounding box mask, 
-        # nếu dùng (w//2, h//2) OpenCV sẽ tự động dịch chuyển sai lệch vị trí
-        center = (x + w_mask // 2, y + h_mask // 2)
-        
-        try:
-            # Cờ cv2.NORMAL_CLONE giúp thay thế hoàn toàn gradient chữ bằng gradient của vùng inpaint
-            blended = cv2.seamlessClone(
-                inpainted_crop,
-                original_crop,
-                bin_mask,
-                center,
-                cv2.NORMAL_CLONE
-            )
-            return blended
-        except Exception as exc:
-            # Nếu xảy ra lỗi (ví dụ vùng biên quá sát mép ảnh), tự động fallback về feather blending
-            pass
 
-    # Mặc định/Fallback: Gaussian Feather Blending
-    # Chuẩn hóa mask về dạng float32 trong khoảng [0.0, 1.0] nếu chưa chuẩn hóa
     if mask_crop.dtype != np.float32:
         mask_float = mask_crop.astype(np.float32)
         if mask_float.max() > 1.0:
             mask_float /= 255.0
     else:
         mask_float = mask_crop.copy()
-        
-    if feather_pixels > 0:
-        k = feather_pixels * 2 + 1
-        # Dilate gently before blur to prevent the core mask from shrinking and bleeding original text
-        dilate_k = feather_pixels // 2 * 2 + 1
-        if dilate_k >= 3:
-            kernel = np.ones((dilate_k, dilate_k), np.uint8)
-            soft = cv2.dilate(mask_float, kernel)
-        else:
-            soft = mask_float
+    mask_float = np.clip(mask_float, 0.0, 1.0)
+
+    core_mask = (mask_float >= 0.5).astype(np.uint8)
+    if not np.any(core_mask > 0):
+        core_mask = (mask_float > 0).astype(np.uint8)
+
+    inpainted_crop = _local_color_match(original_crop, inpainted_crop, core_mask)
+
+    if method == 'poisson':
+        bin_mask = core_mask * 255
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
+        bin_mask = cv2.dilate(bin_mask, kernel)
+        x, y, w_mask, h_mask = cv2.boundingRect(bin_mask)
+        if w_mask == 0 or h_mask == 0:
+            return original_crop.copy()
+        center = (x + w_mask // 2, y + h_mask // 2)
+        try:
+            return cv2.seamlessClone(
+                inpainted_crop,
+                original_crop,
+                bin_mask,
+                center,
+                cv2.NORMAL_CLONE
+            )
+        except Exception:
+            pass
+
+    already_feathered = bool(np.any((mask_float > 0.05) & (mask_float < 0.95)))
+    if already_feathered:
+        # Mặt nạ đã được làm mềm từ bước tạo mặt nạ: dùng trực tiếp tránh bước nhảy 0.5 -> 1.0 gây viền giả
+        soft = mask_float
+    elif feather_pixels > 0:
+        k = int(feather_pixels) * 2 + 1
+        dilate_k = max(3, int(feather_pixels) // 2 * 2 + 1)
+        kernel = np.ones((dilate_k, dilate_k), np.uint8)
+        soft = cv2.dilate(mask_float, kernel)
         soft = cv2.GaussianBlur(soft, (k, k), 0)
+        soft = np.maximum(soft, core_mask.astype(np.float32))
     else:
         soft = mask_float
-        
+
+    soft = np.maximum(soft, mask_float)
     if soft.ndim == 2:
         soft = soft[..., np.newaxis]
-        
+
     out = inpainted_crop.astype(np.float32) * soft + original_crop.astype(np.float32) * (1.0 - soft)
     return np.clip(out, 0, 255).astype(np.uint8)
 
@@ -807,6 +981,8 @@ def apply_temporal_smoothing(original_frames: List[np.ndarray], inpainted_frames
         mask_crop = np.clip(raw_mask_crop / 255.0, 0.0, 1.0)
     else:
         mask_crop = np.clip(raw_mask_crop, 0.0, 1.0)
+    bg_mask = mask_crop[:, :, 0] < 0.1
+    has_bg = bool(np.any(bg_mask))
     
     for t in range(N):
         current_orig = orig_crops[t]
@@ -814,14 +990,17 @@ def apply_temporal_smoothing(original_frames: List[np.ndarray], inpainted_frames
         weighted_sum = np.zeros_like(inpaint_crops[t])
         total_weight = 0.0
         
-        # Duyệt qua các frame lân cận trong bán kính bán kính
+        # Duyệt qua các frame lân cận trong bán kính
         for d in range(-radius, radius + 1):
             neighbor_idx = t + d
             if neighbor_idx < 0 or neighbor_idx >= N:
                 continue
                 
-            # Tính sai lệch chuyển động (MAD - Mean Absolute Difference) giữa frame gốc t và frame gốc lân cận
-            motion_err = np.mean(np.abs(current_orig - orig_crops[neighbor_idx]))
+            # Chỉ đo sai lệch chuyển động trên vành nền sạch (loại trừ chữ bên trong mặt nạ)
+            if has_bg:
+                motion_err = float(np.mean(np.abs(current_orig[bg_mask] - orig_crops[neighbor_idx][bg_mask])))
+            else:
+                motion_err = float(np.mean(np.abs(current_orig - orig_crops[neighbor_idx])))
             
             # Nếu sai lệch nhỏ hơn ngưỡng, chấp nhận hòa trộn vùng inpaint
             if motion_err < motion_threshold:
@@ -908,11 +1087,11 @@ def create_polygon_mask(
             poly_pts = item["polygon"]
         elif isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], (np.ndarray, list)):
             poly_pts = item[0]
-        elif isinstance(item, (np.ndarray, list)):
-            poly_pts = item
         elif isinstance(item, (tuple, list)) and len(item) >= 4 and all(isinstance(v, (int, float, np.integer, np.floating)) for v in item[:4]):
             xmin, xmax, ymin, ymax = [int(v) for v in item[:4]]
             poly_pts = np.array([[xmin, ymin], [xmax, ymin], [xmax, ymax], [xmin, ymax]], dtype=np.int32)
+        elif isinstance(item, (np.ndarray, list)):
+            poly_pts = item
 
         if poly_pts is None:
             continue

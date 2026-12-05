@@ -24,6 +24,34 @@ logger = logging.getLogger(__name__)
 Box = Tuple[int, int, int, int]
 
 
+def _repair_closed_logging_streams() -> None:
+    """Khôi phục hoặc gỡ các StreamHandler đang trỏ vào luồng đã đóng sau redirect stdout/stderr."""
+    import sys
+
+    fallback_stream = sys.__stderr__ if (sys.__stderr__ and not getattr(sys.__stderr__, "closed", False)) else None
+    all_loggers = [logging.getLogger()]
+    manager = getattr(logging.Logger, "manager", None)
+    if manager is not None and isinstance(getattr(manager, "loggerDict", None), dict):
+        for lg in list(manager.loggerDict.values()):
+            if isinstance(lg, logging.Logger):
+                all_loggers.append(lg)
+
+    for lg in all_loggers:
+        for handler in list(getattr(lg, "handlers", [])):
+            stream = getattr(handler, "stream", None)
+            if stream is not None and getattr(stream, "closed", False):
+                if fallback_stream is not None and hasattr(handler, "setStream"):
+                    try:
+                        handler.setStream(fallback_stream)
+                        continue
+                    except Exception:
+                        pass
+                try:
+                    lg.removeHandler(handler)
+                except Exception:
+                    pass
+
+
 def build_paddleocr(lang: str, device: str, **extra):
     """Construct a PaddleOCR instance on either major version.
 
@@ -44,31 +72,33 @@ def build_paddleocr(lang: str, device: str, **extra):
     use_cuda = "cuda" in device or "gpu" in device
     
     import os
-    import sys
     from contextlib import redirect_stdout, redirect_stderr
     import warnings
 
-    with open(os.devnull, 'w') as devnull:
-        with redirect_stdout(devnull), redirect_stderr(devnull), warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            try:
-                model = PaddleOCR(
-                    lang=lang,
-                    device="gpu" if use_cuda else "cpu",
-                    use_doc_orientation_classify=False,
-                    use_doc_unwarping=False,
-                    use_textline_orientation=False,
-                    **extra,
-                )
-                is_v3 = True
-            except (TypeError, ValueError):
-                model = PaddleOCR(
-                    lang=lang,
-                    use_angle_cls=False,
-                    use_gpu=use_cuda,
-                    **extra,
-                )
-                is_v3 = False
+    try:
+        with open(os.devnull, 'w') as devnull:
+            with redirect_stdout(devnull), redirect_stderr(devnull), warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                try:
+                    model = PaddleOCR(
+                        lang=lang,
+                        device="gpu" if use_cuda else "cpu",
+                        use_doc_orientation_classify=False,
+                        use_doc_unwarping=False,
+                        use_textline_orientation=False,
+                        **extra,
+                    )
+                    is_v3 = True
+                except (TypeError, ValueError):
+                    model = PaddleOCR(
+                        lang=lang,
+                        use_angle_cls=False,
+                        use_gpu=use_cuda,
+                        **extra,
+                    )
+                    is_v3 = False
+    finally:
+        _repair_closed_logging_streams()
 
     if is_v3:
         logger.info(f"PaddleOCR {paddle_version} loaded (3.x API, lang={lang})")
@@ -76,6 +106,94 @@ def build_paddleocr(lang: str, device: str, **extra):
         logger.info(f"PaddleOCR {paddle_version} loaded (2.x API, lang={lang})")
         
     return model
+
+
+def build_paddle_text_detector(
+    device: str,
+    model_dir: str | None = None,
+    model_name: str | None = None,
+):
+    """Khởi tạo bộ phát hiện vị trí chữ nhẹ (chỉ det, không nạp mô hình nhận diện ký tự)."""
+    use_cuda = "cuda" in device or "gpu" in device
+    target_device = "gpu" if use_cuda else "cpu"
+
+    import os
+    from contextlib import redirect_stdout, redirect_stderr
+    import warnings
+
+    try:
+        from paddleocr import TextDetection
+        with open(os.devnull, 'w') as devnull:
+            with redirect_stdout(devnull), redirect_stderr(devnull), warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                kwargs = {"device": target_device}
+                if model_dir:
+                    kwargs["model_dir"] = model_dir
+                if model_name:
+                    kwargs["model_name"] = model_name
+                try:
+                    return TextDetection(**kwargs)
+                except (TypeError, ValueError):
+                    kwargs.pop("model_name", None)
+                    return TextDetection(**kwargs)
+    except Exception as exc:
+        logger.warning(f"Không thể khởi tạo TextDetection, chuyển về build_paddleocr dự phòng: {exc}")
+    finally:
+        _repair_closed_logging_streams()
+
+    extra = {}
+    if model_dir:
+        extra["text_detection_model_dir"] = model_dir
+    return build_paddleocr(lang="ch", device=target_device, **extra)
+
+
+def extract_paddle_det_polygons(
+    model,
+    frame: np.ndarray,
+    threshold: float = 0.3,
+) -> List[np.ndarray]:
+    """Chạy phát hiện vị trí chữ và trả về danh sách đa giác int32 dạng (N, 2)."""
+    if hasattr(model, "predict"):
+        polys_out: List[np.ndarray] = []
+        results = model.predict(frame)
+        has_det_payload = False
+        for res in results or []:
+            data = _result_payload(res)
+            if not isinstance(data, dict):
+                continue
+            data = data.get("res", data)
+            polys = data.get("dt_polys")
+            if polys is None:
+                polys = data.get("rec_polys")
+            if polys is None:
+                continue
+            has_det_payload = True
+            scores = data.get("dt_scores")
+            if scores is None:
+                scores = data.get("rec_scores")
+            if scores is None:
+                scores = []
+            for idx, poly in enumerate(polys):
+                try:
+                    score = float(scores[idx]) if idx < len(scores) else 1.0
+                except (TypeError, ValueError):
+                    score = 1.0
+                if score < threshold:
+                    continue
+                try:
+                    pts = np.asarray(poly, dtype=np.float32)
+                except (TypeError, ValueError):
+                    continue
+                if pts.ndim == 2 and pts.shape[0] >= 3 and pts.shape[1] >= 2:
+                    polys_out.append(pts[:, :2].round().astype(np.int32))
+        if has_det_payload:
+            return polys_out
+
+    boxes = extract_paddle_boxes(model, frame, threshold=threshold)
+    return [
+        np.array([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], dtype=np.int32)
+        for (x1, y1, x2, y2) in boxes
+    ]
 
 
 def extract_paddle_boxes(model, frame: np.ndarray,

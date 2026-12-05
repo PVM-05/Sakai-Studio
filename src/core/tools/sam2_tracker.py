@@ -54,11 +54,9 @@ class SAM2VideoTracker:
         Track một đoạn ngắn (chunk) để chống tràn ổ cứng và cho phép chèn OCR định kỳ.
         """
         import shutil
-        
-        temp_frame_dir = os.path.join(os.path.dirname(self.video_path), ".temp_frames")
-        if os.path.exists(temp_frame_dir):
-            shutil.rmtree(temp_frame_dir, ignore_errors=True)
-        os.makedirs(temp_frame_dir, exist_ok=True)
+        import tempfile
+
+        temp_frame_dir = tempfile.mkdtemp(prefix="sakai_sam2_")
         
         from src.core.tools.common_tools import open_capture_no_hwaccel
         cap = open_capture_no_hwaccel(self.video_path)
@@ -69,26 +67,31 @@ class SAM2VideoTracker:
         cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame_no - 1)
         
         frame_count = 0
-        
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=4) as executor:
-            futures = []
-            for i in range(end_frame_no - start_frame_no + 1):
-                ret, frame = cap.read()
-                if not ret: 
-                    break
-                # Đẩy việc ghi đĩa sang luồng nền
-                filepath = os.path.join(temp_frame_dir, f"{i:05d}.jpg")
-                futures.append(executor.submit(cv2.imwrite, filepath, frame, [cv2.IMWRITE_JPEG_QUALITY, 90]))
-                frame_count += 1
-                
-            # Đảm bảo toàn bộ ảnh đã được xả xong ra ổ đĩa
-            for future in futures:
-                future.result()
-                
-        cap.release()
+
+        def _write_jpg(path: str, img: np.ndarray):
+            ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            if ok and buf is not None:
+                with open(path, "wb") as f_out:
+                    f_out.write(buf.tobytes())
+
+        try:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=4) as executor:
+                futures = []
+                for i in range(end_frame_no - start_frame_no + 1):
+                    ret, frame = cap.read()
+                    if not ret:
+                        break
+                    filepath = os.path.join(temp_frame_dir, f"{i:05d}.jpg")
+                    futures.append(executor.submit(_write_jpg, filepath, frame))
+                    frame_count += 1
+                for future in futures:
+                    future.result()
+        finally:
+            cap.release()
         
         if frame_count == 0:
+            shutil.rmtree(temp_frame_dir, ignore_errors=True)
             return {}
 
         if self.predictor is None:
@@ -119,18 +122,24 @@ class SAM2VideoTracker:
                 # Trích xuất các điểm đặc trưng góc nét chữ để ép SAM 2 bám vào chữ thay vì nền
                 import cv2
                 frame_path = os.path.join(temp_frame_dir, f"{prompt_frame_idx:05d}.jpg")
-                frame_img = cv2.imread(frame_path, cv2.IMREAD_GRAYSCALE)
+                frame_img = None
+                if os.path.exists(frame_path):
+                    raw_bytes = np.fromfile(frame_path, dtype=np.uint8)
+                    frame_img = cv2.imdecode(raw_bytes, cv2.IMREAD_GRAYSCALE)
                 points_np = None
                 labels_np = None
                 if frame_img is not None:
-                    crop = frame_img[y:y+h, x:x+w]
+                    ih, iw = frame_img.shape[:2]
+                    cx1, cy1 = max(0, int(x)), max(0, int(y))
+                    cx2, cy2 = min(iw, int(x + w)), min(ih, int(y + h))
+                    crop = frame_img[cy1:cy2, cx1:cx2] if (cx2 > cx1 and cy2 > cy1) else None
                     # Tìm tối đa 15 điểm góc rõ nét nhất trên chữ
-                    corners = cv2.goodFeaturesToTrack(crop, maxCorners=15, qualityLevel=0.05, minDistance=3)
+                    corners = cv2.goodFeaturesToTrack(crop, maxCorners=15, qualityLevel=0.05, minDistance=3) if (crop is not None and crop.size > 0) else None
                     if corners is not None:
                         # Chuyển đổi tọa độ local (crop) sang global (frame)
                         corners = corners.reshape(-1, 2)
-                        corners[:, 0] += x
-                        corners[:, 1] += y
+                        corners[:, 0] += cx1
+                        corners[:, 1] += cy1
                         points_np = np.array(corners, dtype=np.float32)
                         labels_np = np.ones((len(points_np),), dtype=np.int32)
                 

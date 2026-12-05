@@ -160,7 +160,7 @@ class AdvancedSettingInterface(QWidget):
         self.preset_balanced_card.setToolTip("Click để tự động áp dụng cấu hình cân bằng mặc định.")
         self.preset_balanced_card.clicked.connect(lambda: self.apply_preset("balanced"))
 
-        self.system_interface_group = SettingCardGroup("Giao Diện && Ngôn Ngữ", self.systemScrollWidget.widget())
+        self.system_interface_group = SettingCardGroup("Giao diện và Ngôn ngữ", self.systemScrollWidget.widget())
         
         self.interface_combo = ComboBoxSettingCard(
             configItem=config.interface,
@@ -172,7 +172,7 @@ class AdvancedSettingInterface(QWidget):
         )
         self.interface_combo.setToolTip("Thay đổi ngôn ngữ hiển thị ứng dụng.")
 
-        self.system_storage_group = SettingCardGroup("Lưu Trữ && Quản Lý Cấu Hình", self.systemScrollWidget.widget())
+        self.system_storage_group = SettingCardGroup("Lưu trữ và Quản lý Cấu hình", self.systemScrollWidget.widget())
         
         self.save_directory = PushSettingCard(
             text=tr["Setting"]["ChooseDirectory"],
@@ -654,7 +654,7 @@ class AdvancedSettingInterface(QWidget):
             config.set(config.poissonBlending, False)
             config.set(config.temporalSmoothing, False)
             config.set(config.sharpenInpaintedArea, False)
-            config.set(config.hardwareAcceleration, True)
+            config.set(config.hardwareAcceleration, bool(HARDWARD_ACCELERATION_OPTION))
             config.set(config.gpuVideoEncoding, True)
             config.set(config.autoHardwareTuning, True)
             msg = "Đã kích hoạt Chế Độ Siêu Tốc! Các bộ lọc làm mượt nâng cao được tạm tắt để tối đa hóa tốc độ xuất video."
@@ -663,7 +663,7 @@ class AdvancedSettingInterface(QWidget):
             config.set(config.temporalSmoothing, True)
             config.set(config.sharpenInpaintedArea, True)
             config.set(config.autoMaskDilation, True)
-            config.set(config.hardwareAcceleration, True)
+            config.set(config.hardwareAcceleration, bool(HARDWARD_ACCELERATION_OPTION))
             config.set(config.gpuVideoEncoding, True)
             if hasattr(config, 'whisperFallback'):
                 config.set(config.whisperFallback, True)
@@ -672,7 +672,7 @@ class AdvancedSettingInterface(QWidget):
             msg = "Đã kích hoạt Chế Độ Chất Lượng Tối Đa! Bật đầy đủ Poisson Blending, khử nhấp nháy, Whisper AI và bảo tồn màu sắc HDR."
         elif preset_name == "balanced":
             config.set(config.autoMaskDilation, True)
-            config.set(config.hardwareAcceleration, True)
+            config.set(config.hardwareAcceleration, bool(HARDWARD_ACCELERATION_OPTION))
             config.set(config.poissonBlending, False)
             config.set(config.temporalSmoothing, True)
             config.set(config.sharpenInpaintedArea, True)
@@ -686,34 +686,66 @@ class AdvancedSettingInterface(QWidget):
         self.retranslateUi()
 
     def run_gpu_benchmark(self):
-        """Chạy đo hiệu năng GPU thực tế"""
+        """Chạy đo hiệu năng GPU trên luồng nền để không làm đơ giao diện."""
         import torch
         if not torch.cuda.is_available():
             self.show_message_box("Thông tin GPU", "Hệ thống hiện tại đang ở chế độ chỉ dùng CPU. Tính năng đo hiệu năng yêu cầu Card đồ họa NVIDIA CUDA.")
             return
-        try:
-            device = torch.device("cuda:0")
-            gpu_name = torch.cuda.get_device_name(device)
-            total_vram = torch.cuda.get_device_properties(0).total_memory / (1024**3)
-            
-            # Khởi động tensor test
-            x = torch.randn((1200, 1200, 32), device=device)
-            start_t = time.perf_counter()
-            for _ in range(60):
-                _ = torch.matmul(x, x)
-            torch.cuda.synchronize()
-            elapsed = time.perf_counter() - start_t
-            
-            fps_est = int(180 / elapsed) if elapsed > 0 else 60
-            msg = (f"Kết Quả Đo Hiệu Năng GPU:\n\n"
-                   f"- Card màn hình: {gpu_name}\n"
-                   f"- Tổng dung lượng VRAM: {total_vram:.2f} GB\n"
-                   f"- Thời gian thực thi 60 phép tính ma trận: {elapsed*1000:.1f} ms\n"
-                   f"- Tốc độ xử lý video ước tính: ~{fps_est} FPS\n\n"
-                   f"Card màn hình của bạn hoạt động rất xuất sắc và tối ưu!")
-            self.show_message_box("Kết Quả GPU Benchmark", msg)
-        except Exception as e:
-            self.show_message_box("Lỗi Benchmark", f"Không thể hoàn thành bài kiểm tra GPU: {e}")
+        if getattr(self, "_benchmark_running", False):
+            return
+        self._benchmark_running = True
+
+        class _GpuBenchWorker(QtCore.QThread):
+            done = QtCore.Signal(bool, str)
+
+            def run(self):
+                x = None
+                try:
+                    device = torch.device("cuda:0")
+                    gpu_name = torch.cuda.get_device_name(device)
+                    total_vram = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+                    x = torch.randn((16, 1024, 1024), device=device)
+                    start_t = time.perf_counter()
+                    for _ in range(60):
+                        _ = torch.matmul(x, x)
+                    torch.cuda.synchronize()
+                    elapsed = time.perf_counter() - start_t
+                    fps_est = int(180 / elapsed) if elapsed > 0 else 60
+                    msg = (
+                        f"Kết quả đo hiệu năng GPU:\n\n"
+                        f"- Card màn hình: {gpu_name}\n"
+                        f"- Tổng dung lượng VRAM: {total_vram:.2f} GB\n"
+                        f"- Thời gian thực thi 60 phép tính ma trận: {elapsed*1000:.1f} ms\n"
+                        f"- Tốc độ xử lý video ước tính: ~{fps_est} khung hình/giây\n\n"
+                        f"Card màn hình của bạn hoạt động rất xuất sắc và tối ưu!"
+                    )
+                    self.done.emit(True, msg)
+                except Exception as exc:
+                    self.done.emit(False, f"Không thể hoàn thành bài kiểm tra GPU: {exc}")
+                finally:
+                    if x is not None:
+                        del x
+                    import gc
+                    gc.collect()
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+
+        worker = _GpuBenchWorker(self)
+        self._bench_worker = worker
+
+        def _on_done(ok: bool, text: str):
+            self._benchmark_running = False
+            self._bench_worker = None
+            title = "Kết Quả Kiểm Tra Hiệu Năng GPU" if ok else "Lỗi Kiểm Tra Hiệu Năng"
+            self.show_message_box(title, text)
+
+        worker.done.connect(_on_done)
+        worker.finished.connect(worker.deleteLater)
+        import os
+        if os.environ.get("SAKAI_TESTING") == "1":
+            worker.run()
+        else:
+            worker.start()
 
     def export_settings_json(self):
         """Xuất file cấu hình cài đặt ra JSON"""
@@ -757,10 +789,16 @@ class AdvancedSettingInterface(QWidget):
         try:
             with open(file_path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError("Tệp cấu hình JSON phải chứa đối tượng từ điển hợp lệ.")
+            from qfluentwidgets import ConfigItem
             for key, val in data.items():
+                if val is None:
+                    continue
                 if hasattr(config, key):
                     item = getattr(config, key)
-                    config.set(item, val)
+                    if isinstance(item, ConfigItem):
+                        config.set(item, val)
             self.show_message_box("Thành công", "Đã nhập và áp dụng file cấu hình cài đặt mới thành công!")
             self.retranslateUi()
         except Exception as e:
@@ -866,7 +904,7 @@ class AdvancedSettingInterface(QWidget):
         w.yesButton.setText("Đồng ý Khôi Phục")
         w.cancelButton.setText("Hủy")
         if w.exec():
-            config.set(config.hardwareAcceleration, True)
+            config.set(config.hardwareAcceleration, bool(HARDWARD_ACCELERATION_OPTION))
             config.set(config.poissonBlending, False)
             config.set(config.temporalSmoothing, True)
             config.set(config.sharpenInpaintedArea, True)
@@ -887,7 +925,7 @@ class AdvancedSettingInterface(QWidget):
         """Show message box"""
         w = MessageBox(title, content, self)
         if not showYesButton:
-            w.cancelButton.setText(self.tr('Close'))
+            w.cancelButton.setText("Đóng")
             w.yesButton.hide()
             w.buttonLayout.insertStretch(0, 1)
 
@@ -920,7 +958,7 @@ class AdvancedSettingInterface(QWidget):
         folder = FolderMemoryDialog.getExistingDirectory(
             self, tr['Setting']['ChooseDirectory'], category="default")
         if not folder:
-            folder = ""
+            return
 
         config.set(config.saveDirectory, folder)
         self.save_directory.setContent(tr["Setting"]["SaveDirectoryDefault"] if not config.saveDirectory.value else config.saveDirectory.value)
@@ -930,7 +968,7 @@ class AdvancedSettingInterface(QWidget):
         folder = FolderMemoryDialog.getExistingDirectory(
             self, tr['Setting'].get('ChooseSrtDirectory', "Chọn Thư Mục Lưu File SRT"), category="srt_default")
         if not folder:
-            folder = ""
+            return
 
         config.set(config.srtSaveDirectory, folder)
         self.srt_save_directory.setContent("Mặc định (Lưu cùng thư mục video thành phẩm)" if not config.srtSaveDirectory.value else config.srtSaveDirectory.value)

@@ -108,6 +108,25 @@ def _remover_process_worker(queue, video_path, output_path, options):
                 if 'freehand_strokes' in active_options and not getattr(sr, 'strokes', None):
                     sr.strokes = active_options['freehand_strokes']
 
+                # Đồng bộ mô hình inpaint nếu được truyền qua active_options
+                if active_options.get("inpaint_mode") is not None:
+                    from src.core.tools.constant import InpaintMode
+                    req_mode = active_options["inpaint_mode"]
+                    if isinstance(req_mode, InpaintMode):
+                        config.inpaintMode.value = req_mode
+                    else:
+                        mode_s = str(req_mode).lower().replace("-", "_")
+                        mode_lookup = {
+                            "lama": InpaintMode.LAMA,
+                            "propainter": InpaintMode.PROPAINTER,
+                            "sttn_auto": InpaintMode.STTN_AUTO,
+                            "sttn_det": InpaintMode.STTN_DET,
+                            "opencv": InpaintMode.OPENCV,
+                            "smart_auto": InpaintMode.SMART_AUTO,
+                        }
+                        if mode_s in mode_lookup:
+                            config.inpaintMode.value = mode_lookup[mode_s]
+
                 sr.run()
 
                 expected_frames = int(sr.frame_count) if not sr.is_picture else 0
@@ -157,7 +176,7 @@ def _remover_process_worker(queue, video_path, output_path, options):
                         config.maskFeather.value = patch["mask_feather_px"]
                         active_options["mask_feather_px"] = patch["mask_feather_px"]
                     if "mode" in patch:
-                        from src.core.config import InpaintMode
+                        from src.core.tools.constant import InpaintMode
                         mode_val = str(patch["mode"]).lower()
                         if mode_val == "lama":
                             config.inpaintMode.value = InpaintMode.LAMA
@@ -651,21 +670,32 @@ class AutoPipelineWorker(QThread):
                     remover_error[0] = ex
                     self.log_signal.emit(f"  └─► [Nhánh Xóa Phụ Đề] Lỗi: {ex}")
 
-            t_trans = threading.Thread(target=task_translation, daemon=True)
-            t_rem = threading.Thread(target=task_subtitle_removal, daemon=True)
-
-            t_trans.start()
-            t_rem.start()
-
-            while t_trans.is_alive() or t_rem.is_alive():
+            if getattr(self, "engine_type", "google") in ("gguf", "local_nmt", "marian"):
+                self.log_signal.emit("  └─► Phát hiện mô hình dịch cục bộ, chạy tuần tự Dịch AI trước Xóa phụ đề để bảo toàn bộ nhớ đồ họa...")
+                task_translation()
                 if self._is_stopped_requested():
-                    if self._active_remover_process and self._active_remover_process.is_alive():
-                        try:
-                            self._active_remover_process.terminate()
-                        except Exception:
-                            pass
                     return PIPELINE_CANCELLED, "Đã hủy tác vụ theo yêu cầu người dùng."
-                time.sleep(0.2)
+                task_subtitle_removal()
+                if self._is_stopped_requested():
+                    return PIPELINE_CANCELLED, "Đã hủy tác vụ theo yêu cầu người dùng."
+            else:
+                t_trans = threading.Thread(target=task_translation, daemon=True)
+                t_rem = threading.Thread(target=task_subtitle_removal, daemon=True)
+
+                t_trans.start()
+                t_rem.start()
+
+                while t_trans.is_alive() or t_rem.is_alive():
+                    if self._is_stopped_requested():
+                        if self._active_remover_process and self._active_remover_process.is_alive():
+                            try:
+                                self._active_remover_process.terminate()
+                            except Exception:
+                                pass
+                        t_rem.join(timeout=3.0)
+                        t_trans.join(timeout=3.0)
+                        return PIPELINE_CANCELLED, "Đã hủy tác vụ theo yêu cầu người dùng."
+                    time.sleep(0.2)
 
             if self._is_stopped_requested():
                 return PIPELINE_CANCELLED, "Đã hủy tác vụ theo yêu cầu người dùng."
@@ -710,10 +740,16 @@ class AutoPipelineWorker(QThread):
             ass_path = os.path.join(run_temp_dir, "translated_subtitles.ass")
             sub_items = []
             cap = cv2.VideoCapture(current_video_path)
-            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-            frame_count = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
-            total_duration = frame_count / fps if fps > 0 else 0.0
-            cap.release()
+            try:
+                fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+                frame_count = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+                vid_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+                vid_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+                total_duration = frame_count / fps if fps > 0 else 0.0
+            finally:
+                cap.release()
+
+            pixel_sub_areas = self._scale_sub_areas_to_pixels(self.sub_areas, vid_w, vid_h)
 
             for block in extracted_blocks:
                 s_sec = parse_timestamp_to_seconds(block.start_time)
@@ -731,7 +767,9 @@ class AutoPipelineWorker(QThread):
                 sub_items,
                 fps,
                 style_type=self.style_type,
-                sub_areas=self.sub_areas,
+                sub_areas=pixel_sub_areas,
+                video_width=vid_w,
+                video_height=vid_h,
             )
 
             if sub_items:
@@ -915,9 +953,41 @@ class AutoPipelineWorker(QThread):
             ))
         return blocks
 
+    @staticmethod
+    def _scale_sub_areas_to_pixels(sub_areas, width: int, height: int) -> list:
+        """Quy đổi tọa độ tỷ lệ [0..1] sang tọa độ pixel thực tế của từng video."""
+        if not sub_areas:
+            return []
+        if width <= 0 or height <= 0:
+            return list(sub_areas)
+        out = []
+        for area in sub_areas:
+            if not isinstance(area, (tuple, list)) or len(area) < 4:
+                continue
+            ymin, ymax, xmin, xmax = [float(v) for v in area[:4]]
+            if max(ymin, ymax, xmin, xmax) <= 1.05:
+                py1 = max(0, min(height, int(round(ymin * height))))
+                py2 = max(0, min(height, int(round(ymax * height))))
+                px1 = max(0, min(width, int(round(xmin * width))))
+                px2 = max(0, min(width, int(round(xmax * width))))
+            else:
+                py1, py2, px1, px2 = int(round(ymin)), int(round(ymax)), int(round(xmin)), int(round(xmax))
+            if py2 > py1 and px2 > px1:
+                out.append((py1, py2, px1, px2))
+        return out
+
     def _run_subtitle_remover(self, output_path: str, stage_warnings: Optional[List[str]] = None):
+        pixel_areas = []
+        if self.sub_areas:
+            cap_p = cv2.VideoCapture(self.video_path)
+            try:
+                vw = int(cap_p.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+                vh = int(cap_p.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+            finally:
+                cap_p.release()
+            pixel_areas = self._scale_sub_areas_to_pixels(self.sub_areas, vw, vh)
         options = {
-            "sub_areas": self.sub_areas if self.sub_areas else [],
+            "sub_areas": pixel_areas,
             "inpaint_mode": self.inpaint_mode,
         }
 
@@ -995,21 +1065,52 @@ class AutoPipelineWorker(QThread):
             ret_code = res.returncode
             stderr_text = res.stderr or ""
         else:
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            popen_kwargs = {
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.PIPE,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "ignore",
+            }
+            if os.name == "nt":
+                popen_kwargs["creationflags"] = 0x08000000
+            proc = subprocess.Popen(cmd, **popen_kwargs)
             self._active_ffmpeg_proc = proc
+            stderr_chunks = []
+
+            def _drain_stderr():
+                try:
+                    if proc.stderr is not None:
+                        stderr_chunks.append(proc.stderr.read())
+                except Exception:
+                    pass
+
+            drain_thread = threading.Thread(target=_drain_stderr, daemon=True)
+            drain_thread.start()
             stderr_text = ""
             try:
                 while proc.poll() is None:
                     if self._is_stopped_requested():
                         proc.terminate()
+                        try:
+                            proc.wait(timeout=3)
+                        except Exception:
+                            proc.kill()
+                            try:
+                                proc.wait(timeout=2)
+                            except Exception:
+                                pass
                         break
                     time.sleep(0.1)
-                try:
-                    _, stderr_text = proc.communicate(timeout=2)
-                except Exception:
-                    stderr_text = ""
+                drain_thread.join(timeout=2)
+                stderr_text = "".join(stderr_chunks)
             finally:
                 self._active_ffmpeg_proc = None
+                try:
+                    if proc.stderr:
+                        proc.stderr.close()
+                except Exception:
+                    pass
 
             if self._is_stopped_requested():
                 if os.path.exists(video_out):
@@ -1521,15 +1622,23 @@ class AutoPipelineInterface(QWidget):
             self.current_video_path = filepath
             self.video_display.set_video_path(filepath)
             cap = cv2.VideoCapture(filepath)
-            if cap.isOpened():
-                w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-                h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-                fc = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-                self.video_display.set_video_parameters(w, h, fps, fc)
-                ret, frame = cap.read()
-                if ret:
-                    self.video_display.update_video_display(frame)
+            try:
+                if cap.isOpened():
+                    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+                    fc = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                    self.video_display.set_video_parameters(w, h, fps=fps)
+                    if hasattr(self.video_display, "video_slider"):
+                        self.video_display.video_slider.blockSignals(True)
+                        self.video_display.video_slider.setRange(1, max(1, fc))
+                        self.video_display.video_slider.setValue(1)
+                        self.video_display.video_slider.blockSignals(False)
+                    self.video_display.set_controls_enabled(True)
+                    ret, frame = cap.read()
+                    if ret:
+                        self.video_display.update_video_display(frame)
+            finally:
                 cap.release()
 
     def _cancel_pipeline(self):
@@ -1549,8 +1658,12 @@ class AutoPipelineInterface(QWidget):
             )
             return
 
-        if self.pipeline_worker and self.pipeline_worker.isRunning():
-            return
+        if self.pipeline_worker is not None:
+            try:
+                if self.pipeline_worker.isRunning():
+                    return
+            except RuntimeError:
+                self.pipeline_worker = None
 
         self._save_pipeline_config()
         api_config, ocr_lang, target_lang, engine_type, _, _ = self._resolve_synced_translation_settings()
@@ -1602,7 +1715,7 @@ class AutoPipelineInterface(QWidget):
         self.btn_run_pipeline.setEnabled(False)
         self.btn_cancel_pipeline.setEnabled(True)
 
-        self.pipeline_worker = AutoPipelineWorker(
+        worker = AutoPipelineWorker(
             video_path=resolved_queue[0],
             output_path=output_path,
             ocr_lang=ocr_lang,
@@ -1617,18 +1730,20 @@ class AutoPipelineInterface(QWidget):
             output_map=batch_plan["output_map"],
             parent=self,
         )
+        self.pipeline_worker = worker
 
-        self.pipeline_worker.progress_signal.connect(self._on_progress)
-        self.pipeline_worker.step_signal.connect(self._on_step_changed)
-        self.pipeline_worker.log_signal.connect(self._on_log)
-        self.pipeline_worker.finished_signal.connect(self._on_finished)
-        self.pipeline_worker.review_requested_signal.connect(self._on_review_requested)
-        self.pipeline_worker.finished.connect(self._on_worker_terminated)
-        self.pipeline_worker.finished.connect(self.pipeline_worker.deleteLater)
+        worker.progress_signal.connect(self._on_progress)
+        worker.step_signal.connect(self._on_step_changed)
+        worker.log_signal.connect(self._on_log)
+        worker.finished_signal.connect(self._on_finished)
+        worker.review_requested_signal.connect(self._on_review_requested)
+        worker.finished.connect(self._on_worker_terminated)
+        worker.finished.connect(worker.deleteLater)
 
-        self.pipeline_worker.start()
+        worker.start()
 
     def _on_worker_terminated(self):
+        self.pipeline_worker = None
         self.btn_run_pipeline.setEnabled(True)
         self.btn_cancel_pipeline.setEnabled(False)
 
@@ -1691,13 +1806,9 @@ class AutoPipelineInterface(QWidget):
 
     def _save_pipeline_config(self):
         try:
-            inpaint_codes = ["sttn_auto", "lama", "propainter", "opencv"]
-            inpaint_idx = self.inpaint_combo.currentIndex()
             cfg = {
                 "ocr_lang_index": self.ocr_lang_combo.currentIndex(),
                 "target_lang_index": self.target_lang_combo.currentIndex(),
-                "inpaint_index": inpaint_idx,
-                "inpaint_mode": inpaint_codes[inpaint_idx] if 0 <= inpaint_idx < len(inpaint_codes) else "sttn_auto",
                 "style_index": self.style_combo.currentIndex(),
                 "conflict_mode_index": self.conflict_mode_combo.currentIndex(),
                 "pause_for_review": self.pause_review_checkbox.isChecked(),
@@ -1715,8 +1826,6 @@ class AutoPipelineInterface(QWidget):
                     self.ocr_lang_combo.setCurrentIndex(cfg["ocr_lang_index"])
                 if 0 <= cfg.get("target_lang_index", 0) < self.target_lang_combo.count():
                     self.target_lang_combo.setCurrentIndex(cfg["target_lang_index"])
-                if 0 <= cfg.get("inpaint_index", 0) < self.inpaint_combo.count():
-                    self.inpaint_combo.setCurrentIndex(cfg["inpaint_index"])
                 if 0 <= cfg.get("style_index", 0) < self.style_combo.count():
                     self.style_combo.setCurrentIndex(cfg["style_index"])
                 if 0 <= cfg.get("conflict_mode_index", 0) < self.conflict_mode_combo.count():
@@ -1725,6 +1834,20 @@ class AutoPipelineInterface(QWidget):
                     self.pause_review_checkbox.setChecked(bool(cfg["pause_for_review"]))
         except Exception:
             pass
+
+    def closeEvent(self, event):
+        try:
+            if hasattr(self, "pipeline_worker") and self.pipeline_worker is not None:
+                try:
+                    if self.pipeline_worker.isRunning():
+                        self.pipeline_worker.stop()
+                        if not self.pipeline_worker.wait(5000):
+                            self.pipeline_worker.setParent(None)
+                except RuntimeError:
+                    pass
+        except Exception:
+            pass
+        super().closeEvent(event)
 
     def retranslateUi(self):
         self.btn_select_video.setText("Chọn Video Nguồn")

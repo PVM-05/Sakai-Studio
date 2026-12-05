@@ -265,6 +265,8 @@ class TranslationInterface(QWidget):
         self.subtitle_blocks: list[SubtitleBlock] = []
         self._is_translating = False
         self._is_updating_provider = False
+        self._is_loading_config = False
+        self._pending_saved_model_name = ""
         self._model_fetch_req_id: int = 0
         self.api_key_verified: bool = False
 
@@ -288,6 +290,7 @@ class TranslationInterface(QWidget):
         header_desc = CaptionLabel(
             "Công cụ chuyên biệt dịch phụ đề SRT/VTT/ASS. Hỗ trợ dịch tự động bằng các mô hình AI.", self
         )
+        header_desc.setWordWrap(True)
         title_layout.addWidget(header_title)
         title_layout.addWidget(header_desc)
         main_layout.addWidget(title_card)
@@ -389,11 +392,20 @@ class TranslationInterface(QWidget):
         self.prompt_edit.setPlaceholderText("Ví dụ: Dịch phụ đề chuẩn ngữ cảnh video, tự nhiên và mượt mà.")
         api_layout.addWidget(self.prompt_edit, 2, 1, 1, 3)
 
+        # Custom Base URL (hiển thị khi chọn Custom Endpoint)
+        self.custom_base_url_label = BodyLabel("Đường dẫn gốc:", self)
+        self.custom_base_url_edit = LineEdit(self)
+        self.custom_base_url_edit.setPlaceholderText("https://api.openai.com/v1")
+        self.custom_base_url_label.setVisible(False)
+        self.custom_base_url_edit.setVisible(False)
+        api_layout.addWidget(self.custom_base_url_label, 3, 0, Qt.AlignRight | Qt.AlignVCenter)
+        api_layout.addWidget(self.custom_base_url_edit, 3, 1, 1, 3)
+
         # Save Settings Button
         self.btn_save_config = PrimaryPushButton("Lưu Cài Đặt", self)
         self.btn_save_config.setIcon(FluentIcon.SAVE)
         self.btn_save_config.clicked.connect(lambda: self._save_api_config(show_toast=True))
-        api_layout.addWidget(self.btn_save_config, 3, 1, 1, 3)
+        api_layout.addWidget(self.btn_save_config, 4, 1, 1, 3)
 
         self.api_config_card.setVisible(False)
         main_layout.addWidget(self.api_config_card)
@@ -442,6 +454,7 @@ class TranslationInterface(QWidget):
         export_layout.addWidget(self.progress_bar, 1)
 
         self.status_label = BodyLabel("Sẵn sàng.", self)
+        self.status_label.setWordWrap(True)
         export_layout.addWidget(self.status_label)
 
         self.pause_btn = PushButton("Tạm dừng", self)
@@ -500,6 +513,9 @@ class TranslationInterface(QWidget):
         super().dragMoveEvent(event)
 
     def dropEvent(self, event):
+        if getattr(self, "_is_translating", False):
+            event.ignore()
+            return
         mime = event.mimeData()
         if mime and hasattr(mime, 'hasUrls') and mime.hasUrls():
             for url in mime.urls():
@@ -515,15 +531,16 @@ class TranslationInterface(QWidget):
         self.btn_toggle_api.clicked.connect(self._toggle_api_card)
         self.btn_verify_key.clicked.connect(self._verify_and_load_api_key_with_toast)
 
-        self.src_lang_combo.currentIndexChanged.connect(self._save_api_config)
-        self.tgt_lang_combo.currentIndexChanged.connect(self._save_api_config)
+        self.src_lang_combo.currentIndexChanged.connect(lambda *_: self._save_api_config(show_toast=False))
+        self.tgt_lang_combo.currentIndexChanged.connect(lambda *_: self._save_api_config(show_toast=False))
         self.engine_combo.currentIndexChanged.connect(self._on_engine_changed)
-        self.engine_combo.currentIndexChanged.connect(self._save_api_config)
+        self.engine_combo.currentIndexChanged.connect(lambda *_: self._save_api_config(show_toast=False))
         self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
         self.api_key_edit.textChanged.connect(self._on_api_key_typed)
-        self.api_key_edit.textChanged.connect(self._save_api_config)
-        self.model_combo.currentIndexChanged.connect(self._save_api_config)
-        self.prompt_edit.textChanged.connect(self._save_api_config)
+        self.api_key_edit.textChanged.connect(lambda *_: self._schedule_save_api_config())
+        self.model_combo.currentIndexChanged.connect(lambda *_: self._save_api_config(show_toast=False))
+        self.prompt_edit.textChanged.connect(lambda *_: self._schedule_save_api_config())
+        self.custom_base_url_edit.textChanged.connect(lambda *_: self._schedule_save_api_config())
 
         self.translate_btn.clicked.connect(self._start_translation)
         self.pause_btn.clicked.connect(self._toggle_pause_translation)
@@ -645,6 +662,11 @@ class TranslationInterface(QWidget):
             info = PROVIDERS_INFO[p_key]
             self._is_updating_provider = True
             self.model_combo.clear()
+            is_custom_ep = (p_key == "Custom Endpoint")
+            if hasattr(self, "custom_base_url_label"):
+                self.custom_base_url_label.setVisible(is_custom_ep)
+            if hasattr(self, "custom_base_url_edit"):
+                self.custom_base_url_edit.setVisible(is_custom_ep)
 
             if info.get("is_gguf"):
                 from src.ai_engines.translator import get_available_gguf_models
@@ -694,8 +716,16 @@ class TranslationInterface(QWidget):
         if ok and models:
             self.api_key_verified = True
             self.model_combo.setEnabled(True)
+            self.model_combo.blockSignals(True)
             self.model_combo.addItems(models)
-            self.model_combo.setCurrentIndex(0)
+            pending_model = getattr(self, "_pending_saved_model_name", "")
+            if pending_model and pending_model in models:
+                self.model_combo.setCurrentText(pending_model)
+            else:
+                self.model_combo.setCurrentIndex(0)
+            self._pending_saved_model_name = ""
+            self.model_combo.blockSignals(False)
+            self._save_api_config(show_toast=False)
             if toast_provider:
                 InfoBar.success(
                     "Xác thực thành công",
@@ -715,6 +745,8 @@ class TranslationInterface(QWidget):
         if hasattr(self, '_debounce_timer') and self._debounce_timer is not None:
             self._debounce_timer.stop()
 
+        if getattr(self, "_is_loading_config", False):
+            return
         self.api_key_verified = False
         provider_keys = list(PROVIDERS_INFO.keys())
         curr_idx = self.provider_combo.currentIndex()
@@ -760,11 +792,10 @@ class TranslationInterface(QWidget):
         """Nạp trực tiếp tệp phụ đề từ đường dẫn"""
         if not filepath or not os.path.exists(filepath):
             return
-        self.current_srt_path = filepath
-
         try:
             content = Path(filepath).read_text(encoding="utf-8", errors="ignore")
             self.subtitle_blocks = parse_srt(content)
+            self.current_srt_path = filepath
             self._populate_table(self.subtitle_blocks)
             InfoBar.success(
                 "Đã nạp tệp phụ đề",
@@ -845,24 +876,28 @@ class TranslationInterface(QWidget):
         p_info = PROVIDERS_INFO.get(p_key, {})
         is_local = p_info.get("is_local", False)
 
-        if p_key in ("MarianMT", "Local NMT GPU Ngoại tuyến"):
-            engine_type = "local_nmt"
-        elif p_key == "GGUF Model":
-            engine_type = "gguf"
-            from src.ai_engines.translator import get_available_gguf_models
-            ggufs = get_available_gguf_models()
-            selected_model_name = self.model_combo.currentText().strip()
-            matched = [p for p in ggufs if p.name == selected_model_name]
-            if matched:
-                model_name = str(matched[0])
-            elif ggufs:
-                model_name = str(ggufs[0])
-            else:
-                model_name = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+        model_name = self.model_combo.currentText().strip() or "gemini-1.5-flash"
+        if engine_type == "llm":
+            if p_key in ("MarianMT", "Local NMT GPU Ngoại tuyến"):
+                engine_type = "local_nmt"
+            elif p_key == "GGUF Model":
+                engine_type = "gguf"
+                from src.ai_engines.translator import get_available_gguf_models
+                ggufs = get_available_gguf_models()
+                selected_model_name = self.model_combo.currentText().strip()
+                matched = [p for p in ggufs if p.name == selected_model_name]
+                if matched:
+                    model_name = str(matched[0])
+                elif ggufs:
+                    model_name = str(ggufs[0])
+                else:
+                    model_name = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
 
         api_key = self.api_key_edit.text().strip()
-        api_base = p_info.get("base_url", "https://api.openai.com/v1")
-        model_name = self.model_combo.currentText().strip() or "gemini-1.5-flash"
+        if p_key == "Custom Endpoint" and self.custom_base_url_edit.text().strip():
+            api_base = self.custom_base_url_edit.text().strip()
+        else:
+            api_base = p_info.get("base_url", "https://api.openai.com/v1")
         custom_prompt = self.prompt_edit.text().strip()
 
         if engine_type == "llm" and not is_local and not api_key:
@@ -873,6 +908,7 @@ class TranslationInterface(QWidget):
         self._is_translating = True
         self._is_paused = False
         self._is_stopped = False
+        self.file_button.setEnabled(False)
         self._populate_table(self.subtitle_blocks)
         self.translate_btn.setEnabled(False)
         self.pause_btn.setVisible(True)
@@ -975,6 +1011,7 @@ class TranslationInterface(QWidget):
         self._is_translating = False
         self._is_paused = False
         self._is_stopped = False
+        self.file_button.setEnabled(True)
         self.translate_btn.setEnabled(True)
         self.pause_btn.setVisible(False)
         self.stop_btn.setVisible(False)
@@ -1009,9 +1046,12 @@ class TranslationInterface(QWidget):
             self, "Lưu file phụ đề dịch", default_filename=default_name, filter_str="Phụ đề (*.srt)", category="subtitle"
         )
         if filepath:
-            content = blocks_to_srt(self.subtitle_blocks, use_translated=True)
-            Path(filepath).write_text(content, encoding="utf-8")
-            InfoBar.success("Đã lưu", f"Đã xuất tệp phụ đề tại: {os.path.basename(filepath)}", parent=self, duration=3000)
+            try:
+                content = blocks_to_srt(self.subtitle_blocks, use_translated=True)
+                Path(filepath).write_text(content, encoding="utf-8")
+                InfoBar.success("Đã lưu", f"Đã xuất tệp phụ đề tại: {os.path.basename(filepath)}", parent=self, duration=3000)
+            except Exception as exc:
+                InfoBar.error("Lỗi lưu tệp", f"Không thể ghi tệp phụ đề: {exc}", parent=self, duration=3500)
 
     def _export_bilingual_srt(self):
         if not self.subtitle_blocks:
@@ -1030,10 +1070,13 @@ class TranslationInterface(QWidget):
             self, "Lưu file phụ đề song ngữ", default_filename=default_name, filter_str="Phụ đề (*.srt)", category="subtitle"
         )
         if filepath:
-            from src.ai_engines.translator import blocks_to_bilingual_srt
-            content = blocks_to_bilingual_srt(self.subtitle_blocks)
-            Path(filepath).write_text(content, encoding="utf-8")
-            InfoBar.success("Đã lưu", f"Đã xuất tệp phụ đề song ngữ tại: {os.path.basename(filepath)}", parent=self, duration=3000)
+            try:
+                from src.ai_engines.translator import blocks_to_bilingual_srt
+                content = blocks_to_bilingual_srt(self.subtitle_blocks)
+                Path(filepath).write_text(content, encoding="utf-8")
+                InfoBar.success("Đã lưu", f"Đã xuất tệp phụ đề song ngữ tại: {os.path.basename(filepath)}", parent=self, duration=3000)
+            except Exception as exc:
+                InfoBar.error("Lỗi lưu tệp", f"Không thể ghi tệp phụ đề song ngữ: {exc}", parent=self, duration=3500)
 
     def _send_to_omnivoice(self):
         if not self.subtitle_blocks:
@@ -1047,7 +1090,25 @@ class TranslationInterface(QWidget):
                 blocks=self.subtitle_blocks,
             )
 
+    def _schedule_save_api_config(self):
+        """Giãn nhịp lưu cấu hình API để tránh mã hóa và ghi đĩa liên tục khi đang gõ."""
+        if getattr(self, "_is_loading_config", False):
+            return
+        from PySide6.QtCore import QTimer
+        if not hasattr(self, "_save_cfg_timer") or self._save_cfg_timer is None:
+            self._save_cfg_timer = QTimer(self)
+            self._save_cfg_timer.setSingleShot(True)
+            self._save_cfg_timer.timeout.connect(lambda: self._save_api_config(show_toast=False))
+        self._save_cfg_timer.start(500)
+
+    def closeEvent(self, event):
+        self._is_stopped = True
+        self._is_paused = False
+        super().closeEvent(event)
+
     def _save_api_config(self, show_toast=False):
+        if getattr(self, "_is_loading_config", False):
+            return
         try:
             CONFIG_API_FILE.parent.mkdir(parents=True, exist_ok=True)
             engine_idx = self.engine_combo.currentIndex()
@@ -1064,10 +1125,13 @@ class TranslationInterface(QWidget):
             else:
                 engine_type = "llm"
 
-            model_name = self.model_combo.currentText().strip()
+            model_name = self.model_combo.currentText().strip() or getattr(self, "_pending_saved_model_name", "")
             src_label = self.src_lang_combo.currentText().strip()
             tgt_label = self.tgt_lang_combo.currentText().strip()
-            base_url = PROVIDERS_INFO.get(provider_name, {}).get("base_url", "")
+            if p_key == "Custom Endpoint" and self.custom_base_url_edit.text().strip():
+                base_url = self.custom_base_url_edit.text().strip()
+            else:
+                base_url = PROVIDERS_INFO.get(provider_name, {}).get("base_url", "")
             data = {
                 "src_lang_index": self.src_lang_combo.currentIndex(),
                 "tgt_lang_index": self.tgt_lang_combo.currentIndex(),
@@ -1105,6 +1169,7 @@ class TranslationInterface(QWidget):
 
     def _load_saved_api_config(self):
         if CONFIG_API_FILE.exists():
+            self._is_loading_config = True
             try:
                 data = load_translation_api_config()
                 if "src_lang_index" in data and 0 <= data["src_lang_index"] < self.src_lang_combo.count():
@@ -1119,15 +1184,33 @@ class TranslationInterface(QWidget):
                     self.api_key_edit.setText(data["api_key"])
                     self._on_api_key_typed(data["api_key"])
                 self.api_key_verified = bool(data.get("api_key_verified", False))
-                if "model_name" in data and data["model_name"]:
-                    idx = self.model_combo.findText(data["model_name"])
-                    if idx >= 0:
-                        self.model_combo.setCurrentIndex(idx)
+                saved_model = str(data.get("model_name", "") or "").strip()
+                self._pending_saved_model_name = saved_model
                 if "custom_prompt" in data and data["custom_prompt"]:
                     self.prompt_edit.setText(data["custom_prompt"])
+                if "base_url" in data and data["base_url"]:
+                    self.custom_base_url_edit.setText(str(data["base_url"]))
+                provider_keys = list(PROVIDERS_INFO.keys())
+                p_idx = self.provider_combo.currentIndex()
+                p_name = provider_keys[p_idx] if 0 <= p_idx < len(provider_keys) else ""
+                self.custom_base_url_label.setVisible(p_name == "Custom Endpoint")
+                self.custom_base_url_edit.setVisible(p_name == "Custom Endpoint")
                 self._on_provider_changed(self.provider_combo.currentIndex())
+                if saved_model:
+                    idx = self.model_combo.findText(saved_model)
+                    if idx < 0:
+                        self.model_combo.blockSignals(True)
+                        self.model_combo.addItem(saved_model)
+                        self.model_combo.setCurrentText(saved_model)
+                        self.model_combo.blockSignals(False)
+                    else:
+                        self.model_combo.blockSignals(True)
+                        self.model_combo.setCurrentIndex(idx)
+                        self.model_combo.blockSignals(False)
             except Exception:
                 pass
+            finally:
+                self._is_loading_config = False
 
     def retranslateUi(self):
         self.file_button.setText("Chọn tệp Phụ đề")

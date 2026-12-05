@@ -186,6 +186,7 @@ def init_logger(log_level: int = logging.INFO,
     # Get the named logger and remove any existing handlers.
     logger_instance = logging.getLogger('pyscenedetect')
     logger_instance.handlers = []
+    logger_instance.propagate = bool(show_stdout)
     logger_instance.setLevel(log_level)
     # Add stdout handler if required.
     if show_stdout:

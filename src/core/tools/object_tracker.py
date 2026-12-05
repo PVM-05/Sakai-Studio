@@ -1,4 +1,5 @@
 import cv2
+import numpy as np
 import sys
 try:
     from tqdm import tqdm
@@ -158,12 +159,12 @@ class RobustWatermarkTracker:
                                             _, max_val_orig, _, _ = cv2.minMaxLoc(res_o)
                                             if max_val_orig > 0.80:
                                                 can_refresh = True
-                                        except:
+                                        except Exception:
                                             pass
-                                else:
-                                    can_refresh = True
-                                    
-                                if can_refresh:
+                                    else:
+                                        can_refresh = True
+
+                                    if can_refresh:
                                         new_template = patch_gray.copy()
                                         cur_h, cur_w = new_template.shape[:2]
                                         old_template_resized = cv2.resize(self.template, (cur_w, cur_h), interpolation=cv2.INTER_LINEAR)
@@ -321,6 +322,10 @@ class ObjectTracker:
                 for b_idx in range(num_pairs):
                     ba = boxes_a[b_idx]
                     bb = boxes_b[b_idx]
+                    if isinstance(ba, np.ndarray) and ba.ndim == 2 and ba.shape[0] >= 3:
+                        ba = (int(np.min(ba[:, 0])), int(np.max(ba[:, 0])), int(np.min(ba[:, 1])), int(np.max(ba[:, 1])))
+                    if isinstance(bb, np.ndarray) and bb.ndim == 2 and bb.shape[0] >= 3:
+                        bb = (int(np.min(bb[:, 0])), int(np.max(bb[:, 0])), int(np.min(bb[:, 1])), int(np.max(bb[:, 1])))
                     if ba is None or bb is None or len(ba) < 4 or len(bb) < 4:
                         continue
                     xmin_a, xmax_a, ymin_a, ymax_a = [float(v) for v in ba[:4]]

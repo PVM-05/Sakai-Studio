@@ -1,3 +1,4 @@
+import gc
 import time
 
 import cv2
@@ -12,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from src.core.config import config
 from src.ai_engines.inpaint.sttn.network_sttn import InpaintGenerator
 from src.ai_engines.inpaint.utils.sttn_utils import Stack, ToTorchFormatTensor
-from src.core.tools.inpaint_tools import get_inpaint_area_by_mask, blend_inpaint
+from src.core.tools.inpaint_tools import get_inpaint_area_by_mask, blend_inpaint, detect_scene_cuts_in_frames
 
 # 定义图像预处理方式
 _to_tensors = transforms.Compose([
@@ -35,6 +36,37 @@ class STTNDetInpaint:
         self.neighbor_stride = config.sttnNeighborStride.value
         self.ref_length = config.sttnReferenceLength.value
 
+    def _inpaint_with_scene_and_oom(self, frames: List[np.ndarray], masks: List[np.ndarray]):
+        """Tách ranh giới chuyển cảnh và tự chia đôi lô nếu gặp tràn bộ nhớ."""
+        if not frames:
+            return []
+        scene_segments = detect_scene_cuts_in_frames(frames) if len(frames) > 1 else [(0, len(frames))]
+        results = []
+        for s_idx, e_idx in scene_segments:
+            seg_frames = frames[s_idx:e_idx]
+            seg_masks = masks[s_idx:e_idx]
+            results.extend(self._inpaint_oom_recursive(seg_frames, seg_masks))
+        return results
+
+    def _inpaint_oom_recursive(self, frames: List[np.ndarray], masks: List[np.ndarray]):
+        try:
+            return self.inpaint(frames, masks)
+        except Exception as exc:
+            err_lower = str(exc).lower()
+            is_oom = isinstance(exc, MemoryError) or "out of memory" in err_lower or "unable to allocate" in err_lower
+            if not is_oom:
+                raise
+            gc.collect()
+            if torch.cuda.is_available():
+                try:
+                    torch.cuda.empty_cache()
+                except Exception:
+                    pass
+            if len(frames) > 2:
+                mid = len(frames) // 2
+                return self._inpaint_oom_recursive(frames[:mid], masks[:mid]) + self._inpaint_oom_recursive(frames[mid:], masks[mid:])
+            raise
+
     def __call__(self, input_frames: List[np.ndarray], input_mask):
         """
         :param input_frames: 原视频帧
@@ -42,6 +74,8 @@ class STTNDetInpaint:
         """
         is_mask_list = isinstance(input_mask, (list, tuple))
         if is_mask_list:
+            if not input_mask:
+                return [f.copy() for f in input_frames]
             first_m = input_mask[0]
             ref_mask = first_m[:, :, None] if first_m.ndim == 2 else first_m
             union_mask = np.zeros_like(ref_mask)
@@ -56,70 +90,65 @@ class STTNDetInpaint:
         H_ori, W_ori = calc_mask.shape[:2]
         H_ori = int(H_ori + 0.5)
         W_ori = int(W_ori + 0.5)
-        # 确定去字幕的垂直高度部分
         if H_ori > W_ori:
             split_h = int(H_ori * 5 / 9)
         else:
             split_h = int(W_ori * 5 / 18)
-        inpaint_area = get_inpaint_area_by_mask(W_ori, H_ori, split_h, calc_mask)
+        inpaint_area = get_inpaint_area_by_mask(W_ori, H_ori, split_h, calc_mask, multiple=16, padding=48)
 
-        # 高分辨率帧存储列表（浅拷贝 + 逐帧 copy，避免 deepcopy 开销）
         frames_hr = [f.copy() for f in input_frames]
-        frames_scaled = {}  # 存放缩放后帧的字典
-        masks_scaled = {}  # 存放缩放后遮罩的字典
-        comps = {}  # 存放补全后帧的字典
+        frames_scaled = {}
+        masks_scaled = {}
+        comps = {}
         inpainted_frames = []
         for k in range(len(inpaint_area)):
             frames_scaled[k] = []
             masks_scaled[k] = []
 
-        # 读取并缩放帧
+        # Cắt đúng theo cả chiều dọc và chiều ngang [ymin:ymax, xmin:xmax] và chuyển BGR -> RGB
         for j in range(len(frames_hr)):
             image = frames_hr[j]
             if is_mask_list:
-                m_j = input_mask[j]
+                m_j = input_mask[min(j, len(input_mask) - 1)]
                 cur_mask = m_j[:, :, None] if m_j.ndim == 2 else m_j
             else:
                 cur_mask = calc_mask
 
-            # 对每个去除部分进行切割和缩放
             for k in range(len(inpaint_area)):
-                image_crop = image[inpaint_area[k][0]:inpaint_area[k][1], :, :]
-                mask_crop = cur_mask[inpaint_area[k][0]:inpaint_area[k][1], :, :]
-                image_resize = cv2.resize(image_crop, (self.model_input_width, self.model_input_height))
-                mask_resize = cv2.resize(mask_crop, (self.model_input_width, self.model_input_height))
+                y1_a, y2_a, x1_a, x2_a = inpaint_area[k]
+                image_crop = image[y1_a:y2_a, x1_a:x2_a, :]
+                mask_crop = cur_mask[y1_a:y2_a, x1_a:x2_a, :]
+                image_resize = cv2.resize(image_crop, (self.model_input_width, self.model_input_height), interpolation=cv2.INTER_AREA)
+                mask_resize = cv2.resize(mask_crop, (self.model_input_width, self.model_input_height), interpolation=cv2.INTER_NEAREST)
+                mask_resize = (mask_resize > 0.1).astype(np.float32)
                 frames_scaled[k].append(image_resize)
                 masks_scaled[k].append(mask_resize)
 
-        # 处理每一个去除部分
         for k in range(len(inpaint_area)):
-            comps[k] = self.inpaint(frames_scaled[k], masks_scaled[k])
+            comps[k] = self._inpaint_with_scene_and_oom(frames_scaled[k], masks_scaled[k])
 
-        # 如果存在去除部分
         if inpaint_area:
+            feather_px = getattr(config.maskFeather, 'value', 4) if hasattr(config, 'maskFeather') else 4
             for j in range(len(frames_hr)):
                 frame = frames_hr[j]
                 if is_mask_list:
-                    m_j = input_mask[j]
+                    m_j = input_mask[min(j, len(input_mask) - 1)]
                     cur_mask = m_j[:, :, None] if m_j.ndim == 2 else m_j
                 else:
                     cur_mask = calc_mask
 
                 for k in range(len(inpaint_area)):
-                    actual_h = inpaint_area[k][1] - inpaint_area[k][0]
-                    comp = cv2.resize(comps[k][j], (W_ori, actual_h))
-                    mask_area = cur_mask[inpaint_area[k][0]:inpaint_area[k][1], :]
-                    
-                    use_poisson = False
-                    if hasattr(config, 'poissonBlending'):
-                        use_poisson = config.poissonBlending.value
+                    y1_a, y2_a, x1_a, x2_a = inpaint_area[k]
+                    actual_h = y2_a - y1_a
+                    actual_w = x2_a - x1_a
+                    comp = cv2.resize(comps[k][j], (actual_w, actual_h), interpolation=cv2.INTER_LANCZOS4)
+                    mask_area = cur_mask[y1_a:y2_a, x1_a:x2_a]
+                    use_poisson = bool(hasattr(config, 'poissonBlending') and config.poissonBlending.value)
                     method = 'poisson' if use_poisson else 'feather'
-                    
-                    original_crop = frame[inpaint_area[k][0]:inpaint_area[k][1], :, :]
-                    blended = blend_inpaint(original_crop, comp, mask_area, method=method, feather_pixels=8)
-                    frame[inpaint_area[k][0]:inpaint_area[k][1], :, :] = blended
+                    original_crop = frame[y1_a:y2_a, x1_a:x2_a, :]
+                    blended = blend_inpaint(original_crop, comp, mask_area, method=method, feather_pixels=feather_px)
+                    frame[y1_a:y2_a, x1_a:x2_a, :] = blended
                 inpainted_frames.append(frame)
-                # print(f'processing frame, {len(frames_hr) - j} left')
         else:
             inpainted_frames = frames_hr
         return inpainted_frames
@@ -161,8 +190,9 @@ class STTNDetInpaint:
 
         # 把特征张量转移到指定的设备（CPU或GPU）
         feats, masks_tensor = feats.to(self.device), masks_tensor.to(self.device)
-        # 初始化一个与视频长度相同的列表，用于存储处理完成的帧
-        comp_frames = [None] * frame_length
+        # Tích lũy trung bình trọng số chuẩn hóa theo khoảng cách tới tâm cửa sổ
+        accum_frames = [None] * frame_length
+        accum_weights = [0.0] * frame_length
         # 统一关闭梯度计算，用于推理阶段节省内存并加速
         with torch.no_grad():
             # 将处理好的帧通过编码器，产生特征表示
@@ -172,6 +202,7 @@ class STTNDetInpaint:
             # 调整特征形状以匹配模型的期望输入
             feats = feats.view(1, frame_length, c, feat_h, feat_w)
             # 在设定的邻居帧步幅内循环处理视频
+            stride_denom = max(1, self.neighbor_stride)
             for f in range(0, frame_length, self.neighbor_stride):
                 # 计算邻近帧 the ID
                 neighbor_ids = [i for i in range(max(0, f - self.neighbor_stride), min(frame_length, f + self.neighbor_stride + 1))]
@@ -187,17 +218,19 @@ class STTNDetInpaint:
                 pred_img = (pred_img + 1) / 2
                 # 将张量移动回CPU并转为NumPy数组
                 pred_img = pred_img.cpu().permute(0, 2, 3, 1).numpy() * 255
-                # 遍历邻近帧
+                # Cộng dồn theo trọng số tam giác theo khoảng cách tới tâm f
                 for i in range(len(neighbor_ids)):
                     idx = neighbor_ids[i]
-                    # Chuyển pred_img từ RGB sang BGR để tránh lỗi đổi kênh màu
-                    pred_bgr = cv2.cvtColor(pred_img[i].astype(np.uint8), cv2.COLOR_RGB2BGR)
-                    # Chỉ lưu trữ kết quả thuần của STTN. Việc hòa trộn biên (blend) được dời sang 
-                    # thực hiện ở __call__ trên ảnh gốc (độ phân giải cao) để tăng độ nét và giảm hao phí CPU.
-                    img = pred_bgr.astype(np.float32)
-                    if comp_frames[idx] is None:
-                        comp_frames[idx] = img
+                    w = max(0.25, 1.0 - 0.5 * abs(idx - f) / float(stride_denom))
+                    pred_bgr = cv2.cvtColor(pred_img[i].astype(np.uint8), cv2.COLOR_RGB2BGR).astype(np.float32)
+                    if accum_frames[idx] is None:
+                        accum_frames[idx] = pred_bgr * w
                     else:
-                        comp_frames[idx] = comp_frames[idx] * 0.5 + img * 0.5
-        comp_frames = [f.astype(np.uint8) if f is not None else None for f in comp_frames]
+                        accum_frames[idx] += pred_bgr * w
+                    accum_weights[idx] += w
+        comp_frames = [
+            np.clip(accum_frames[i] / max(accum_weights[i], 1e-5), 0, 255).astype(np.uint8)
+            if accum_frames[i] is not None else None
+            for i in range(frame_length)
+        ]
         return comp_frames

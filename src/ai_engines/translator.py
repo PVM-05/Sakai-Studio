@@ -51,6 +51,12 @@ def _normalize_timestamp_str(ts: str) -> str:
         if millis >= 1000:
             secs += 1
             millis -= 1000
+        if secs >= 60:
+            mins += secs // 60
+            secs %= 60
+        if mins >= 60:
+            hrs += mins // 60
+            mins %= 60
         return f"{hrs:02d}:{mins:02d}:{secs:02d},{millis:03d}"
     except Exception:
         return ts.replace(".", ",")
@@ -595,7 +601,19 @@ class MarianNMTTranslator(BaseTranslator):
         if self.model is None:
             from transformers import MarianMTModel, MarianTokenizer
             self.tokenizer = MarianTokenizer.from_pretrained(self.model_name)
-            self.model = MarianMTModel.from_pretrained(self.model_name).to(self.device)
+            self.model = MarianMTModel.from_pretrained(self.model_name).to(self.device).eval()
+
+    def unload(self):
+        """Giải phóng mô hình MarianMT khỏi bộ nhớ đồ họa."""
+        self.model = None
+        self.tokenizer = None
+        try:
+            import gc, torch
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
 
     def translate_blocks(
         self,
@@ -609,12 +627,13 @@ class MarianNMTTranslator(BaseTranslator):
         if total == 0:
             return blocks
 
-        # Dynamic model selection for MarianMT (Chinese vs English to Vietnamese)
+        # Dynamic model selection for MarianMT theo ngôn ngữ nguồn và đích
         src = source_lang.lower().strip()
+        tgt = (target_lang or "vi").lower().strip()
         if src in ("zh", "zh-cn", "zh-tw", "chinese"):
-            target_model_name = "Helsinki-NLP/opus-mt-zh-vi"
+            target_model_name = f"Helsinki-NLP/opus-mt-zh-{tgt}"
         else:
-            target_model_name = "Helsinki-NLP/opus-mt-en-vi"
+            target_model_name = f"Helsinki-NLP/opus-mt-en-{tgt}"
 
         if self.model is None or self.model_name != target_model_name:
             self.model_name = target_model_name
@@ -643,8 +662,10 @@ class MarianNMTTranslator(BaseTranslator):
 
             texts = [b.text for b in batch]
             try:
+                import torch
                 inputs = self.tokenizer(texts, return_tensors="pt", padding=True, truncation=True).to(self.device)
-                translated_tokens = self.model.generate(**inputs)
+                with torch.no_grad():
+                    translated_tokens = self.model.generate(**inputs)
                 results = self.tokenizer.batch_decode(translated_tokens, skip_special_tokens=True)
                 for block, trans in zip(batch, results):
                     block.translated_text = trans if trans else block.text
@@ -725,7 +746,9 @@ class LLMTranslator(BaseTranslator):
             for block, trans in zip(batch, translated_texts):
                 block.translated_text = trans if trans else block.text
 
-            time.sleep(3.0)  # Pause to respect 15 RPM Free Tier rate limit (60s / 15 = 4s total interval)
+            is_local = ("localhost" in self.api_base.lower() or "127.0.0.1" in self.api_base)
+            if (i + len(batch)) < total and not is_local:
+                time.sleep(3.0)
 
         if progress_callback:
             progress_callback(1.0, f"Đã hoàn thành dịch {total} câu phụ đề.")
@@ -763,8 +786,15 @@ class LLMTranslator(BaseTranslator):
         else:
             model_name = self.model.lower().strip()  # FIX-2: Giữ lowercase để is_gemini/is_anthropic check đúng
 
-        is_anthropic = "anthropic.com" in self.api_base.lower() or model_name.startswith("claude-")
-        is_gemini = "generativelanguage.googleapis.com" in self.api_base.lower() or model_name.startswith("gemini")
+        base_lower = self.api_base.lower()
+        is_anthropic = "anthropic.com" in base_lower or (not base_lower or "api.openai.com" in base_lower) and model_name.startswith("claude-")
+        is_gemini = "generativelanguage.googleapis.com" in base_lower or (
+            ("generativelanguage.googleapis.com" in base_lower or not self.api_base or "api.openai.com" in base_lower)
+            and model_name.startswith("gemini")
+            and "openrouter.ai" not in base_lower
+            and "localhost" not in base_lower
+            and "127.0.0.1" not in base_lower
+        )
 
         # Automatic Retry Loop with Exponential Backoff for 429 & 503 Service Unavailable
         retry_models = [model_name]
@@ -851,7 +881,7 @@ class LLMTranslator(BaseTranslator):
                                 translated_list = json.loads(json_match.group(0))
                                 if isinstance(translated_list, list) and len(translated_list) == len(texts):
                                     return [str(t) for t in translated_list]
-                            model_success = True
+                            # Mảng JSON không khớp độ dài: cho phép thử sang mô hình dự phòng
                             break
                 except urllib.error.HTTPError as err:
                     if err.code in (429, 500, 502, 503, 504):

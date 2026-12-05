@@ -144,20 +144,24 @@ class ExtractorInterface(QWidget):
             icon=FluentIcon.LANGUAGE,
             title="Ngôn ngữ phụ đề nhận diện",
             content="Chọn ngôn ngữ của phụ đề hoặc giọng nói có trong video",
-            texts=["Tiếng Việt", "Tiếng Anh", "Tiếng Trung", "Tiếng Nhật", "Tiếng Hàn", "Tiếng Pháp", "Tiếng Đức", "Tiếng Nga", "Tiếng Tây Ban Nha"],
+            texts=["Tự động phát hiện", "Tiếng Việt", "Tiếng Anh", "Tiếng Trung", "Tiếng Nhật", "Tiếng Hàn"],
             parent=settings_card
         )
         settings_layout.addWidget(self.lang_card)
 
         # 3. Thư mục lưu file SRT
+        saved_srt_dir = config.srtSaveDirectory.value or ""
         self.save_dir_card = PushSettingCard(
             text="Chọn thư mục",
             icon=FluentIcon.FOLDER,
             title="Thư mục lưu tệp phụ đề",
-            content="Mặc định lưu cùng vị trí với tệp video gốc",
+            content=saved_srt_dir if saved_srt_dir else "Mặc định lưu cùng vị trí với tệp video gốc",
             parent=settings_card
         )
         self.save_dir_card.clicked.connect(self._on_choose_save_dir)
+        config.srtSaveDirectory.valueChanged.connect(
+            lambda val: self.save_dir_card.setContent(val if val else "Mặc định lưu cùng vị trí với tệp video gốc")
+        )
         settings_layout.addWidget(self.save_dir_card)
 
         # 4. Quản lý quy tắc sửa lỗi & Watermark (typoMap.json)
@@ -280,15 +284,40 @@ class ExtractorInterface(QWidget):
         self.video_path = video_path
         self.video_display_component.set_video_path(video_path)
         cap = cv2.VideoCapture(video_path)
-        if cap.isOpened():
-            w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-            h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-            fc = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-            self.video_display_component.set_video_parameters(w, h, fps, fc)
-            ret, frame = cap.read()
-            if ret:
-                self.video_display_component.update_video_display(frame)
+        try:
+            if cap.isOpened():
+                w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+                fc = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                self.video_display_component.set_video_parameters(w, h, fps=fps)
+                if hasattr(self.video_display_component, "video_slider"):
+                    self.video_display_component.video_slider.blockSignals(True)
+                    self.video_display_component.video_slider.setRange(1, max(1, fc))
+                    self.video_display_component.video_slider.setValue(1)
+                    self.video_display_component.video_slider.blockSignals(False)
+                    if not getattr(self, "_slider_preview_connected", False):
+                        self.video_display_component.video_slider.valueChanged.connect(self._on_slider_frame_changed)
+                        self._slider_preview_connected = True
+                self.video_display_component.set_controls_enabled(True)
+                ret, frame = cap.read()
+                if ret:
+                    self.video_display_component.update_video_display(frame)
+        finally:
+            cap.release()
+
+    def _on_slider_frame_changed(self, frame_no: int):
+        """Đọc khung hình theo vị trí thanh trượt trên thẻ Trích xuất."""
+        if not self.video_path or not os.path.exists(self.video_path):
+            return
+        cap = cv2.VideoCapture(self.video_path)
+        try:
+            if cap.isOpened():
+                cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, int(frame_no) - 1))
+                ret, frame = cap.read()
+                if ret and frame is not None:
+                    self.video_display_component.update_video_display(frame)
+        finally:
             cap.release()
 
     def _add_area(self):
@@ -306,7 +335,7 @@ class ExtractorInterface(QWidget):
 
     def _save_extractor_config(self):
         try:
-            cfg_file = Path("config") / "auto_pipeline_config.json"
+            cfg_file = Path(__file__).resolve().parent.parent / "config" / "auto_pipeline_config.json"
             cfg_file.parent.mkdir(parents=True, exist_ok=True)
             data = {}
             if cfg_file.exists():
@@ -315,13 +344,17 @@ class ExtractorInterface(QWidget):
                 except Exception:
                     data = {}
 
-            data["ocr_lang"] = self.lang_card.comboBox.currentText()
+            lang_idx = self.lang_card.comboBox.currentIndex()
+            lang_codes = list(config.ocrLanguage.validator.options)
+            data["ocr_lang_index"] = lang_idx
+            data["ocr_lang"] = lang_codes[lang_idx] if 0 <= lang_idx < len(lang_codes) else "auto"
+            data["ocr_lang_label"] = self.lang_card.comboBox.currentText()
             data["ocr_mode"] = self.mode_card.comboBox.currentText()
             cfg_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
             InfoBar.success(
                 "Đã Lưu Cài Đặt Trích Xuất",
-                f"Ngôn ngữ OCR: {data['ocr_lang']}. Tab Tự Động đã được đồng bộ!",
+                f"Ngôn ngữ nhận diện: {data['ocr_lang_label']}. Thẻ Tự Động đã được đồng bộ!",
                 parent=self,
                 duration=3500
             )
@@ -329,9 +362,10 @@ class ExtractorInterface(QWidget):
             InfoBar.error("Lỗi", f"Không thể lưu cài đặt trích xuất: {e}", parent=self, duration=3000)
 
     def _on_open_typo_map(self):
-        typo_file = os.path.join("config", "typoMap.json")
+        project_root = Path(__file__).resolve().parent.parent.parent.parent
+        typo_file = os.path.join(str(project_root), "config", "typoMap.json")
         if not os.path.exists(typo_file):
-            os.makedirs("config", exist_ok=True)
+            os.makedirs(os.path.dirname(typo_file), exist_ok=True)
             with open(typo_file, "w", encoding="utf-8") as f:
                 f.write('{\n\t"l\'m": "I\'m"\n}')
         try:
@@ -340,12 +374,29 @@ class ExtractorInterface(QWidget):
             InfoBar.error("Lỗi mở tệp", str(e), parent=self, duration=3000)
 
     def _start_extraction(self):
-        if self._extract_thread and self._extract_thread.isRunning():
-            self._extract_thread.stop()
-            self.btn_extract.setText("Đang hủy...")
-            self.btn_extract.setEnabled(False)
-            InfoBar.info("Đang hủy", "Đang dừng tiến trình trích xuất phụ đề...", parent=self, duration=2000)
-            return
+        if self._extract_thread is not None:
+            try:
+                is_running = self._extract_thread.isRunning()
+            except RuntimeError:
+                self._extract_thread = None
+                is_running = False
+            if is_running:
+                self._is_cancelling = True
+                self._extract_thread.stop()
+                self.btn_extract.setText("Đang hủy...")
+                self.btn_extract.setEnabled(False)
+                InfoBar.info("Đang hủy", "Đang dừng tiến trình trích xuất phụ đề...", parent=self, duration=2000)
+                return
+
+        self._is_cancelling = False
+        pending = self.task_list_component.get_pending_tasks() if hasattr(self, "task_list_component") else []
+        if pending:
+            target_idx, target_task = pending[0]
+            self._current_extract_task_index = target_idx
+            self.video_path = target_task.path
+            self.task_list_component.update_task_status(target_idx, TaskStatus.PROCESSING)
+        else:
+            self._current_extract_task_index = -1
 
         if not self.video_path or not os.path.exists(self.video_path):
             InfoBar.warning("Cảnh báo", "Vui lòng chọn tệp video trước khi trích xuất!", parent=self, duration=3000)
@@ -355,8 +406,8 @@ class ExtractorInterface(QWidget):
         ocr_mode = "fast" if idx == 1 else ("precise" if idx == 2 else "auto")
 
         lang_idx = self.lang_card.comboBox.currentIndex()
-        lang_codes = ["vi", "en", "ch", "japan", "korean", "french", "german", "ru", "es"]
-        ocr_lang = lang_codes[lang_idx] if lang_idx < len(lang_codes) else "vi"
+        lang_codes = list(config.ocrLanguage.validator.options)
+        ocr_lang = lang_codes[lang_idx] if 0 <= lang_idx < len(lang_codes) else "auto"
 
         sub_areas = self.video_display_component.selection_rects
         save_dir = config.srtSaveDirectory.value or ""
@@ -367,19 +418,59 @@ class ExtractorInterface(QWidget):
 
         InfoBar.info("Đang xử lý", "Đang bắt đầu nhận diện chữ và trích xuất phụ đề...", parent=self, duration=3000)
 
-        self._extract_thread = FastSrtExtractThread(self.video_path, sub_areas, save_dir, ocr_mode, ocr_lang, parent=self)
-        self._extract_thread.finished_signal.connect(self._on_extraction_finished)
-        self._extract_thread.finished.connect(self._extract_thread.deleteLater)
-        self._extract_thread.start()
+        worker = FastSrtExtractThread(self.video_path, sub_areas, save_dir, ocr_mode, ocr_lang, parent=self)
+        self._extract_thread = worker
+        if hasattr(worker, "progress_signal"):
+            worker.progress_signal.connect(self._on_extraction_progress)
+        worker.finished_signal.connect(self._on_extraction_finished)
+        worker.finished.connect(lambda w=worker: setattr(self, "_extract_thread", None) if self._extract_thread is w else None)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _on_extraction_progress(self, percent: float, message: str):
+        if self._extract_thread is not None and not getattr(self, "_is_cancelling", False):
+            pct = max(0, min(100, int(percent)))
+            self.btn_extract.setText(f"Hủy trích xuất ({pct}%)")
+            if message:
+                self.btn_extract.setToolTip(message)
+            cur_idx = getattr(self, "_current_extract_task_index", -1)
+            if cur_idx >= 0 and hasattr(self, "task_list_component"):
+                self.task_list_component.update_task_progress(cur_idx, pct)
+
+    def closeEvent(self, event):
+        try:
+            if self._extract_thread is not None and self._extract_thread.isRunning():
+                self._extract_thread.stop()
+                if not self._extract_thread.wait(3000):
+                    self._extract_thread.setParent(None)
+        except Exception:
+            pass
+        super().closeEvent(event)
 
     def _on_extraction_finished(self, out_srt_path: str, success: bool, message: str):
+        self._extract_thread = None
+        was_cancelling = getattr(self, "_is_cancelling", False)
+        self._is_cancelling = False
         self.btn_extract.setEnabled(True)
         self.btn_extract.setText("Trích xuất SRT")
         self.btn_extract.setIcon(FluentIcon.DOCUMENT)
 
+        cur_idx = getattr(self, "_current_extract_task_index", -1)
+        if cur_idx >= 0 and hasattr(self, "task_list_component"):
+            if success and out_srt_path:
+                self.task_list_component.update_task_progress(cur_idx, 100)
+                self.task_list_component.update_task_status(cur_idx, TaskStatus.COMPLETED)
+            else:
+                self.task_list_component.update_task_status(cur_idx, TaskStatus.FAILED)
+        self._current_extract_task_index = -1
+
         if success and out_srt_path:
             self.last_exported_srt_path = out_srt_path
             self.btn_jump_translate.setEnabled(True)
+            pending = self.task_list_component.get_pending_tasks() if (not was_cancelling and hasattr(self, "task_list_component")) else []
+            if pending:
+                QtCore.QTimer.singleShot(150, self._start_extraction)
+                return
             InfoBar.success(
                 "Hoàn thành trích xuất",
                 f"{message}\nTệp phụ đề đã lưu tại: {os.path.basename(out_srt_path)}",

@@ -7,6 +7,7 @@ Tab Công Cụ — Hub chứa 4 công cụ con chuyên sâu với sub-navigation
 4. Xóa Phụ Đề Video
 """
 
+import os
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QStackedWidget
 from PySide6.QtCore import Qt
 from qfluentwidgets import Pivot, FluentIcon
@@ -68,35 +69,75 @@ class ToolsInterface(QWidget):
 
         main_layout.addWidget(self.pivot, 0, Qt.AlignLeft)
         main_layout.addWidget(self.stacked_widget, 1)
+        self.stacked_widget.currentChanged.connect(self._on_stacked_changed)
+
+    def _pause_inactive_players(self):
+        """Tạm dừng phát video/âm thanh trên các thẻ công cụ khi người dùng chuyển thẻ."""
+        for sub_w in (getattr(self, 'homeInterface', None), getattr(self, 'extractorInterface', None)):
+            vdc = getattr(sub_w, 'video_display_component', None) if sub_w is not None else None
+            if vdc is not None and getattr(vdc, 'is_playing', False):
+                try:
+                    vdc.toggle_play_pause()
+                except Exception:
+                    pass
+
+    def _on_stacked_changed(self, index: int):
+        widget = self.stacked_widget.widget(index)
+        if widget is not None:
+            self.pivot.blockSignals(True)
+            self.pivot.setCurrentItem(widget.objectName())
+            self.pivot.blockSignals(False)
 
     def _add_sub_tab(self, route_key: str, text: str, index: int, icon=None):
         """Thêm 1 tab con vào Pivot bar với icon chuẩn Fluent."""
         self.pivot.addItem(
             routeKey=route_key,
             text=text,
-            onClick=lambda: self.stacked_widget.setCurrentIndex(index),
+            onClick=lambda: self.switch_to_sub_tab(index),
             icon=icon
         )
 
     def switch_to_sub_tab(self, index: int):
         """Chuyển sang sub-tab theo index (0=yt-dlp, 1=extractor, 2=translation, 3=remover)."""
         if 0 <= index < self.stacked_widget.count():
+            if self.stacked_widget.currentIndex() != index:
+                self._pause_inactive_players()
             widget = self.stacked_widget.widget(index)
             if widget:
+                self.pivot.blockSignals(True)
                 self.pivot.setCurrentItem(widget.objectName())
+                self.pivot.blockSignals(False)
                 self.stacked_widget.setCurrentIndex(index)
 
     def open_video_in_remover(self, filepath: str):
         """Mở video đã tải trong công cụ xóa phụ đề."""
+        if not filepath or not os.path.exists(filepath):
+            return
         self.switch_to_sub_tab(3)
         if hasattr(self.homeInterface, 'open_downloaded_video'):
             self.homeInterface.open_downloaded_video(filepath)
 
     def open_srt_in_translator(self, srt_path: str):
         """Mở tệp phụ đề SRT đã trích xuất trong công cụ dịch phụ đề."""
+        if not srt_path or not os.path.exists(srt_path):
+            return
         self.switch_to_sub_tab(2)
         if hasattr(self.translationInterface, 'load_subtitle_file'):
             self.translationInterface.load_subtitle_file(srt_path)
+
+    def closeEvent(self, event):
+        for sub_w in (
+            getattr(self, 'ytdlpInterface', None),
+            getattr(self, 'extractorInterface', None),
+            getattr(self, 'translationInterface', None),
+            getattr(self, 'homeInterface', None),
+        ):
+            if sub_w is not None:
+                try:
+                    sub_w.close()
+                except Exception:
+                    pass
+        super().closeEvent(event)
 
     def retranslateUi(self):
         # Update Pivot tab labels and forward to child interfaces

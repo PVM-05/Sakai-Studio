@@ -99,13 +99,25 @@ def _maybe_load_sam2(device: str):
         )
         return None
     try:
-        model = build_sam2(config_path, weight_path)
+        model = build_sam2(config_path, weight_path, device=device)
         predictor = SAM2ImagePredictor(model)
         _SAM2_STATE["predictor"] = predictor
         return predictor
     except Exception as exc:
         logger.warning(f"SAM 2 load failed: {exc}")
         return None
+
+
+def release_sam2_model():
+    """Giải phóng bộ nhớ đồ họa đang giữ bởi mô hình SAM 2."""
+    _SAM2_STATE["predictor"] = None
+    try:
+        import gc, torch
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
 
 
 def refine_mask_with_sam2(frame: np.ndarray,

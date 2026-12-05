@@ -23,64 +23,75 @@ class MMOFXEngine:
         """
         video_path = get_readable_path(video_path)
         output_path = get_readable_path(output_path)
-        
+
+        # Kẹp an toàn tốc độ và cao độ để tránh chia cho 0 hoặc lặp vô hạn
+        speed_multiplier = max(0.25, min(4.0, float(speed_multiplier or 1.0)))
+        pitch_shift = max(0.5, min(2.0, float(pitch_shift or 1.0)))
+        crop_percentage = max(0, min(40, int(crop_percentage or 0)))
+
         # Xây dựng chuỗi Video Filter (vf)
         vf_filters = []
         if horizontal_flip:
             vf_filters.append("hflip")
-            
+
         if crop_percentage > 0:
-            # Crop x% from all sides
-            # format: crop=w=iw*(1-2*p):h=ih*(1-2*p)
             p = crop_percentage / 100.0
-            vf_filters.append(f"crop=w=iw*(1-{2*p}):h=ih*(1-{2*p})")
-            
-        if speed_multiplier != 1.0:
-            # setpts cho video
+            vf_filters.append(f"crop=w=trunc(iw*(1-{2*p})/2)*2:h=trunc(ih*(1-{2*p})/2)*2")
+
+        if abs(speed_multiplier - 1.0) > 1e-4:
             vf_filters.append(f"setpts={1/speed_multiplier:.4f}*PTS")
-            
+
         # Xây dựng chuỗi Audio Filter (af)
         af_filters = []
-        
-        # 1. Pitch Shifting (Bóp méo âm thanh chống bản quyền)
-        # Bằng cách thay đổi sample rate, âm thanh bị méo đi, sau đó ta dùng atempo 
-        # để bù trừ lại tốc độ, kết quả là âm thanh méo nhưng độ dài vẫn giữ nguyên.
         pitch_speed_compensation = 1.0
-        if pitch_shift != 1.0:
+        if abs(pitch_shift - 1.0) > 1e-4:
+            # Chuẩn hóa về 44100 Hz trước khi đổi cao độ để tránh sai tốc độ với nguồn 48000 Hz
+            af_filters.append("aresample=44100")
             af_filters.append(f"asetrate=44100*{pitch_shift}")
             af_filters.append("aresample=44100")
             pitch_speed_compensation = 1.0 / pitch_shift
-            
-        # Tổng hợp tốc độ cần bù cho âm thanh (Gồm tua video + bù pitch shift)
+
         total_audio_speed = speed_multiplier * pitch_speed_compensation
-        
-        # 2. Atempo Chaining (Phá vỡ giới hạn 0.5 - 2.0 của FFmpeg cũ)
-        if total_audio_speed != 1.0:
+        if abs(total_audio_speed - 1.0) > 1e-4:
             while total_audio_speed < 0.5:
                 af_filters.append("atempo=0.5")
                 total_audio_speed /= 0.5
             while total_audio_speed > 2.0:
                 af_filters.append("atempo=2.0")
                 total_audio_speed /= 2.0
-            if total_audio_speed != 1.0:
+            if abs(total_audio_speed - 1.0) > 1e-4:
                 af_filters.append(f"atempo={total_audio_speed:.4f}")
-            
-        # Command build
-        cmd = ['ffmpeg', '-y', '-i', video_path]
-        
+
+        from src.core.tools.ffmpeg_cli import FFmpegCLI
+        ffmpeg_bin = FFmpegCLI.instance().ffmpeg_path
+        cmd = [ffmpeg_bin, '-y', '-i', video_path]
+
         if vf_filters:
             cmd.extend(['-vf', ','.join(vf_filters)])
-            
+
         if af_filters:
             cmd.extend(['-af', ','.join(af_filters)])
-            
-        # Giữ chất lượng cao nhất
+
         cmd.extend(['-c:v', 'libx264', '-crf', '18', '-preset', 'fast', '-c:a', 'aac', '-b:a', '192k'])
         cmd.append(output_path)
-        
+
+        startupinfo = None
+        creationflags = 0
+        if os.name == 'nt':
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            creationflags = 0x08000000  # CREATE_NO_WINDOW
+
         try:
             print(f"[MMO FX] Running command: {' '.join(cmd)}")
-            result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            result = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                startupinfo=startupinfo,
+                creationflags=creationflags,
+            )
             if result.returncode != 0:
                 print(f"[MMO FX] Error: {result.stderr}")
                 return False

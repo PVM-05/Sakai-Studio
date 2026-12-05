@@ -26,12 +26,104 @@ class ProcessManager:
         return cls._instance
     
     def __init__(self):
-        """初始化进程管理器"""
+        """Khởi tạo trình quản lý tiến trình con và gắn Job Object trên Windows."""
         self.processes = {}
         self.logger = logging.getLogger(__name__)
-        
-        # 注册退出处理函数
+        self._job_handle = self._create_kill_on_close_job() if os.name == 'nt' else None
+
+        # Đăng ký hàm dọn dẹp khi thoát bình thường
         atexit.register(self.terminate_all)
+
+    @staticmethod
+    def _create_kill_on_close_job():
+        """Tạo Windows Job Object tự động hủy mọi tiến trình con nếu tiến trình cha sập đột ngột."""
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class IO_COUNTERS(ctypes.Structure):
+                _fields_ = [
+                    ("ReadOperationCount", ctypes.c_uint64),
+                    ("WriteOperationCount", ctypes.c_uint64),
+                    ("OtherOperationCount", ctypes.c_uint64),
+                    ("ReadTransferCount", ctypes.c_uint64),
+                    ("WriteTransferCount", ctypes.c_uint64),
+                    ("OtherTransferCount", ctypes.c_uint64),
+                ]
+
+            class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD),
+                ]
+
+            class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                    ("IoInfo", IO_COUNTERS),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t),
+                ]
+
+            kernel32 = ctypes.windll.kernel32
+            kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+            kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+            kernel32.SetInformationJobObject.restype = wintypes.BOOL
+            kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+
+            job_handle = kernel32.CreateJobObjectW(None, None)
+            if not job_handle:
+                return None
+            info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+            info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            ok = kernel32.SetInformationJobObject(
+                job_handle,
+                9,  # JobObjectExtendedLimitInformation
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+            )
+            if not ok:
+                kernel32.CloseHandle(job_handle)
+                return None
+            return job_handle
+        except Exception:
+            return None
+
+    def _assign_to_job(self, pid) -> bool:
+        """Gắn tiến trình con theo PID vào Job Object để hệ điều hành tự dọn khi tiến trình cha đóng."""
+        if os.name != 'nt' or not getattr(self, '_job_handle', None) or not pid:
+            return False
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.windll.kernel32
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+            kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+            PROCESS_SET_QUOTA = 0x0100
+            PROCESS_TERMINATE = 0x0001
+            h_proc = kernel32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, int(pid))
+            if not h_proc:
+                return False
+            try:
+                return bool(kernel32.AssignProcessToJobObject(self._job_handle, h_proc))
+            finally:
+                kernel32.CloseHandle(h_proc)
+        except Exception:
+            return False
     
     def add_process(self, process, name=None):
         """
@@ -46,12 +138,16 @@ class ProcessManager:
             
         process_id = name or f"Process:{id(process)}"
         self.processes[process_id] = process
-        print(f"Added process: {process_id}, PID: {process.pid if hasattr(process, 'pid') else 'unknown'}")
+        pid = getattr(process, 'pid', None)
+        if pid:
+            self._assign_to_job(pid)
+        print(f"Added process: {process_id}, PID: {pid if pid is not None else 'unknown'}")
         return process_id
 
     def add_pid(self, pid, name=None):
         process_id = name or f"Pid:{pid}"
         self.processes[process_id] = pid
+        self._assign_to_job(pid)
         print(f"Added process: {process_id}, PID: {pid}")
         return process_id
     
@@ -106,7 +202,9 @@ class ProcessManager:
                 except:
                     pass
             # 进程未能正常终止，尝试强制终止
-            if hasattr(process, 'kill'):
+            if hasattr(process, 'is_alive') and process.is_alive() and hasattr(process, 'kill'):
+                process.kill()
+            elif hasattr(process, 'kill') and not hasattr(process, 'is_alive'):
                 process.kill()
         except Exception as e:
             # print(f"Error terminating process: {str(e)}")

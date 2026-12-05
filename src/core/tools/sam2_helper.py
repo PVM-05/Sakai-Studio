@@ -43,7 +43,8 @@ class SAM2Segmentor:
         
         if self.predictor is not None:
             try:
-                self.predictor.set_image(image)
+                rgb_image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+                self.predictor.set_image(rgb_image)
                 input_box = np.array([xmin, ymin, xmax, ymax])
                 masks, scores, _ = self.predictor.predict(
                     point_coords=None,

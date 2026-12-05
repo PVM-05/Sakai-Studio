@@ -931,3 +931,176 @@ def test_propainter_oom_recovery_halves_batch_and_falls_back(monkeypatch):
     assert res2[0][0, 0, 0] == 99  # Kết quả từ LaMa fallback
     assert remover.vram_fallback_used is True  # Cờ cảnh báo được bật để Quality Gate nhận biết
 
+
+def test_propainter_mode_preserves_all_frames_with_timeline_expansion_and_scene_splits(tmp_path, monkeypatch):
+    """
+    Xác minh propainter_mode không làm rơi bất kỳ khung hình nào khi khoảng phụ đề
+    được mở rộng lùi/tiến qua expand_frame_ranges, bị cắt theo cảnh, hoặc vượt quá frame_count.
+    """
+    from src.core.main import GUISubtitleRemover
+    import src.core.main as main_mod
+    from src.core.config import config
+
+    video_path = str(tmp_path / "propainter_test_20f.mp4")
+    out = cv2.VideoWriter(video_path, cv2.VideoWriter_fourcc(*'mp4v'), 25.0, (160, 120))
+    for i in range(20):
+        frame = np.full((120, 160, 3), i * 10, dtype=np.uint8)
+        out.write(frame)
+    out.release()
+
+    monkeypatch.setattr(config.subtitleTimelineBackwardFrameCount, "value", 3)
+    monkeypatch.setattr(config.subtitleTimelineForwardFrameCount, "value", 3)
+    monkeypatch.setattr(config.sttnReferenceLength, "value", 2)
+    monkeypatch.setattr(config.autoHardwareTuning, "value", False)
+    monkeypatch.setattr(config.propainterMaxLoadNum, "value", 10)
+    monkeypatch.setattr(config.temporalSmoothing, "value", False)
+    monkeypatch.setattr(config.sharpenInpaintedArea, "value", False)
+
+    written_frames = []
+
+    class DummyWriter:
+        def write(self, frm):
+            written_frames.append(frm)
+        def release(self):
+            pass
+
+    class DummyTbar:
+        def __init__(self):
+            self.n = 0
+            self.total = 0
+        def reset(self, total=0):
+            self.n = 0
+            self.total = total
+        def update(self, inc):
+            self.n += inc
+        def write(self, msg):
+            pass
+
+    remover = GUISubtitleRemover.__new__(GUISubtitleRemover)
+    remover.video_path = video_path
+    remover.video_cap = cv2.VideoCapture(video_path)
+    remover.frame_count = 20
+    remover.fps = 25.0
+    remover.mask_size = (120, 160)
+    remover.sub_areas = [(70, 110, 20, 140)]
+    remover.strokes = []
+    remover.tracked_sub_list = {}
+    remover.moving_tracking = False
+    remover.cached_sub_list = {
+        6: [(20, 140, 70, 110)],
+        7: [(20, 140, 70, 110)],
+        8: [(20, 140, 70, 110)],
+        9: [(20, 140, 70, 110)],
+        10: [(20, 140, 70, 110)],
+        18: [(20, 140, 70, 110)],
+        19: [(20, 140, 70, 110)],
+        20: [(20, 140, 70, 110)],
+    }
+    remover.last_sub_list = None
+    remover.ab_sections = None
+    remover.video_out_path = str(tmp_path / "propainter_out.mp4")
+    remover.ext = ".mp4"
+    remover.video_writer = DummyWriter()
+    remover.callback = None
+    remover.progress_listeners = []
+    remover.progress_total = 0
+    remover.progress_remover = 0
+    remover.current_frame_no = 0
+    remover.isFinished = False
+    remover.run_status = "pending"
+    remover.vram_fallback_used = False
+    remover._static_noise_map = None
+    remover.append_output = MagicMock()
+    remover.process_subtitle_translation = MagicMock()
+
+    propainter_batch_lengths = []
+    def fake_propainter(batch, mask):
+        propainter_batch_lengths.append(len(batch))
+        assert len(batch) >= 2
+        return [f.copy() for f in batch]
+
+    monkeypatch.setattr(GUISubtitleRemover, "propainter_inpaint", property(lambda self: fake_propainter))
+    remover.lama_inpaint = MagicMock()
+    remover.lama_inpaint.inpaint = MagicMock(side_effect=lambda frm, m: frm.copy())
+
+    import src.core.tools.subtitle_detect as det_mod
+    monkeypatch.setattr(det_mod.SubtitleDetect, "get_scene_div_frame_no", staticmethod(lambda vp: [8]))
+
+    tbar = DummyTbar()
+    try:
+        remover.propainter_mode(tbar)
+    finally:
+        remover.video_cap.release()
+
+    assert len(written_frames) == 20, f"Kỳ vọng đủ 20 khung hình nhưng chỉ ghi {len(written_frames)}"
+    assert tbar.n == 20, f"Thanh tiến trình phải đạt 20/20 thay vì {tbar.n}/20"
+    assert len(propainter_batch_lengths) >= 2
+
+
+def test_paddle_compat_repairs_closed_stream_handlers():
+    """
+    Xác minh trình sửa luồng ghi nhận nhật ký xử lý đúng trường hợp StreamHandler
+    bị gắn vào luồng devnull đã đóng sau redirect_stderr.
+    """
+    import logging
+    import io
+    from src.ai_engines.paddle_compat import _repair_closed_logging_streams
+
+    root_logger = logging.getLogger()
+    closed_stream = io.StringIO()
+    closed_stream.close()
+    bad_handler = logging.StreamHandler(closed_stream)
+    root_logger.addHandler(bad_handler)
+    try:
+        _repair_closed_logging_streams()
+        # Sau khi sửa, handler hỏng không còn gây ValueError khi emit log
+        logging.getLogger("pyscenedetect").info("Kiểm tra ghi nhật ký an toàn sau đóng luồng")
+        assert bad_handler not in root_logger.handlers or not getattr(bad_handler.stream, "closed", False)
+    finally:
+        if bad_handler in root_logger.handlers:
+            root_logger.removeHandler(bad_handler)
+
+
+def test_merge_audio_to_video_diagnoses_corrupt_temp_without_audio_blame(tmp_path, monkeypatch):
+    """
+    Xác minh khi tệp video tạm thiếu khung hình/hỏng trước khi ghép âm thanh,
+    merge_audio_to_video báo lỗi đúng nguyên nhân thay vì đổ lỗi thất bại ghép luồng âm thanh.
+    """
+    from src.core.main import GUISubtitleRemover
+
+    src_video = str(tmp_path / "src_10f.mp4")
+    out = cv2.VideoWriter(src_video, cv2.VideoWriter_fourcc(*'mp4v'), 25.0, (160, 120))
+    for _ in range(10):
+        out.write(np.zeros((120, 160, 3), dtype=np.uint8))
+    out.release()
+
+    temp_video = str(tmp_path / "temp_short_2f.mp4")
+    out_t = cv2.VideoWriter(temp_video, cv2.VideoWriter_fourcc(*'mp4v'), 25.0, (160, 120))
+    for _ in range(2):
+        out_t.write(np.zeros((120, 160, 3), dtype=np.uint8))
+    out_t.release()
+
+    class DummyTempFile:
+        def __init__(self, name):
+            self.name = name
+
+    logs = []
+    remover = GUISubtitleRemover.__new__(GUISubtitleRemover)
+    remover.video_path = src_video
+    remover.video_out_path = str(tmp_path / "out_final.mp4")
+    remover.video_temp_file = DummyTempFile(temp_video)
+    remover.frame_count = 10
+    remover.fps = 25.0
+    remover.source_has_audio = True
+    remover.is_successful_merged = False
+    remover.audio_merge_failed = False
+    remover.run_status = "pending"
+    remover.append_output = lambda msg: logs.append(str(msg))
+
+    remover.merge_audio_to_video()
+    assert remover.run_status == "failed"
+    assert remover.is_successful_merged is False
+    combined_logs = " | ".join(logs)
+    assert "thiếu khung hình" in combined_logs or "không hợp lệ" in combined_logs
+
+

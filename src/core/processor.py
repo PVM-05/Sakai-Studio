@@ -386,7 +386,7 @@ class ProSubtitleRemover:
                 pynvml.nvmlInit()
                 nvml_started = True
                 h = pynvml.nvmlDeviceGetHandleByIndex(
-                    int(self.config.device.split(':')[-1] or 0))
+                    int(self.config.device.split(':')[1]) if ':' in self.config.device else 0)
                 info = pynvml.nvmlDeviceGetMemoryInfo(h)
                 free_gb = info.free / (1024 ** 3)
                 # Rough heuristic: 1080p TBE costs ~50 MB per frame (RGB + mask +
@@ -986,9 +986,23 @@ class ProSubtitleRemover:
                     0.7, (245, 245, 245), 1, cv2.LINE_AA)
         sep = np.full((gap, body_img.shape[1], 3), 48, dtype=np.uint8)
         sheet = np.concatenate([header, sep, body_img], axis=0)
-        cv2.imwrite(sheet_path, sheet, [cv2.IMWRITE_PNG_COMPRESSION, 3])
+        self._safe_imwrite(sheet_path, sheet, [cv2.IMWRITE_PNG_COMPRESSION, 3])
         logger.info(f"Quality sheet written: {sheet_path}")
         return sheet_path
+
+    @staticmethod
+    def _safe_imwrite(path: str, img: np.ndarray, params: Optional[List[int]] = None) -> bool:
+        """Ghi ảnh an toàn hỗ trợ đường dẫn Unicode tiếng Việt trên Windows."""
+        ext = Path(path).suffix or '.png'
+        try:
+            ok, buf = cv2.imencode(ext, img, params or [])
+            if not ok or buf is None:
+                return False
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Path(path).write_bytes(buf.tobytes())
+            return True
+        except Exception:
+            return False
 
     def _write_srt(self, path: str, fps: float, offset_frames: int = 0):
         """Collapse consecutive per-frame entries with the same text into SRT
@@ -1125,13 +1139,13 @@ class ProSubtitleRemover:
             try:
                 with self._time_stage("encode"):
                     if ext in ('.jpg', '.jpeg'):
-                        ok = cv2.imwrite(str(temp_output), result, [cv2.IMWRITE_JPEG_QUALITY, 95])
+                        ok = self._safe_imwrite(str(temp_output), result, [cv2.IMWRITE_JPEG_QUALITY, 95])
                     elif ext == '.png':
-                        ok = cv2.imwrite(str(temp_output), result, [cv2.IMWRITE_PNG_COMPRESSION, 3])
+                        ok = self._safe_imwrite(str(temp_output), result, [cv2.IMWRITE_PNG_COMPRESSION, 3])
                     elif ext == '.webp':
-                        ok = cv2.imwrite(str(temp_output), result, [cv2.IMWRITE_WEBP_QUALITY, 95])
+                        ok = self._safe_imwrite(str(temp_output), result, [cv2.IMWRITE_WEBP_QUALITY, 95])
                     else:
-                        ok = cv2.imwrite(str(temp_output), result)
+                        ok = self._safe_imwrite(str(temp_output), result)
                     if not ok:
                         raise IOError(f"Failed to write output image: {output_path}")
                     _promote_temp_output(temp_output, output_path)
@@ -2053,7 +2067,7 @@ class ProSubtitleRemover:
                     else:
                         final_output_path = self._reencode_or_copy(
                             temp_video, output_path)
-                if mask_writer is not None and mask_path and temp_mask_path:
+                if mask_path and temp_mask_path and os.path.exists(temp_mask_path):
                     _promote_temp_output(temp_mask_path, mask_path)
                     temp_mask_path = None
                     logger.info(f"Mask video written: {mask_path}")
@@ -2075,23 +2089,26 @@ class ProSubtitleRemover:
 
                     if not self._srt_entries:
                         try:
-                            from src.ai_engines import whisper_fallback as _wf
-                        except ImportError:
-                            from backend import whisper_fallback as _wf
+                            try:
+                                from src.ai_engines import whisper_fallback as _wf
+                            except ImportError:
+                                from backend import whisper_fallback as _wf
                             import tempfile as _tmp_mod
                             logger.info("No OCR subtitle entries found. Attempting Whisper Speech-to-Text for SRT export...")
                             w_dir = _tmp_mod.mkdtemp(prefix="vsr_whisper_srt_")
-                            audio_path = _wf.extract_audio_to_temp(input_path, w_dir)
-                            if audio_path:
-                                segments = _wf.run_whisper_segments(audio_path, model_size="tiny", language=(self.config.detection_lang or None))
-                                if segments:
-                                    for seg_s, seg_e, text in segments:
-                                        f_start = int(seg_s * fps)
-                                        f_end = int(seg_e * fps)
-                                        for f_i in range(f_start, f_end + 1):
-                                            self._srt_entries.append((f_i, text))
-                            if w_dir and os.path.exists(w_dir):
-                                shutil.rmtree(w_dir, ignore_errors=True)
+                            try:
+                                audio_path = _wf.extract_audio_to_temp(input_path, w_dir)
+                                if audio_path:
+                                    segments = _wf.run_whisper_segments(audio_path, model_size="tiny", language=(self.config.detection_lang or None))
+                                    if segments:
+                                        for seg_s, seg_e, text in segments:
+                                            f_start = int(seg_s * fps)
+                                            f_end = int(seg_e * fps)
+                                            for f_i in range(f_start, f_end + 1):
+                                                self._srt_entries.append((f_i, text))
+                            finally:
+                                if w_dir and os.path.exists(w_dir):
+                                    shutil.rmtree(w_dir, ignore_errors=True)
                         except Exception as exc:
                             logger.warning(f"Automatic Whisper Speech-to-Text export failed: {exc}", exc_info=True)
 

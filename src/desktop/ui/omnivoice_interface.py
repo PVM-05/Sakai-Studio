@@ -613,7 +613,7 @@ class OmniVoiceTaskWorker(QThread):
             self._engine.request_cancel()
 
     def run(self):
-
+        engine = None
         try:
 
             engine = TTSEngine(parent_logger=self._emit_log, **self.engine_params)
@@ -634,7 +634,25 @@ class OmniVoiceTaskWorker(QThread):
 
                 self._emit_result(False, self.task_type, "", "Tác vụ kết thúc bất thường hoặc đã bị hủy.")
 
+            if engine is not None:
+                try:
+                    engine.unload_model()
+                except Exception:
+                    pass
+
             self._engine = None
+
+            import gc
+            gc.collect()
+            try:
+                import torch as _torch
+            except ImportError:
+                _torch = None
+            if _torch is not None and _torch.cuda.is_available():
+                try:
+                    _torch.cuda.empty_cache()
+                except Exception:
+                    pass
 
     def _run_engine_task(self, engine: TTSEngine):
 
@@ -931,10 +949,6 @@ class OmniVoiceTaskWorker(QThread):
 
                 self.speaker_profiles = engine.speaker_profiles
 
-                if engine.speaker_profiles:
-
-                    self.speakersDetectedSignal.emit(engine.speaker_profiles)
-
                 if report.status == "success" and report.valid_audio_file:
 
                     self.progressSignal.emit(100, report.message)
@@ -970,10 +984,6 @@ class OmniVoiceTaskWorker(QThread):
                     original_volume=self.original_volume,
 
                 )
-
-                if engine.speaker_profiles:
-
-                    self.speakersDetectedSignal.emit(engine.speaker_profiles)
 
                 rep = engine.last_report
 
@@ -3778,9 +3788,6 @@ class OmniVoiceInterface(ScrollArea):
             duration=2500,
         )
 
-        if hasattr(self, "tts_engine") and self.tts_engine is not None:
-            self.tts_engine.set_character_profiles(self.speaker_profiles)
-
     def _on_character_method_changed(self, spk_name: str, chosen_method_text: str):
 
         """Đồng bộ khi người dùng đổi phương pháp tạo giọng hoặc chọn preset trên Bảng hồ sơ giọng."""
@@ -5054,9 +5061,9 @@ class OmniVoiceInterface(ScrollArea):
             "character_audition",
             text=first_line,
             output_path=out_wav,
-            override_ref_audio=ref_audio if method == "clone" else "",
-            override_instruct=voice_ins if method == "preset" else "",
-            override_ref_text=ref_text if method == "clone" else "",
+            override_ref_audio=ref_audio if method in ("clone", "custom") else "",
+            override_instruct=voice_ins if method in ("preset", "design") else "",
+            override_ref_text=ref_text if method in ("clone", "custom") else "",
             target_speaker=spk_name,
         )
 
@@ -6783,9 +6790,11 @@ class OmniVoiceInterface(ScrollArea):
         cache_dir = getattr(self, "voice_prompt_cache_dir", "") or os.path.join(tempfile.gettempdir(), "sakai_omnivoice_cache")
         self.voice_prompt_cache_dir = cache_dir
         os.makedirs(cache_dir, exist_ok=True)
+        import hashlib
+        video_hash = hashlib.md5(os.path.abspath(self.current_video_path).encode("utf-8")).hexdigest()[:10]
         out_wav = os.path.join(
             cache_dir,
-            f"seg_{_safe_int(getattr(blk, 'index', 0), 0)}_{_safe_int(start_s * 1000, 0)}_{_safe_int(end_s * 1000, 0)}.wav",
+            f"seg_{video_hash}_{_safe_int(getattr(blk, 'index', 0), 0)}_{_safe_int(start_s * 1000, 0)}_{_safe_int(end_s * 1000, 0)}.wav",
         )
 
         if not os.path.isfile(out_wav) or os.path.getsize(out_wav) == 0:
@@ -6805,7 +6814,15 @@ class OmniVoiceInterface(ScrollArea):
                 out_wav,
             ]
             try:
-                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+                subprocess.run(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=True,
+                    timeout=30,
+                    creationflags=creationflags,
+                )
             except Exception as e:
                 InfoBar.error(
                     "Lỗi trích xuất âm thanh",
@@ -7123,6 +7140,26 @@ class OmniVoiceInterface(ScrollArea):
 
             normalized[spk] = norm
 
+        # Bảo toàn các hồ sơ đã khóa của người dùng trước khi phân bổ giọng
+        for old_spk, old_prof in (getattr(self, "speaker_profiles", None) or {}).items():
+            is_locked = bool(old_prof.get("user_locked", False) if isinstance(old_prof, dict) else getattr(old_prof, "user_locked", False))
+            if is_locked and old_spk not in normalized:
+                normalized[old_spk] = old_prof
+
+        # Đồng bộ nhãn phân vai từ worker về UI trước khi gọi GlobalVoiceAllocator
+        worker_ref = getattr(self, "_worker", None)
+        if worker_ref and getattr(worker_ref, "subtitle_blocks", None):
+            if not self.subtitle_blocks:
+                self.subtitle_blocks = list(worker_ref.subtitle_blocks)
+            elif len(worker_ref.subtitle_blocks) == len(self.subtitle_blocks):
+                for ui_blk, w_blk in zip(self.subtitle_blocks, worker_ref.subtitle_blocks):
+                    if not getattr(ui_blk, "is_speaker_locked", False):
+                        ui_blk.speaker = getattr(w_blk, "speaker", ui_blk.speaker)
+                    ui_blk.confidence_level = getattr(w_blk, "confidence_level", getattr(ui_blk, "confidence_level", "high"))
+                    ui_blk.is_speaker_locked = getattr(w_blk, "is_speaker_locked", getattr(ui_blk, "is_speaker_locked", False))
+                    ui_blk.visual_status = getattr(w_blk, "visual_status", getattr(ui_blk, "visual_status", ""))
+                    ui_blk.visual_reason = getattr(w_blk, "visual_reason", getattr(ui_blk, "visual_reason", ""))
+
         # Phân bổ giọng đọc AI tiếng Việt không trùng lặp toàn cục bằng thuật toán Hungarian
         from src.ai_engines.tts_engine import GlobalVoiceAllocator
         GlobalVoiceAllocator.allocate_distinct_voices(list(normalized.values()), subtitle_blocks=self.subtitle_blocks)
@@ -7130,40 +7167,16 @@ class OmniVoiceInterface(ScrollArea):
         self.speaker_profiles = normalized
         self._sync_speaker_selectors()
 
-        # Đồng bộ lại thông tin phân vai từ bản sao phụ đề của worker về danh sách UI
-        if self._worker and self._worker.subtitle_blocks:
-            if not self.subtitle_blocks:
-                self.subtitle_blocks = list(self._worker.subtitle_blocks)
-            elif len(self._worker.subtitle_blocks) == len(self.subtitle_blocks):
-                for ui_blk, w_blk in zip(self.subtitle_blocks, self._worker.subtitle_blocks):
-                    ui_blk.speaker = getattr(w_blk, "speaker", ui_blk.speaker)
-                    spk_name = getattr(ui_blk, "speaker", "")
-                    if spk_name in normalized:
-                        prof_obj = normalized[spk_name]
-                        if getattr(prof_obj, "method", "") == "clone" and getattr(prof_obj, "source_audio_path", ""):
-                            ui_blk.voice_ref_path = getattr(prof_obj, "source_audio_path", "")
-                            ui_blk.voice_instruct = ""
-                        else:
-                            ui_blk.voice_instruct = getattr(prof_obj, "voice_instruct", "")
-                            ui_blk.voice_ref_path = ""
-                    else:
-                        ui_blk.voice_instruct = getattr(w_blk, "voice_instruct", ui_blk.voice_instruct)
-                        ui_blk.voice_ref_path = getattr(w_blk, "voice_ref_path", "")
-                    ui_blk.confidence_level = getattr(w_blk, "confidence_level", getattr(ui_blk, "confidence_level", "high"))
-                    ui_blk.is_speaker_locked = getattr(w_blk, "is_speaker_locked", getattr(ui_blk, "is_speaker_locked", False))
-                    ui_blk.visual_status = getattr(w_blk, "visual_status", getattr(ui_blk, "visual_status", ""))
-                    ui_blk.visual_reason = getattr(w_blk, "visual_reason", getattr(ui_blk, "visual_reason", ""))
-        else:
-            for blk in self.subtitle_blocks:
-                spk_name = getattr(blk, "speaker", "")
-                if spk_name in normalized:
-                    prof_obj = normalized[spk_name]
-                    if getattr(prof_obj, "method", "") == "clone" and getattr(prof_obj, "source_audio_path", ""):
-                        blk.voice_ref_path = getattr(prof_obj, "source_audio_path", "")
-                        blk.voice_instruct = ""
-                    else:
-                        blk.voice_instruct = getattr(prof_obj, "voice_instruct", "")
-                        blk.voice_ref_path = ""
+        for blk in self.subtitle_blocks:
+            spk_name = getattr(blk, "speaker", "")
+            if spk_name in normalized:
+                prof_obj = normalized[spk_name]
+                if getattr(prof_obj, "method", "") == "clone" and getattr(prof_obj, "source_audio_path", ""):
+                    blk.voice_ref_path = getattr(prof_obj, "source_audio_path", "")
+                    blk.voice_instruct = ""
+                else:
+                    blk.voice_instruct = getattr(prof_obj, "voice_instruct", "")
+                    blk.voice_ref_path = ""
 
         self._populate_subtitle_table()
 
@@ -7983,6 +7996,10 @@ class OmniVoiceInterface(ScrollArea):
 
                 ctrl.setEnabled(not running)
 
+        if running and getattr(self, "_audition_all_active", False):
+            if hasattr(self, "btn_audition_all_speakers") and self._is_valid_widget(self.btn_audition_all_speakers):
+                self.btn_audition_all_speakers.setEnabled(True)
+
         if not running:
 
             has_subs = len(self.subtitle_blocks) > 0
@@ -8165,17 +8182,22 @@ class OmniVoiceInterface(ScrollArea):
 
         )
 
-        self._worker.progressSignal.connect(self._on_worker_progress)
+        worker = self._worker
+        worker.progressSignal.connect(self._on_worker_progress)
 
-        self._worker.logSignal.connect(self._append_log)
+        worker.logSignal.connect(self._append_log)
 
-        self._worker.speakersDetectedSignal.connect(self._on_speakers_detected)
+        worker.speakersDetectedSignal.connect(self._on_speakers_detected)
 
-        self._worker.finishedSignal.connect(self._on_worker_finished)
+        worker.finishedSignal.connect(self._on_worker_finished)
 
-        self._worker.finished.connect(self._on_worker_thread_terminated)
+        worker.finished.connect(self._on_worker_thread_terminated)
 
-        self._worker.start()
+        worker.finished.connect(lambda w=worker: setattr(self, "_worker", None) if self._worker is w else None)
+
+        worker.finished.connect(worker.deleteLater)
+
+        worker.start()
 
     def _on_worker_progress(self, pct: int, msg: str):
 
@@ -8188,6 +8210,10 @@ class OmniVoiceInterface(ScrollArea):
         """Bảo đảm mở khóa giao diện ngay cả khi luồng kết thúc bất thường."""
 
         self._set_task_running_state(False)
+        if getattr(self, "_pending_audition_next", False):
+            self._pending_audition_next = False
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(20, self._audition_next_in_queue)
 
     def _on_worker_finished(self, success: bool, out_path: str, detail: str, log_msg: str):
 
@@ -8241,7 +8267,11 @@ class OmniVoiceInterface(ScrollArea):
 
                 self.log(f"Nhân vật '{target_spk}' gặp sự cố: {detail_log}. Tự động chuyển sang nhân vật kế tiếp...")
 
-                self._audition_next_in_queue()
+                if self._worker is not None and self._worker.isRunning():
+                    self._pending_audition_next = True
+                else:
+                    from PySide6.QtCore import QTimer
+                    QTimer.singleShot(50, self._audition_next_in_queue)
 
                 return
 
@@ -8297,6 +8327,12 @@ class OmniVoiceInterface(ScrollArea):
 
             self._play_audio_file(result_path)
 
+        elif task_type == "dub_full_video" and result_path and os.path.exists(result_path):
+
+            self.last_exported_video_path = result_path
+
+            self._update_step_navigation_states()
+
         elif task_type == "character_audition":
 
             if success and result_path and os.path.exists(result_path):
@@ -8343,6 +8379,8 @@ class OmniVoiceInterface(ScrollArea):
 
                     self._worker.finishedSignal,
 
+                    self._worker.finished,
+
                 ):
 
                     try:
@@ -8353,7 +8391,8 @@ class OmniVoiceInterface(ScrollArea):
 
                         pass
 
-                self._worker.wait(5000)
+                if not self._worker.wait(5000):
+                    self._worker.setParent(None)
 
         except Exception:
 

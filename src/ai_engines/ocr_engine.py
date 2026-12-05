@@ -59,21 +59,34 @@ def frame_to_srt_timestamp(frame: int, fps: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}"
 
 
+_TYPO_MAP_CACHE = None
+
+
 def apply_typo_map(text: str) -> str:
-    """Lọc và thay thế văn bản theo quy tắc trong tệp config/typoMap.json."""
+    """Lọc và thay thế văn bản theo quy tắc trong tệp configs_data/typoMap.json (có bộ nhớ đệm)."""
+    global _TYPO_MAP_CACHE
     if not text:
         return ""
-    _base_dir = Path(__file__).parent.parent
-    typo_file = str(_base_dir / "config" / "typoMap.json")
-    if os.path.exists(typo_file):
-        try:
-            with open(typo_file, "r", encoding="utf-8") as f:
-                mapping = json.load(f)
-            for k, v in mapping.items():
-                if k:
-                    text = text.replace(k, v)
-        except Exception:
-            pass
+    if _TYPO_MAP_CACHE is None:
+        _base_dir = Path(__file__).parent.parent
+        _root_dir = _base_dir.parent
+        loaded = {}
+        for candidate in (
+            _root_dir / "configs_data" / "typoMap.json",
+            _root_dir / "config" / "typoMap.json",
+            _base_dir / "config" / "typoMap.json",
+        ):
+            if candidate.exists():
+                try:
+                    with open(candidate, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                    break
+                except Exception:
+                    pass
+        _TYPO_MAP_CACHE = loaded if isinstance(loaded, dict) else {}
+    for k, v in _TYPO_MAP_CACHE.items():
+        if k:
+            text = text.replace(k, v)
     return text.strip()
 
 
@@ -158,27 +171,33 @@ class VideoOcrEngine:
         if not cap.isOpened():
             return []
 
-        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 1280)
-        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 720)
+        try:
+            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 1280)
+            height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 720)
 
-        # Normalize sub_areas
-        ymin, ymax, xmin, xmax = self._normalize_sub_areas(sub_areas, width, height)
+            # Normalize sub_areas (giữ toàn bộ các vùng chọn)
+            areas_list = self._normalize_sub_areas_list(sub_areas, width, height)
+            ymin, ymax, xmin, xmax = areas_list[0]
 
-        # Load RapidOCR
-        ocr = self._load_ocr_engine()
+            # Load RapidOCR
+            ocr = self._load_ocr_engine()
 
-        # Determine sample step based on mode
-        sample_step = self._get_sample_step(fps)
+            # Determine sample step based on mode
+            sample_step = self._get_sample_step(fps)
 
-        # Phase 1: OCR Frame Extraction
-        if progress_callback:
-            progress_callback(0.0, "Đang khởi động nhận diện phụ đề OCR...")
+            # Phase 1: OCR Frame Extraction
+            if progress_callback:
+                progress_callback(0.0, "Đang khởi động nhận diện phụ đề OCR...")
 
-        items = self._ocr_frame_loop(cap, ocr, fps, total_frames, width, height,
-                                      ymin, ymax, xmin, xmax, sample_step, progress_callback)
-        cap.release()
+            items = self._ocr_frame_loop(
+                cap, ocr, fps, total_frames, width, height,
+                ymin, ymax, xmin, xmax, sample_step, progress_callback,
+                areas_list=areas_list,
+            )
+        finally:
+            cap.release()
 
         if self._is_stopped:
             return []
@@ -218,54 +237,46 @@ class VideoOcrEngine:
     # PRIVATE: sub_areas normalization
     # =========================================================================
 
-    def _normalize_sub_areas(self, sub_areas, width: int, height: int) -> tuple:
-        """
-        Chuẩn hóa mọi format sub_areas thành (ymin, ymax, xmin, xmax) pixel.
-        
-        Xử lý an toàn:
-        - None / [] → Quét toàn bộ khung hình (0, height, 0, width) để không bỏ sót phụ đề
-        - (y1, y2, x1, x2) → Single tuple
-        - [(y1, y2, x1, x2)] → List of tuples
-        - Normalized 0..1 → Convert sang pixel
-        - Pixel values → Dùng trực tiếp
-        """
-        if not sub_areas or (isinstance(sub_areas, (list, tuple)) and len(sub_areas) == 0):
-            # Quét toàn bộ khung hình nếu người dùng không khoanh vùng
-            return 0, height, 0, width
-
-        # Detect format
-        target = None
-        if isinstance(sub_areas, (list, tuple)):
-            if len(sub_areas) == 4 and all(isinstance(v, (int, float)) for v in sub_areas):
-                # Single flat tuple/list: (y1, y2, x1, x2)
-                target = sub_areas
-            elif len(sub_areas) > 0 and isinstance(sub_areas[0], (list, tuple)) and len(sub_areas[0]) == 4:
-                # List of tuples: [(y1, y2, x1, x2)]
-                target = sub_areas[0]
-
-        if target is None:
-            return 0, height, 0, width
-
-        y1, y2, x1, x2 = target
+    def _normalize_single_area(self, area, width: int, height: int) -> Optional[tuple]:
+        if not isinstance(area, (list, tuple)) or len(area) != 4:
+            return None
+        if not all(isinstance(v, (int, float)) for v in area):
+            return None
+        y1, y2, x1, x2 = area
         ymin = int(y1 * height) if isinstance(y1, float) and 0.0 <= y1 <= 1.0 else int(y1)
         ymax = int(y2 * height) if isinstance(y2, float) and 0.0 <= y2 <= 1.0 else int(y2)
         xmin = int(x1 * width) if isinstance(x1, float) and 0.0 <= x1 <= 1.0 else int(x1)
         xmax = int(x2 * width) if isinstance(x2, float) and 0.0 <= x2 <= 1.0 else int(x2)
-
-        # Normalize: ensure min < max
         ymin, ymax = min(ymin, ymax), max(ymin, ymax)
         xmin, xmax = min(xmin, xmax), max(xmin, xmax)
-
-        # Clamp to frame bounds
         ymin = max(0, min(ymin, height))
         ymax = max(0, min(ymax, height))
         xmin = max(0, min(xmin, width))
         xmax = max(0, min(xmax, width))
-
         if ymax <= ymin or xmax <= xmin:
-            return 0, height, 0, width
-
+            return None
         return ymin, ymax, xmin, xmax
+
+    def _normalize_sub_areas_list(self, sub_areas, width: int, height: int) -> list:
+        """Chuẩn hóa toàn bộ danh sách sub_areas thành danh sách (ymin, ymax, xmin, xmax)."""
+        if not sub_areas or (isinstance(sub_areas, (list, tuple)) and len(sub_areas) == 0):
+            return [(0, height, 0, width)]
+        if isinstance(sub_areas, (list, tuple)) and len(sub_areas) == 4 and all(isinstance(v, (int, float)) for v in sub_areas):
+            norm = self._normalize_single_area(sub_areas, width, height)
+            return [norm] if norm else [(0, height, 0, width)]
+        results = []
+        if isinstance(sub_areas, (list, tuple)):
+            for area in sub_areas:
+                norm = self._normalize_single_area(area, width, height)
+                if norm:
+                    results.append(norm)
+        return results if results else [(0, height, 0, width)]
+
+    def _normalize_sub_areas(self, sub_areas, width: int, height: int) -> tuple:
+        """
+        Chuẩn hóa mọi format sub_areas thành (ymin, ymax, xmin, xmax) pixel.
+        """
+        return self._normalize_sub_areas_list(sub_areas, width, height)[0]
 
     # =========================================================================
     # PRIVATE: OCR Engine Loading
@@ -331,12 +342,13 @@ class VideoOcrEngine:
             except Exception as e:
                 logger.error(f"Lỗi khởi tạo PaddleX: {e}. Đang chuyển sang RapidOCR.")
         
-        # Fallback hoặc chọn RapidOCR
+        # Fallback hoặc chọn RapidOCR (tôn trọng cấu hình hardwareAcceleration)
         try:
             import onnxruntime as ort
             available_providers = ort.get_available_providers()
-            use_cuda = "CUDAExecutionProvider" in available_providers
-            use_tensorrt = "TensorrtExecutionProvider" in available_providers
+            hw_on = bool(config.hardwareAcceleration.value)
+            use_cuda = hw_on and ("CUDAExecutionProvider" in available_providers)
+            use_tensorrt = hw_on and ("TensorrtExecutionProvider" in available_providers)
             
             params = {}
             if use_tensorrt:
@@ -357,7 +369,7 @@ class VideoOcrEngine:
         except ImportError:
             try:
                 from rapidocr_onnxruntime import RapidOCR
-                return RapidOCR(**params) if params else RapidOCR()
+                return RapidOCR()
             except ImportError:
                 logger.warning("RapidOCR không khả dụng. OCR sẽ bị bỏ qua.")
                 return None
@@ -378,7 +390,8 @@ class VideoOcrEngine:
     def _ocr_frame_loop(
         self, cap, ocr, fps, total_frames, width, height,
         ymin, ymax, xmin, xmax, sample_step,
-        progress_callback
+        progress_callback,
+        areas_list: Optional[list] = None,
     ) -> list:
         """Vòng lặp OCR chính trên các khung hình video."""
         current_frame = 0
@@ -386,23 +399,31 @@ class VideoOcrEngine:
         start_frame = 0
         end_frame = 0
         items = []
+        regions = areas_list if areas_list else [(ymin, ymax, xmin, xmax)]
 
         while cap.isOpened() and not self._is_stopped:
+            if sample_step > 1 and (current_frame + 1) % sample_step != 0:
+                if not cap.grab():
+                    break
+                current_frame += 1
+                continue
             ret, frame = cap.read()
             if not ret:
                 break
             current_frame += 1
 
-            if current_frame % sample_step != 0:
-                continue
-
             if total_frames > 0 and progress_callback:
                 pct = (current_frame / total_frames) * 95  # Reserve 5% for post-processing
                 progress_callback(pct, f"Đang nhận diện OCR khung hình {current_frame}/{total_frames}...")
 
-            # Crop subtitle region
-            crop = frame[max(0, ymin):min(height, ymax), max(0, xmin):min(width, xmax)]
-            detected_text = self._ocr_single_frame(ocr, crop)
+            # Crop từng vùng phụ đề và ghép kết quả duy nhất
+            region_texts = []
+            for r_ymin, r_ymax, r_xmin, r_xmax in regions:
+                crop = frame[max(0, r_ymin):min(height, r_ymax), max(0, r_xmin):min(width, r_xmax)]
+                t = self._ocr_single_frame(ocr, crop)
+                if t and t not in region_texts:
+                    region_texts.append(t)
+            detected_text = "\n".join(region_texts)
 
             # Apply typo map if enabled
             if detected_text and self.use_typo_map:
@@ -462,20 +483,14 @@ class VideoOcrEngine:
             mode = config.subtitleDetectMode.value
             mode_val = mode.value if hasattr(mode, 'value') else str(mode)
             
-            if mode_val != SubtitleDetectMode.RAPID_OCR.value and hasattr(ocr, "ocr"):
-                res = ocr.ocr(crop, det=True, rec=True)
+            if mode_val != SubtitleDetectMode.RAPID_OCR.value and (hasattr(ocr, "predict") or hasattr(ocr, "ocr")):
+                from src.ai_engines.paddle_compat import extract_paddle_text
+                entries = extract_paddle_text(ocr, crop, threshold=0.0)
+                lines = [txt.strip() for _, txt, _ in entries if txt and str(txt).strip()]
             else:
                 res = ocr(crop)
-                
-            lines = []
-            if res:
-                if mode_val != SubtitleDetectMode.RAPID_OCR.value and hasattr(ocr, "ocr"):
-                    # PaddleOCR format: [[[box, (text, score)], ...]]
-                    if isinstance(res, (list, tuple)) and len(res) > 0 and res[0]:
-                        for item in res[0]:
-                            if item and len(item) > 1 and isinstance(item[1], (list, tuple)) and item[1][0]:
-                                lines.append(str(item[1][0]).strip())
-                else:
+                lines = []
+                if res:
                     # RapidOCR format
                     if hasattr(res, "txts") and res.txts is not None:
                         for txt in res.txts:
@@ -519,6 +534,30 @@ class VideoOcrEngine:
     # PRIVATE: Whisper AI Fallback
     # =========================================================================
 
+    def _resolve_whisper_lang(self) -> Optional[str]:
+        """Ánh xạ mã ngôn ngữ người dùng chọn sang mã ISO-639-1 chuẩn cho Whisper."""
+        raw = str(self.ocr_lang or "auto").strip().lower()
+        whisper_map = {
+            "auto": None,
+            "ch": "zh",
+            "zh": "zh",
+            "zh-cn": "zh",
+            "zh-tw": "zh",
+            "chinese_cht": "zh",
+            "japan": "ja",
+            "ja": "ja",
+            "korean": "ko",
+            "ko": "ko",
+            "german": "de",
+            "de": "de",
+            "en": "en",
+            "vi": "vi",
+            "fr": "fr",
+            "ru": "ru",
+            "es": "es",
+        }
+        return whisper_map.get(raw, raw if len(raw) == 2 else None)
+
     def _run_whisper_fallback(self, video_path: str, fps: float) -> Optional[list]:
         """Chạy Whisper AI speech-to-text khi OCR không phát hiện được chữ."""
         try:
@@ -546,7 +585,7 @@ class VideoOcrEngine:
                     audio_path = separated_path
 
             # Chạy Whisper
-            lang = self.ocr_lang if self.ocr_lang != "auto" else None
+            lang = self._resolve_whisper_lang()
             segments = _wf.run_whisper_segments(audio_path, model_size="tiny", language=lang)
 
             if not segments:

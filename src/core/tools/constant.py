@@ -10,6 +10,7 @@ class InpaintMode(Enum):
     LAMA = "lama"
     PROPAINTER = "propainter"
     OPENCV = "opencv"
+    SMART_AUTO = "smart-auto"
 
 @unique
 class SubtitleDetectMode(Enum):

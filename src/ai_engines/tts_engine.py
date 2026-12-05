@@ -1287,15 +1287,20 @@ class TTSEngine:
             raise e
 
     def unload_model(self):
-        """Giải phóng hoàn toàn bộ nhớ VRAM của mô hình OmniVoice."""
-        if self.model is not None:
+        """Giải phóng hoàn toàn bộ nhớ VRAM của mô hình OmniVoice và bộ nhớ đệm giọng nói."""
+        had_resources = self.model is not None or bool(getattr(self, "_speaker_prompt_cache", None))
+        if had_resources:
             self.log("Đang giải phóng bộ nhớ VRAM của mô hình OmniVoice...")
+        if self.model is not None:
             del self.model
             self.model = None
-            self.current_prompt = None
-            gc.collect()
-            if torch is not None and torch.cuda.is_available():
-                torch.cuda.empty_cache()
+        self.current_prompt = None
+        if hasattr(self, "_speaker_prompt_cache") and isinstance(self._speaker_prompt_cache, dict):
+            self._speaker_prompt_cache.clear()
+        gc.collect()
+        if torch is not None and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        if had_resources:
             self.log("Đã giải phóng hoàn toàn bộ nhớ VRAM.")
 
     def _transcribe_ref_audio_fallback(self, ref_audio_path: str, use_global: bool = False) -> str:
@@ -1459,18 +1464,18 @@ class TTSEngine:
             )
             sf.write(ref_output_path, clipped_audio, sr)
 
-            if os.path.exists(temp_audio_path):
-                try:
-                    os.remove(temp_audio_path)
-                except Exception:
-                    pass
-
             self.log(f"Đã trích xuất giọng mẫu (8 giây) thành công: {os.path.basename(ref_output_path)}")
             self.set_reference_voice(ref_output_path)
             return ref_output_path
         except Exception as e:
             self.log(f"Lỗi khi xử lý đoạn giọng mẫu trích xuất: {str(e)}")
             return None
+        finally:
+            if 'temp_audio_path' in locals() and temp_audio_path and os.path.exists(temp_audio_path):
+                try:
+                    os.remove(temp_audio_path)
+                except Exception:
+                    pass
 
     def save_voice_prompt(self, path: str) -> bool:
         """Lưu giọng mẫu đã mã hóa ra tệp .pt để tái sử dụng tức thì ở các phiên sau."""
@@ -2325,7 +2330,7 @@ class TTSEngine:
                 f"Đã tự động nhận diện {len(detected_profiles)} người nói từ video: "
                 + ", ".join(f"{k} ({v['description']} - {v['count']} câu)" for k, v in detected_profiles.items())
             )
-            return detected_profiles
+            return merged_profiles
         except Exception as e:
             self.last_diarization_error = str(e)
             self.log(f"Lỗi khi phân tích đa người nói từ video: {e}")
@@ -3615,6 +3620,19 @@ class TTSEngine:
                     cached_arr, c_sr = sf.read(cache_wav_path, dtype="float32")
                     if cached_arr.ndim > 1:
                         cached_arr = np.mean(cached_arr, axis=1)
+                    if c_sr != self.sample_rate and c_sr > 0 and len(cached_arr) > 0:
+                        try:
+                            from math import gcd
+                            from scipy.signal import resample_poly
+                            g = gcd(int(self.sample_rate), int(c_sr))
+                            cached_arr = resample_poly(cached_arr, int(self.sample_rate) // g, int(c_sr) // g).astype(np.float32)
+                        except Exception:
+                            new_len = max(1, int(round(len(cached_arr) * (float(self.sample_rate) / float(c_sr)))))
+                            cached_arr = np.interp(
+                                np.linspace(0, len(cached_arr) - 1, new_len),
+                                np.arange(len(cached_arr)),
+                                cached_arr,
+                            ).astype(np.float32)
                     nominal_sample = int(start_sec * self.sample_rate)
                     if self.overflow_strategy == "preserve_speech":
                         min_gap = int(0.05 * self.sample_rate)
@@ -3629,8 +3647,8 @@ class TTSEngine:
                     report.resumed_from_cache_count += 1
                     generated_blocks_audio.append({
                         "index": i, "audio": cached_arr, "start_sample": start_sample, "spk_key": spk_key or spk_label,
-                        "text": text_to_speak, "target_dur": target_dur, "mode": active_block_mode,
-                        "prompt": override_prompt, "ref": override_ref, "instruct": override_instruct,
+                        "text": text_to_speak, "target_dur": target_dur, "slot_dur": avail_before_next or slot_duration,
+                        "mode": active_block_mode, "prompt": override_prompt, "ref": override_ref, "instruct": override_instruct,
                     })
                     self.log(f"Khôi phục từ bộ nhớ đệm [{i + 1}/{len(blocks)}] ({spk_label} · {method_desc}): {text_to_speak}")
                     continue
@@ -3747,8 +3765,8 @@ class TTSEngine:
                 report.succeeded_count += 1
                 generated_blocks_audio.append({
                     "index": i, "audio": audio_arr, "start_sample": start_sample, "spk_key": spk_key or spk_label,
-                    "text": text_to_speak, "target_dur": target_dur, "mode": active_block_mode,
-                    "prompt": override_prompt, "ref": override_ref, "instruct": override_instruct,
+                    "text": text_to_speak, "target_dur": target_dur, "slot_dur": avail_before_next or slot_duration,
+                    "mode": active_block_mode, "prompt": override_prompt, "ref": override_ref, "instruct": override_instruct,
                 })
 
             except Exception as e:
@@ -3806,7 +3824,11 @@ class TTSEngine:
 
         if video_path and total_duration > 0.0:
             target_samples = int(total_duration * self.sample_rate)
-            if len(full_audio) > target_samples:
+            if self.overflow_strategy == "preserve_speech" and last_speech_sample > target_samples:
+                keep_samples = min(len(full_audio), last_speech_sample)
+                if keep_samples > 0:
+                    full_audio = full_audio[:keep_samples]
+            elif len(full_audio) > target_samples:
                 full_audio = full_audio[:target_samples]
             elif len(full_audio) < target_samples:
                 full_audio = np.pad(full_audio, (0, target_samples - len(full_audio)))
@@ -3929,7 +3951,7 @@ class TTSEngine:
                                 break
                             r_seed = 10007 + retry * 7919 + it["index"] * 101
 
-                            slot_dur = it.get("slot_dur", 0.0)
+                            slot_dur = float(it.get("target_dur", it.get("slot_dur", 0.0)) or 0.0)
                             new_arr = self.generate_single(
                                 it["text"],
                                 target_duration=slot_dur if slot_dur > 0.4 else None,
@@ -3944,8 +3966,9 @@ class TTSEngine:
                                 trimmed = self._trim_silence_padding(new_arr, sample_rate=self.sample_rate)
                                 if len(trimmed) > 0:
                                     new_arr = trimmed
-                                if slot_dur > 0.4 and (len(new_arr) / float(self.sample_rate)) > slot_dur and getattr(self, "overflow_strategy", "") == "strict_sync":
-                                    new_arr = self._stretch_audio_wsola(new_arr, slot_dur, sample_rate=self.sample_rate)
+                                cur_dur = len(new_arr) / float(self.sample_rate)
+                                if slot_dur > 0.4 and cur_dur > slot_dur and getattr(self, "overflow_strategy", "") == "strict_sync":
+                                    new_arr = self._safe_time_stretch(new_arr, cur_dur / slot_dur, sample_rate=self.sample_rate)
                                 if len(new_arr) >= int(0.5 * self.sample_rate):
                                     new_emb = extract_speaker_embedding(session, new_arr, sample_rate=self.sample_rate)
                                     new_sim = float(np.dot(new_emb, centroid))
@@ -3958,7 +3981,15 @@ class TTSEngine:
                         if best_sim > sim:
                             old_len = len(it["audio"])
                             old_start = it["start_sample"]
-                            full_audio[old_start : min(len(full_audio), old_start + old_len)] = 0.0
+                            later_starts = [
+                                other["start_sample"]
+                                for other in generated_blocks_audio
+                                if other.get("start_sample", 0) > old_start
+                            ]
+                            next_start = min(later_starts) if later_starts else len(full_audio)
+                            clear_end = min(len(full_audio), old_start + old_len, next_start)
+                            if clear_end > old_start:
+                                full_audio[old_start:clear_end] = 0.0
                             full_audio = self._overlay_audio_segment(full_audio, best_audio, old_start, self.sample_rate)
                             it["audio"] = best_audio
                             report.inconsistent_retried_count += 1
@@ -4004,6 +4035,7 @@ class TTSEngine:
             return False
         try:
             ffmpeg_bin = FFmpegCLI.instance().ffmpeg_path
+            creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
             res = subprocess.run(
                 [ffmpeg_bin, "-i", video_path],
                 stdout=subprocess.PIPE,
@@ -4011,6 +4043,8 @@ class TTSEngine:
                 text=True,
                 encoding="utf-8",
                 errors="ignore",
+                timeout=30,
+                creationflags=creationflags,
             )
             return bool(re.search(r"Stream\s+#\d+:\d+.*:\s+Audio:", res.stderr))
         except Exception:
@@ -4035,6 +4069,7 @@ class TTSEngine:
         ffmpeg_bin = FFmpegCLI.instance().ffmpeg_path
         has_bg_audio = TTSEngine._has_audio_stream(video_in)
         effective_ducking_mode = mode or ducking_mode or "dynamic"
+        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
         if not has_bg_audio:
             fallback_cmd = [
@@ -4047,7 +4082,7 @@ class TTSEngine:
                 video_out,
             ]
             try:
-                subprocess.run(fallback_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run(fallback_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600, creationflags=creationflags)
             except Exception:
                 pass
             return os.path.exists(video_out) and os.path.getsize(video_out) > 0
@@ -4069,7 +4104,7 @@ class TTSEngine:
                 video_out,
             ]
             try:
-                res_sc = subprocess.run(cmd_sidechain, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                res_sc = subprocess.run(cmd_sidechain, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=600, creationflags=creationflags)
                 if res_sc.returncode == 0 and os.path.exists(video_out) and os.path.getsize(video_out) > 0:
                     return True
             except Exception:
@@ -4087,7 +4122,7 @@ class TTSEngine:
                     "-vn", "-ac", "1", "-ar", str(tts_sr),
                     temp_bg_wav,
                 ]
-                ext_res = subprocess.run(extract_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                ext_res = subprocess.run(extract_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=600, creationflags=creationflags)
                 if ext_res.returncode == 0 and os.path.exists(temp_bg_wav):
                     bg_data, _ = sf.read(temp_bg_wav, dtype="float32")
                     mixed_data = apply_dynamic_ducking(
@@ -4106,7 +4141,7 @@ class TTSEngine:
                         "-shortest",
                         video_out,
                     ]
-                    mux_res = subprocess.run(mux_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                    mux_res = subprocess.run(mux_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=600, creationflags=creationflags)
                     if mux_res.returncode == 0 and os.path.exists(video_out) and os.path.getsize(video_out) > 0:
                         return True
             except Exception:
@@ -4130,8 +4165,11 @@ class TTSEngine:
             "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
             video_out,
         ]
-        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        if res.returncode != 0:
+        try:
+            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=600, creationflags=creationflags)
+        except Exception:
+            res = None
+        if res is None or res.returncode != 0:
             fallback_cmd = [
                 ffmpeg_bin, "-y",
                 "-i", video_in,
@@ -4142,7 +4180,7 @@ class TTSEngine:
                 video_out,
             ]
             try:
-                subprocess.run(fallback_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run(fallback_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600, creationflags=creationflags)
             except Exception:
                 pass
         return os.path.exists(video_out) and os.path.getsize(video_out) > 0

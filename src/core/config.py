@@ -37,6 +37,7 @@ class InpaintMode(Enum):
     STTN_AUTO = "sttn-auto"
     STTN_DET = "sttn-det"
     OPENCV = "opencv"
+    SMART_AUTO = "smart-auto"
 
 
 class RegisteredMode:
@@ -506,6 +507,8 @@ _MODE_ALIASES = {
     "propainter": InpaintMode.PROPAINTER,
     "pro painter": InpaintMode.PROPAINTER,
     "auto": InpaintMode.AUTO,
+    "smart-auto": InpaintMode.SMART_AUTO,
+    "smart_auto": InpaintMode.SMART_AUTO,
     "migan": InpaintMode.MIGAN,
     "mi-gan": InpaintMode.MIGAN,
 }
@@ -877,7 +880,8 @@ class Config(QConfig):
     mmoTTSPadDuration = ConfigItem("MMO", "TTSPadDuration", 0.08)
     mmoTTSFadeDuration = ConfigItem("MMO", "TTSFadeDuration", 0.03)
     mmoSpeakerModelPath = ConfigItem("MMO", "SpeakerModelPath", "", ConfigValidator())
-CONFIG_FILE = 'config/config.json'
+_PROJECT_ROOT = os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) else os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+CONFIG_FILE = os.path.join(_PROJECT_ROOT, 'config', 'config.json')
 if not os.path.exists(CONFIG_FILE):
     os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
     if getattr(sys, 'frozen', False):

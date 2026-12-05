@@ -67,8 +67,10 @@ class SubtitleDetect:
     def _init_sample_step(self):
         """Thiết lập bước nhảy lấy mẫu OCR dựa theo chế độ config.ocrMode và FPS của video."""
         cap = cv2.VideoCapture(get_readable_path(self.video_path))
-        fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
-        cap.release()
+        try:
+            fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+        finally:
+            cap.release()
         ocr_mode = getattr(config, 'ocrMode', None)
         mode_val = ocr_mode.value if hasattr(ocr_mode, 'value') else (str(ocr_mode) if ocr_mode else "auto")
         if mode_val == "precise":
@@ -121,31 +123,43 @@ class SubtitleDetect:
 
             return PaddleOCRWrapper(paddle_engine)
         else:
-            # PaddleX (PP-OCRv5 Mobile hoặc Server)
-            from src.ai_engines.paddle_compat import build_paddleocr
+            # PaddleX (PP-OCRv5 Mobile hoặc Server) - chỉ nạp bộ phát hiện vùng chữ để tiết kiệm RAM/VRAM
+            from src.ai_engines.paddle_compat import build_paddle_text_detector, extract_paddle_det_polygons
             model_config = ModelConfig()
-            
-            paddle_engine = build_paddleocr(
-                lang="ch",
+
+            paddle_engine = build_paddle_text_detector(
                 device="gpu" if config.hardwareAcceleration.value else "cpu",
-                text_detection_model_dir=model_config.DET_MODEL_DIR,
-                text_recognition_model_dir=model_config.REC_MODEL_DIR,
+                model_dir=model_config.DET_MODEL_DIR,
+                model_name=getattr(model_config, 'DET_MODEL_NAME', None) or None,
             )
-            
+
             class PaddleXWrapper:
                 def __init__(self, engine):
                     self.engine = engine
                 def predict(self, frame):
-                    """Chạy PaddleX/PaddleOCR và trả về danh sách {'dt_polys': box}"""
-                    from src.ai_engines.paddle_compat import extract_paddle_boxes
-                    boxes = extract_paddle_boxes(self.engine, frame, threshold=0.3)
-                    result = []
-                    for (x1, y1, x2, y2) in boxes:
-                        poly = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
-                        result.append({'dt_polys': poly})
-                    return result
+                    """Chạy bộ phát hiện chữ và trả về danh sách {'dt_polys': poly}"""
+                    polys = extract_paddle_det_polygons(self.engine, frame, threshold=0.3)
+                    return [{'dt_polys': poly.tolist()} for poly in polys]
 
             return PaddleXWrapper(paddle_engine)
+
+    @staticmethod
+    def _release_ocr_memory():
+        """Thu gom rác và giải phóng bộ nhớ đệm GPU khi phát hiện thiếu bộ nhớ."""
+        import gc
+        gc.collect()
+        try:
+            import paddle
+            if hasattr(paddle, 'device') and hasattr(paddle.device, 'cuda'):
+                paddle.device.cuda.empty_cache()
+        except Exception:
+            pass
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
 
     def _get_polygons_from_ocr(self, img):
         """Trích xuất danh sách đa giác nguyên bản (N, 2) từ RapidOCR hoặc PaddleOCR."""
@@ -176,7 +190,10 @@ class SubtitleDetect:
                         if pts.ndim == 2 and pts.shape[0] >= 3:
                             polygons.append(pts)
         except Exception as e:
-            print(f"[Detection] Lỗi trích xuất đa giác: {e}")
+            err_lower = str(e).lower()
+            if isinstance(e, MemoryError) or "unable to allocate" in err_lower or "out of memory" in err_lower:
+                self._release_ocr_memory()
+            print(f"[Phát hiện chữ] Lỗi trích xuất đa giác: {e}")
         return polygons
 
     def detect_polygons(self, img):
@@ -211,11 +228,6 @@ class SubtitleDetect:
             pass
 
         raw_polygons = self._get_polygons_from_ocr(cropped_img)
-        if not raw_polygons:
-            coords = self._get_coordinates_from_paddle(cropped_img)
-            for box in coords:
-                xmin, xmax, ymin, ymax = box[:4]
-                raw_polygons.append(np.array([[xmin, ymin], [xmax, ymin], [xmax, ymax], [xmin, ymax]], dtype=np.int32))
 
         shifted_polys = []
         for poly in raw_polygons:
@@ -357,7 +369,10 @@ class SubtitleDetect:
         try:
             coordinate_list = self._get_coordinates_from_paddle(cropped_img)
         except Exception as e:
-            print(f"[Detection] OCR Engine failed: {e}")
+            err_lower = str(e).lower()
+            if isinstance(e, MemoryError) or "unable to allocate" in err_lower or "out of memory" in err_lower:
+                self._release_ocr_memory()
+            print(f"[Phát hiện chữ] Bộ nhận diện chữ gặp lỗi: {e}")
             return []
 
         # Kiểm tra nếu có hộp chữ chạm sát mép ảnh cắt thì tự động mở rộng và thử lại 1 lần
@@ -398,10 +413,16 @@ class SubtitleDetect:
             shifted_list = []
             for box in coordinate_list:
                 xmin, xmax, ymin, ymax = box[:4]
-                if ymax > crop_h or xmax > crop_w:
+                if ymax > crop_h + 4 or xmax > crop_w + 4:
+                    # Tọa độ đã ở hệ quy chiếu toàn khung hình
                     shifted_list.append((xmin, xmax, ymin, ymax))
                 else:
-                    shifted_list.append((xmin + xmin_crop, xmax + xmin_crop, ymin + ymin_crop, ymax + ymin_crop))
+                    c_xmin = max(0, min(crop_w, int(xmin)))
+                    c_xmax = max(0, min(crop_w, int(xmax)))
+                    c_ymin = max(0, min(crop_h, int(ymin)))
+                    c_ymax = max(0, min(crop_h, int(ymax)))
+                    if c_xmax > c_xmin and c_ymax > c_ymin:
+                        shifted_list.append((c_xmin + xmin_crop, c_xmax + xmin_crop, c_ymin + ymin_crop, c_ymax + ymin_crop))
             coordinate_list = shifted_list
 
         # Gộp các mảnh vỡ OCR lại thành một khối liền mạch
@@ -423,6 +444,25 @@ class SubtitleDetect:
                         temp_list.append(box)
                         break
         return temp_list
+
+    def _extract_dedup_roi(self, frame: np.ndarray) -> np.ndarray:
+        """Trích vùng ảnh xám thu nhỏ quanh khu vực chọn để so sánh trùng lặp nhanh."""
+        h, w = frame.shape[:2]
+        if self.sub_areas:
+            y1 = max(0, min(int(a[0]) for a in self.sub_areas))
+            y2 = min(h, max(int(a[1]) for a in self.sub_areas))
+            x1 = max(0, min(int(a[2]) for a in self.sub_areas))
+            x2 = min(w, max(int(a[3]) for a in self.sub_areas))
+            crop = frame[y1:y2, x1:x2] if (y2 > y1 and x2 > x1) else frame
+        else:
+            crop = frame
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+        gh, gw = gray.shape[:2]
+        if gw > 320:
+            scale = 320.0 / float(gw)
+            nh = max(1, int(round(gh * scale)))
+            gray = cv2.resize(gray, (320, nh), interpolation=cv2.INTER_AREA)
+        return gray
 
     def find_subtitle_frame_no(self, sub_remover=None):
         mode = config.subtitleDetectMode.value
@@ -452,8 +492,22 @@ class SubtitleDetect:
         frame_count = video_cap.get(cv2.CAP_PROP_FRAME_COUNT)
         tbar = tqdm(total=int(frame_count), unit='frame', position=0, file=sys.__stdout__, desc='Subtitle Finding')
         current_frame_no = 0
-        # 阶段1：采样检测，仅对每隔 sample_step 帧执行 OCR
+        # 阶段1：采样检测，仅对每隔 sample_step 帧执行 OCR, kết hợp bộ đệm vòng chốt biên chính xác
         sampled_results = {}  # frame_no -> temp_list
+        ocr_calls = 0
+        last_reported_pct = -1
+        ring_buffer = []  # Lưu tối đa SAMPLE_STEP khung gần nhất để chốt biên khi chuyển trạng thái
+        last_sample_had_text = False
+        last_sample_frame_no = None
+        last_dedup_roi = None
+        last_dedup_boxes = None
+        consecutive_reuses = 0
+        max_consecutive_reuses = 10
+        is_poly = getattr(config.maskType, 'value', '') == 'polygon'
+
+        def _detect_frame(frm):
+            return self.detect_polygons(frm) if is_poly else self.detect_subtitle(frm)
+
         if sub_remover:
             sub_remover.append_output(tr['Main']['ProcessingStartFindingSubtitles'])
         while video_cap.isOpened():
@@ -463,24 +517,86 @@ class SubtitleDetect:
                 break
             # 读取视频帧成功
             current_frame_no += 1
-            if not is_frame_number_in_ab_sections(current_frame_no - 1, sub_remover.ab_sections):
+            ab_sections = getattr(sub_remover, 'ab_sections', None) if sub_remover is not None else None
+            if not is_frame_number_in_ab_sections(current_frame_no - 1, ab_sections):
                 tbar.update(1)
                 continue
             # 仅对采样帧执行 OCR 推理
             if (current_frame_no - 1) % self.SAMPLE_STEP == 0 or self.SAMPLE_STEP <= 1:
-                is_poly = getattr(config.maskType, 'value', '') == 'polygon'
-                if is_poly:
-                    temp_list = self.detect_polygons(frame)
-                else:
-                    temp_list = self.detect_subtitle(frame)
-                if len(temp_list) > 0:
+                cur_roi = self._extract_dedup_roi(frame)
+                reused = False
+                if (
+                    last_dedup_roi is not None
+                    and last_dedup_boxes is not None
+                    and cur_roi.shape == last_dedup_roi.shape
+                    and consecutive_reuses < max_consecutive_reuses
+                ):
+                    diff = np.abs(cur_roi.astype(np.int16) - last_dedup_roi.astype(np.int16))
+                    if float(diff.mean()) < 1.2 and float((diff > 15).mean()) < 0.0015:
+                        temp_list = list(last_dedup_boxes)
+                        consecutive_reuses += 1
+                        reused = True
+                if not reused:
+                    temp_list = _detect_frame(frame)
+                    ocr_calls += 1
+                    last_dedup_roi = cur_roi
+                    last_dedup_boxes = list(temp_list)
+                    consecutive_reuses = 0
+                has_text_now = len(temp_list) > 0
+                if has_text_now:
                     sampled_results[current_frame_no] = temp_list
+
+                # Chốt biên chính xác từng khung khi có chuyển trạng thái giữa hai điểm lấy mẫu
+                if self.SAMPLE_STEP > 1 and ring_buffer:
+                    if has_text_now and not last_sample_had_text:
+                        for buf_no, buf_frame in reversed(ring_buffer):
+                            if last_sample_frame_no is not None and buf_no <= last_sample_frame_no:
+                                break
+                            buf_boxes = _detect_frame(buf_frame)
+                            ocr_calls += 1
+                            if buf_boxes:
+                                sampled_results[buf_no] = buf_boxes
+                            else:
+                                break
+                    elif (not has_text_now) and last_sample_had_text:
+                        for buf_no, buf_frame in ring_buffer:
+                            if last_sample_frame_no is not None and buf_no <= last_sample_frame_no:
+                                continue
+                            buf_boxes = _detect_frame(buf_frame)
+                            ocr_calls += 1
+                            if buf_boxes:
+                                sampled_results[buf_no] = buf_boxes
+                            else:
+                                break
+
+                last_sample_had_text = has_text_now
+                last_sample_frame_no = current_frame_no
+                ring_buffer.clear()
+                if ocr_calls % 100 == 0:
+                    self._release_ocr_memory()
+            else:
+                ring_buffer.append((current_frame_no, frame))
+                if len(ring_buffer) > max(1, self.SAMPLE_STEP - 1):
+                    ring_buffer.pop(0)
             tbar.update(1)
             if sub_remover:
-                sub_remover.current_frame_no = current_frame_no
-                sub_remover.progress_total = int((float(current_frame_no) / float(frame_count)) * 40)
-                sub_remover.notify_progress_listeners()
+                if hasattr(sub_remover, 'report_detect_progress'):
+                    sub_remover.report_detect_progress(current_frame_no, frame_count)
+                else:
+                    sub_remover.current_frame_no = current_frame_no
+                    pct = int((float(current_frame_no) / float(frame_count)) * 40) if (frame_count and frame_count > 0) else 0
+                    if pct != last_reported_pct or (frame_count and current_frame_no >= int(frame_count)):
+                        last_reported_pct = pct
+                        sub_remover.progress_total = pct
+                        sub_remover.notify_progress_listeners()
+        if self.SAMPLE_STEP > 1 and ring_buffer:
+            tail_no, tail_frame = ring_buffer[-1]
+            tail_coords = _detect_frame(tail_frame)
+            if tail_coords:
+                sampled_results[tail_no] = tail_coords
+        ring_buffer.clear()
         video_cap.release()
+        sampled_results = self.filter_transient_noise(sampled_results, max_gap=max(4, self.SAMPLE_STEP * 2))
         # 阶段2：插值填充 — 两个采样帧之间都有字幕时，中间帧使用线性插值的坐标
         subtitle_frame_no_box_dict = {}
         detected_nos = sorted(sampled_results.keys())
@@ -584,45 +700,110 @@ class SubtitleDetect:
             and abs(b1[3] - b2[3]) <= tol_y
         )
 
+    @classmethod
+    def filter_transient_noise(cls, sampled_results: dict, max_gap: int = 4) -> dict:
+        """Loại bỏ các khung nhiễu chữ nền giả xuất hiện đơn lẻ cô lập 1 khung hình."""
+        if not sampled_results or len(sampled_results) < 6:
+            return sampled_results
+        keys = sorted(sampled_results.keys())
+        cleaned = {}
+        for idx, k in enumerate(keys):
+            regions = sampled_results[k]
+            if not regions:
+                continue
+            has_neighbor = False
+            for j in range(idx - 1, -1, -1):
+                nk = keys[j]
+                if k - nk > max_gap:
+                    break
+                if any(cls.are_similar(r, nr) for r in regions for nr in sampled_results[nk]):
+                    has_neighbor = True
+                    break
+            if not has_neighbor:
+                for j in range(idx + 1, len(keys)):
+                    nk = keys[j]
+                    if nk - k > max_gap:
+                        break
+                    if any(cls.are_similar(r, nr) for r in regions for nr in sampled_results[nk]):
+                        has_neighbor = True
+                        break
+            if has_neighbor:
+                cleaned[k] = regions
+        return cleaned
+
     def unify_regions(self, raw_regions):
-        """将连续相似的区域统一，保持列表结构。"""
-        if len(raw_regions) > 0:
-            keys = sorted(raw_regions.keys())  # 对键进行排序以确保它们是连续的
-            unified_regions = {}
-
-            # 初始化
-            last_key = keys[0]
-            unify_value_map = {last_key: raw_regions[last_key]}
-
-            for key in keys[1:]:
-                current_regions = raw_regions[key]
-
-                # 新增一个列表来存放匹配过的标准区间
-                new_unify_values = []
-
-                for region in current_regions:
-                    matched_std = None
-                    last_list = unify_value_map.get(last_key, [])
-                    for cand in last_list:
-                        if self.are_similar(region, cand):
-                            matched_std = cand
-                            break
-
-                    if matched_std:
-                        new_unify_values.append(matched_std)
-                    else:
-                        new_unify_values.append(region)
-
-                # 更新unify_value_map为最新的区间值
-                unify_value_map[key] = new_unify_values
-                last_key = key
-
-            # 将最终统一后的结果传递给unified_regions
-            for key in keys:
-                unified_regions[key] = unify_value_map[key]
-            return unified_regions
-        else:
+        """Gom các hộp tương đồng liên tiếp thành hộp bao hợp nhất lớn nhất để không bị hụt đầu cuối câu chữ."""
+        if not raw_regions:
             return raw_regions
+
+        keys = sorted(raw_regions.keys())
+        max_cluster_gap = max(getattr(self, 'SAMPLE_STEP', 3) * 2, 4)
+
+        # Theo dõi từng cụm vùng tương đồng: danh sách dict {'keys': [...], 'regions': [...]}
+        clusters = []
+        active_clusters = []  # Các cụm còn mở ở khung gần nhất
+
+        for key in keys:
+            current_regions = raw_regions[key]
+            # Đóng các cụm đã quá khoảng cách khung
+            still_active = []
+            for cl in active_clusters:
+                if key - cl['last_key'] <= max_cluster_gap:
+                    still_active.append(cl)
+            active_clusters = still_active
+
+            new_active = []
+            new_active_ids = set()
+            for r_idx, region in enumerate(current_regions):
+                matched_cl = None
+                for cl in active_clusters:
+                    if self.are_similar(region, cl['rep']):
+                        matched_cl = cl
+                        break
+                if matched_cl is None:
+                    matched_cl = {'rep': region, 'last_key': key, 'items': []}
+                    clusters.append(matched_cl)
+                    new_active.append(matched_cl)
+                    new_active_ids.add(id(matched_cl))
+                else:
+                    matched_cl['last_key'] = key
+                    if id(matched_cl) not in new_active_ids:
+                        new_active.append(matched_cl)
+                        new_active_ids.add(id(matched_cl))
+                matched_cl['items'].append((key, r_idx, region))
+
+            for cl in active_clusters:
+                if id(cl) not in new_active_ids:
+                    new_active.append(cl)
+                    new_active_ids.add(id(cl))
+            active_clusters = new_active
+
+        # Tính hộp bao hợp nhất (hoặc đa giác lớn nhất) cho từng cụm
+        unified_map = {k: list(raw_regions[k]) for k in keys}
+        for cl in clusters:
+            items = cl['items']
+            if len(items) <= 1:
+                continue
+            regs = [it[2] for it in items]
+            if all(isinstance(r, (tuple, list)) and len(r) >= 4 for r in regs):
+                ux1 = min(int(r[0]) for r in regs)
+                ux2 = max(int(r[1]) for r in regs)
+                uy1 = min(int(r[2]) for r in regs)
+                uy2 = max(int(r[3]) for r in regs)
+                merged_reg = (ux1, ux2, uy1, uy2)
+            elif any(isinstance(r, np.ndarray) for r in regs):
+                def _area(rg):
+                    bx1, bx2, by1, by2 = self._box_of(rg)
+                    return max(0, bx2 - bx1) * max(0, by2 - by1)
+                merged_reg = max(regs, key=_area)
+            else:
+                merged_reg = regs[0]
+
+            for k, r_idx, _ in items:
+                if r_idx < len(unified_map[k]):
+                    unified_map[k][r_idx] = merged_reg
+
+        return unified_map
 
     @staticmethod
     def find_continuous_ranges(subtitle_frame_no_box_dict):
@@ -649,6 +830,19 @@ class SubtitleDetect:
         return ranges
 
     @staticmethod
+    def _regions_equal(regions1, regions2) -> bool:
+        """So sánh hai danh sách vùng (hộp hoặc mảng đa giác NumPy) an toàn không gây lỗi ValueError."""
+        if len(regions1) != len(regions2):
+            return False
+        for r1, r2 in zip(regions1, regions2):
+            if isinstance(r1, np.ndarray) or isinstance(r2, np.ndarray):
+                if not (isinstance(r1, np.ndarray) and isinstance(r2, np.ndarray) and np.array_equal(r1, r2)):
+                    return False
+            elif r1 != r2:
+                return False
+        return True
+
+    @staticmethod
     def find_continuous_ranges_with_same_mask(subtitle_frame_no_box_dict):
         if not subtitle_frame_no_box_dict:
             return []
@@ -667,7 +861,10 @@ class SubtitleDetect:
             # 如果当前帧号与前一个帧号间隔为1，且当前帧号对应的坐标点与上一帧号对应的坐标点不一致
             # 记录当前区间的开始与结束
             if numbers[i] - numbers[i - 1] == 1:
-                if subtitle_frame_no_box_dict[numbers[i]] != subtitle_frame_no_box_dict[numbers[i - 1]]:
+                if not SubtitleDetect._regions_equal(
+                    subtitle_frame_no_box_dict[numbers[i]],
+                    subtitle_frame_no_box_dict[numbers[i - 1]],
+                ):
                     end = numbers[i - 1]  # 则该数字是当前连续区间的终点
                     ranges.append((start, end))
                     start = numbers[i]  # 开始下一个连续区间
