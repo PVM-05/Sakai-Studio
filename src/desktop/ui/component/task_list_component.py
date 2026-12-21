@@ -31,6 +31,7 @@ class TaskOptions(str, Enum):
     AB_SECTIONS = "ab_sections"
     SUB_AREAS = "sub_areas"
     FREEHAND_STROKES = "freehand_strokes"
+    PROTECTED_AREAS = "protected_areas"
     TRACKED_SUB_LIST = "tracked_sub_list"
     TRACKING_REPORT = "tracking_report"
     MOVING_TRACKING = "moving_tracking"
@@ -78,8 +79,9 @@ class TaskListComponent(QWidget):
     task_deleted = Signal(int)  # 任务被删除时发出信号，参数为任务索引
     selection_applied = Signal(list)  # Phát danh sách chỉ số tác vụ vừa được áp dụng vùng chọn hàng loạt
     
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, extraction=False):
         super().__init__(parent)
+        self._extraction = extraction
         self.setObjectName("TaskListComponent")
         
         # 初始化变量
@@ -141,7 +143,7 @@ class TaskListComponent(QWidget):
             self.empty_state_label.setVisible(not has_rows)
 
     def eventFilter(self, watched, event):
-        if watched in (self.table, getattr(self.table, 'viewport', lambda: None)()):
+        if self.acceptDrops() and watched in (self.table, getattr(self.table, 'viewport', lambda: None)()):
             if event.type() == QEvent.DragEnter:
                 self.dragEnterEvent(event)
                 return event.isAccepted()
@@ -215,6 +217,8 @@ class TaskListComponent(QWidget):
                 default_options[TaskOptions.SUB_AREAS.value] = list(ref_task.options[TaskOptions.SUB_AREAS.value])
             if TaskOptions.AB_SECTIONS.value in ref_task.options:
                 default_options[TaskOptions.AB_SECTIONS.value] = list(ref_task.options[TaskOptions.AB_SECTIONS.value])
+            if TaskOptions.PROTECTED_AREAS.value in ref_task.options:
+                default_options[TaskOptions.PROTECTED_AREAS.value] = list(ref_task.options[TaskOptions.PROTECTED_AREAS.value])
 
         # 添加到任务列表
         task = Task(
@@ -342,8 +346,11 @@ class TaskListComponent(QWidget):
     
     def find_task_index_by_path(self, path):
         tasks = self.get_all_tasks()
+        if not path:
+            return -1
+        key = os.path.normcase(os.path.abspath(path))
         for idx, task in enumerate(tasks):
-            if task.path == path:
+            if task.path and os.path.normcase(os.path.abspath(task.path)) == key:
                 return idx
         return -1  # 没找到返回-1
         
@@ -355,7 +362,8 @@ class TaskListComponent(QWidget):
         source_task = self.tasks[source_row]
         sub_areas = source_task.options.get(TaskOptions.SUB_AREAS.value, [])
         freehand = source_task.options.get(TaskOptions.FREEHAND_STROKES.value, [])
-        if not sub_areas and not freehand:
+        protected = source_task.options.get(TaskOptions.PROTECTED_AREAS.value, [])
+        if not sub_areas and not freehand and not protected:
             return 0
 
         updated_indices = []
@@ -363,6 +371,7 @@ class TaskListComponent(QWidget):
             if i != source_row and t.status == TaskStatus.PENDING:
                 t.options[TaskOptions.SUB_AREAS.value] = copy.deepcopy(list(sub_areas))
                 t.options[TaskOptions.FREEHAND_STROKES.value] = copy.deepcopy(list(freehand))
+                t.options[TaskOptions.PROTECTED_AREAS.value] = copy.deepcopy(list(protected))
                 updated_indices.append(i)
         if updated_indices:
             self.save_session()
@@ -416,13 +425,15 @@ class TaskListComponent(QWidget):
         reset_task_status_action.triggered.connect(reset_task)
         menu.addAction(reset_task_status_action)
 
-        apply_areas_to_all_action = Action(FluentIcon.COPY, "Áp dụng vùng xóa phụ đề cho tất cả nhiệm vụ", self)
+        action_label = "Áp dụng vùng nhận diện cho các video đang chờ" if self._extraction else "Áp dụng vùng xóa cho các video đang chờ"
+        apply_areas_to_all_action = Action(FluentIcon.COPY, action_label, self)
 
         def apply_areas_to_all():
             source_task = self.tasks[row]
             has_source = bool(
                 source_task.options.get(TaskOptions.SUB_AREAS.value)
                 or source_task.options.get(TaskOptions.FREEHAND_STROKES.value)
+                or source_task.options.get(TaskOptions.PROTECTED_AREAS.value)
             )
             if not has_source:
                 InfoBar.warning(
@@ -635,45 +646,26 @@ class TaskListComponent(QWidget):
         self._sync_empty_state()
 
     def move_task_up(self, row):
-        """Đẩy nhiệm vụ lên trên trong hàng đợi"""
-        if row <= 0 or row >= len(self.tasks):
-            return
-        if self.tasks[row].status not in (TaskStatus.PENDING, TaskStatus.FAILED):
-            return
-        if self.tasks[row-1].status not in (TaskStatus.PENDING, TaskStatus.FAILED):
-            return
-
-        self.tasks[row], self.tasks[row-1] = self.tasks[row-1], self.tasks[row]
-        if self.current_task_index == row:
-            self.current_task_index = row - 1
-        elif self.current_task_index == row - 1:
-            self.current_task_index = row
-        self.refresh_table()
-        self.table.blockSignals(True)
-        target_sel = self.current_task_index if 0 <= self.current_task_index < len(self.tasks) else (row - 1)
-        self.table.selectRow(target_sel)
-        self.table.blockSignals(False)
-        self.save_session()
+        self._move_task(row, row - 1)
 
     def move_task_down(self, row):
-        """Đẩy nhiệm vụ xuống dưới trong hàng đợi"""
-        if row < 0 or row >= len(self.tasks) - 1:
-            return
-        if self.tasks[row].status not in (TaskStatus.PENDING, TaskStatus.FAILED):
-            return
-        if self.tasks[row+1].status not in (TaskStatus.PENDING, TaskStatus.FAILED):
-            return
+        self._move_task(row, row + 1)
 
-        self.tasks[row], self.tasks[row+1] = self.tasks[row+1], self.tasks[row]
+    def _move_task(self, row, target):
+        movable = (TaskStatus.PENDING, TaskStatus.FAILED)
+        if not all(0 <= i < len(self.tasks) and self.tasks[i].status in movable for i in (row, target)):
+            return
+        self.tasks[row], self.tasks[target] = self.tasks[target], self.tasks[row]
         if self.current_task_index == row:
-            self.current_task_index = row + 1
-        elif self.current_task_index == row + 1:
+            self.current_task_index = target
+        elif self.current_task_index == target:
             self.current_task_index = row
         self.refresh_table()
-        self.table.blockSignals(True)
-        target_sel = self.current_task_index if 0 <= self.current_task_index < len(self.tasks) else (row + 1)
-        self.table.selectRow(target_sel)
-        self.table.blockSignals(False)
+        blocked = self.table.blockSignals(True)
+        try:
+            self.table.selectRow(self.current_task_index if 0 <= self.current_task_index < len(self.tasks) else target)
+        finally:
+            self.table.blockSignals(blocked)
         self.save_session()
 
     def retranslateUi(self):
@@ -703,14 +695,15 @@ class TaskListComponent(QWidget):
         return False
 
     def get_session_file(self):
+        name = "extraction_session" if self._extraction else "tasks_session"
         # Nếu đang chạy trong môi trường kiểm thử (pytest hoặc unittest)
         if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("SAKAI_TESTING") or "pytest" in sys.modules:
             test_temp_dir = os.path.join(tempfile.gettempdir(), "sakai_test_session")
             os.makedirs(test_temp_dir, exist_ok=True)
-            return os.path.join(test_temp_dir, "tasks_session_test.json")
+            return os.path.join(test_temp_dir, f"{name}_test.json")
         config_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "config"))
         os.makedirs(config_dir, exist_ok=True)
-        return os.path.join(config_dir, "tasks_session.json")
+        return os.path.join(config_dir, f"{name}.json")
 
     def save_session(self):
         """Lưu trạng thái danh sách hàng đợi vào cache JSON"""
@@ -737,6 +730,8 @@ class TaskListComponent(QWidget):
             class NpEncoder(json.JSONEncoder):
                 def default(self, obj):
                     import numpy as np
+                    if isinstance(obj, range):
+                        return {"__range__": [int(obj.start), int(obj.stop), int(obj.step)]}
                     if isinstance(obj, np.integer) or type(obj).__name__ in ['int32', 'int64']:
                         return int(obj)
                     if isinstance(obj, np.floating) or type(obj).__name__ in ['float32', 'float64']:
@@ -747,8 +742,10 @@ class TaskListComponent(QWidget):
                         return bool(obj)
                     return super(NpEncoder, self).default(obj)
             
-            with open(session_file, "w", encoding="utf-8") as f:
+            tmp_file = f"{session_file}.tmp"
+            with open(tmp_file, "w", encoding="utf-8") as f:
                 json.dump(task_data, f, ensure_ascii=False, indent=2, cls=NpEncoder)
+            os.replace(tmp_file, session_file)
         except Exception as e:
             import traceback
             traceback.print_exc()
@@ -795,6 +792,7 @@ class TaskListComponent(QWidget):
 
             self.tasks.clear()
             self.table.setRowCount(0)
+            self.current_task_index = -1
 
             for item in data:
                 path = item.get("path")
@@ -811,6 +809,17 @@ class TaskListComponent(QWidget):
                         status = TaskStatus.PENDING
 
                 opts = item.get("options", {})
+                if isinstance(opts, dict) and isinstance(opts.get(TaskOptions.AB_SECTIONS.value), list):
+                    restored_ab = []
+                    for sec in opts[TaskOptions.AB_SECTIONS.value]:
+                        if isinstance(sec, dict) and "__range__" in sec:
+                            r_args = sec["__range__"]
+                            restored_ab.append(range(int(r_args[0]), int(r_args[1]), int(r_args[2]) if len(r_args) > 2 else 1))
+                        elif isinstance(sec, (list, tuple)) and len(sec) >= 2:
+                            restored_ab.append(range(int(sec[0]), int(sec[1])))
+                        else:
+                            restored_ab.append(sec)
+                    opts[TaskOptions.AB_SECTIONS.value] = restored_ab
 
                 task = Task(
                     path=path,

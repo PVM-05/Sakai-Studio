@@ -91,7 +91,9 @@ class SubtitleBlock:
         return f"{self.index}\n{self.start_time} --> {self.end_time}\n{content}\n"
 
     def to_bilingual_srt(self) -> str:
-        translated = self.translated_text if self.translated_text else self.text
+        translated = (self.translated_text or "").strip()
+        if not translated or translated == (self.text or "").strip():
+            return f"{self.index}\n{self.start_time} --> {self.end_time}\n{self.text}\n"
         return f"{self.index}\n{self.start_time} --> {self.end_time}\n{self.text}\n{translated}\n"
 
 
@@ -141,7 +143,33 @@ def parse_srt(srt_content: str) -> List[SubtitleBlock]:
             return ass_blocks
 
     blocks: List[SubtitleBlock] = []
-    raw_blocks = re.split(r"\r?\n\s*\r?\n", cleaned_content)
+    # Tách thêm ranh giới khi hai khối SRT đứng sát nhau không có dòng trống
+    normalized_lines = cleaned_content.splitlines()
+    split_chunks: List[str] = []
+    cur_chunk: List[str] = []
+    for li, raw_l in enumerate(normalized_lines):
+        stripped_l = raw_l.strip()
+        if not stripped_l:
+            if cur_chunk:
+                split_chunks.append("\n".join(cur_chunk))
+                cur_chunk = []
+            continue
+        is_new_block_idx = (
+            stripped_l.isdigit()
+            and cur_chunk
+            and li + 1 < len(normalized_lines)
+            and SRT_TIMESTAMP_PATTERN.match(normalized_lines[li + 1].strip())
+        )
+        if is_new_block_idx:
+            split_chunks.append("\n".join(cur_chunk))
+            cur_chunk = [raw_l]
+        else:
+            cur_chunk.append(raw_l)
+    if cur_chunk:
+        split_chunks.append("\n".join(cur_chunk))
+
+    raw_blocks = split_chunks
+    used_indices = set()
 
     for raw in raw_blocks:
         lines = [line.strip() for line in raw.strip().splitlines() if line.strip()]
@@ -188,9 +216,13 @@ def parse_srt(srt_content: str) -> List[SubtitleBlock]:
         if not text:
             continue
 
+        final_idx = len(blocks) + 1 if index <= 0 else index
+        if final_idx in used_indices:
+            final_idx = max(used_indices) + 1
+        used_indices.add(final_idx)
         blocks.append(
             SubtitleBlock(
-                index=len(blocks) + 1 if index <= 0 else index,
+                index=final_idx,
                 start_time=start_time,
                 end_time=end_time,
                 text=text,
@@ -212,6 +244,14 @@ def blocks_to_srt(blocks: List[SubtitleBlock], use_translated: bool = True) -> s
 def blocks_to_bilingual_srt(blocks: List[SubtitleBlock]) -> str:
     """Generate Bilingual (Song ngữ) SRT string from SubtitleBlock list."""
     return "\n".join(b.to_bilingual_srt() for b in blocks)
+
+
+def _apply_translation_batch(batch, translations):
+    """Chỉ cập nhật khi nhận đủ câu, tránh đánh dấu nhầm bản gốc là bản dịch."""
+    if len(translations) != len(batch) or any(not isinstance(t, str) or not t.strip() for t in translations):
+        raise RuntimeError("Nhóm câu dịch bị thiếu hoặc trống. Hãy dịch lại các câu còn thiếu.")
+    for block, text in zip(batch, translations):
+        block.translated_text = text
 
 
 class BaseTranslator:
@@ -252,6 +292,21 @@ class FreeGoogleTranslator(BaseTranslator):
         }
         return mapping.get(c, c[:5].split("-")[0] if "-" not in c else c[:5])
 
+    @staticmethod
+    def _normalize_nl(text: str) -> str:
+        return re.sub(r"\[\s*nl\s*\]", "\n", text, flags=re.IGNORECASE).strip()
+
+    @staticmethod
+    def _read_segments(data) -> str:
+        if not data or not isinstance(data[0], list):
+            raise ValueError("Phản hồi dịch thiếu nội dung")
+        parts = []
+        for item in data[0]:
+            if not isinstance(item, list) or not item or not isinstance(item[0], str):
+                raise ValueError("Đoạn dịch không hợp lệ")
+            parts.append(item[0])
+        return "".join(parts)
+
     def _translate_single_text(self, text: str, source_lang: str, target_lang: str) -> str:
         if not text.strip():
             return ""
@@ -276,22 +331,27 @@ class FreeGoogleTranslator(BaseTranslator):
             },
         )
 
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                result_parts = []
-                if data and isinstance(data[0], list):
-                    for item in data[0]:
-                        if item and isinstance(item, list) and len(item) > 0:
-                            result_parts.append(str(item[0]))
-                res = "".join(result_parts)
-                res = res.replace("[NL]", "\n").replace("[ NL ]", "\n").replace("[NL ]", "\n")
-                return res.strip()
-        except Exception as e:
-            logger.warning(f"Google Translate request failed for '{text[:30]}...': {e}")
-            return text
+        for attempt in range(2):
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    result = self._normalize_nl(self._read_segments(data))
+                    if not result.strip():
+                        raise ValueError("Phản hồi dịch trống")
+                    return result
+            except Exception as e:
+                if attempt == 0:
+                    time.sleep(0.5)
+                    continue
+                raise RuntimeError("Google Dịch không phản hồi. Hãy kiểm tra kết nối và thử lại.") from e
 
-    def _translate_batch(self, texts: List[str], source_lang: str, target_lang: str) -> List[str]:
+    def _translate_batch(
+        self,
+        texts: List[str],
+        source_lang: str,
+        target_lang: str,
+        cancel_callback: Optional[Callable[[], Any]] = None,
+    ) -> List[str]:
         """Translate a list of texts in a single HTTP request using delimiters."""
         if not texts:
             return []
@@ -303,11 +363,21 @@ class FreeGoogleTranslator(BaseTranslator):
         delimiter = " [SEP_BLK] "
         cleaned_texts = [t.replace("\n", " [NL] ") for t in texts]
         combined_text = delimiter.join(cleaned_texts)
+        encoded_q = urllib.parse.quote(combined_text)
+
+        # Giới hạn độ dài truy vấn GET để tránh lỗi 414 URI Too Long
+        if len(encoded_q) > 1600 and len(texts) > 1:
+            mid = max(1, len(texts) // 2)
+            left = self._translate_batch(texts[:mid], source_lang, target_lang, cancel_callback=cancel_callback)
+            if cancel_callback and cancel_callback() is True:
+                return left + texts[mid:]
+            right = self._translate_batch(texts[mid:], source_lang, target_lang, cancel_callback=cancel_callback)
+            return left + right
 
         url = (
             "https://translate.googleapis.com/translate_a/single?"
             f"client=gtx&sl={sl}&tl={tl}&dt=t&q="
-            + urllib.parse.quote(combined_text)
+            + encoded_q
         )
 
         req = urllib.request.Request(
@@ -324,28 +394,25 @@ class FreeGoogleTranslator(BaseTranslator):
         try:
             with urllib.request.urlopen(req, timeout=self.timeout_sec * 2) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                result_parts = []
-                if data and isinstance(data[0], list):
-                    for item in data[0]:
-                        if item and isinstance(item, list) and len(item) > 0:
-                            result_parts.append(str(item[0]))
-                raw_res = "".join(result_parts)
+                raw_res = self._read_segments(data)
 
                 # Split by delimiter variations
                 parts = re.split(r"\s*\[\s*SEP_BLK\s*\]\s*", raw_res, flags=re.IGNORECASE)
                 if len(parts) == len(texts):
-                    results = []
-                    for part in parts:
-                        clean_part = part.replace("[NL]", "\n").replace("[ NL ]", "\n").replace("[NL ]", "\n").strip()
-                        results.append(clean_part)
-                    return results
+                    return [self._normalize_nl(part) for part in parts]
 
                 logger.warning(f"Batch delimiter split mismatch ({len(parts)} vs {len(texts)}), falling back to line-by-line")
         except Exception as e:
             logger.warning(f"Batch translation failed: {e}, falling back to single text mode")
 
         # Fallback to single line requests
-        return [self._translate_single_text(t, source_lang, target_lang) for t in texts]
+        fallback_out = []
+        for idx_t, t in enumerate(texts):
+            if cancel_callback and cancel_callback() is True:
+                fallback_out.extend(texts[idx_t:])
+                break
+            fallback_out.append(self._translate_single_text(t, source_lang, target_lang))
+        return fallback_out
 
     def translate_blocks(
         self,
@@ -359,11 +426,13 @@ class FreeGoogleTranslator(BaseTranslator):
         if total == 0:
             return blocks
 
+        cancelled = False
         for i in range(0, total, self.batch_size):
             if cancel_callback:
                 while cancel_callback() == "paused":
                     time.sleep(0.3)
                 if cancel_callback() is True:
+                    cancelled = True
                     break
 
             batch = blocks[i : i + self.batch_size]
@@ -371,19 +440,24 @@ class FreeGoogleTranslator(BaseTranslator):
             if progress_callback:
                 progress_callback(
                     current_count / total,
-                    f"Đang dịch câu {current_count}/{total} (Batch {i // self.batch_size + 1})..."
+                    f"Đang dịch câu {current_count}/{total} (Lô {i // self.batch_size + 1})..."
                 )
 
             texts_to_translate = [b.text for b in batch]
-            translated_texts = self._translate_batch(texts_to_translate, source_lang, target_lang)
+            translated_texts = self._translate_batch(texts_to_translate, source_lang, target_lang, cancel_callback=cancel_callback)
 
-            for block, trans in zip(batch, translated_texts):
-                block.translated_text = trans if trans else block.text
+            if cancel_callback and cancel_callback() is True:
+                cancelled = True
+                break
+            _apply_translation_batch(batch, translated_texts)
 
             time.sleep(0.05)  # Avoid rate limiting
 
         if progress_callback:
-            progress_callback(1.0, f"Đã dịch xong {total} câu phụ đề.")
+            if cancelled:
+                progress_callback(0.0, "Đã dừng dịch phụ đề theo yêu cầu.")
+            else:
+                progress_callback(1.0, f"Đã dịch xong {total} câu phụ đề.")
 
         return blocks
 
@@ -421,6 +495,18 @@ class LlamaCppTranslator(BaseTranslator):
                 verbose=False
             )
 
+    def unload(self):
+        """Giải phóng mô hình GGUF khỏi VRAM và RAM."""
+        self.llm = None
+        import gc
+        gc.collect()
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+
     def translate_blocks(
         self,
         blocks: List[SubtitleBlock],
@@ -436,9 +522,7 @@ class LlamaCppTranslator(BaseTranslator):
         try:
             self._load_model(progress_callback=progress_callback)
         except Exception as e:
-            logger.warning(f"Failed to load GGUF model from {self.model_path}: {e}. Falling back to Free Google Translate.")
-            fallback = FreeGoogleTranslator()
-            return fallback.translate_blocks(blocks, source_lang, target_lang, progress_callback)
+            raise RuntimeError(f"Không nạp được mô hình GGUF: {e}") from e
 
         lang_name_map = {
             "auto": "auto-detected original language",
@@ -455,6 +539,7 @@ class LlamaCppTranslator(BaseTranslator):
         source_lang_full = lang_name_map.get(source_lang.lower(), source_lang)
         target_lang_full = lang_name_map.get(target_lang.lower(), target_lang)
 
+        cancelled = False
         for i in range(0, total, self.batch_size):
             # Support pause/resume and cancel/stop
             if cancel_callback:
@@ -462,6 +547,7 @@ class LlamaCppTranslator(BaseTranslator):
                     time.sleep(0.3)
                 if cancel_callback() is True:
                     logger.info("GGUF Translation cancelled by user.")
+                    cancelled = True
                     break
 
             batch = blocks[i : i + self.batch_size]
@@ -469,13 +555,24 @@ class LlamaCppTranslator(BaseTranslator):
                 progress_callback(i / total, f"GGUF Local AI đang dịch câu {i + 1}/{total}...")
 
             texts_to_translate = [b.text for b in batch]
-            translated_texts = self._translate_batch(texts_to_translate, source_lang_full, target_lang_full)
+            translated_texts = self._translate_batch(
+                texts_to_translate,
+                source_lang_full,
+                target_lang_full,
+                source_lang_iso=source_lang,
+                target_lang_iso=target_lang,
+            )
 
-            for block, trans in zip(batch, translated_texts):
-                block.translated_text = trans if trans else block.text
+            if cancel_callback and cancel_callback() is True:
+                cancelled = True
+                break
+            _apply_translation_batch(batch, translated_texts)
 
         if progress_callback:
-            progress_callback(1.0, f"Đã hoàn thành dịch {total} câu bằng GGUF Local AI.")
+            if cancelled:
+                progress_callback(0.0, "Đã dừng dịch phụ đề theo yêu cầu.")
+            else:
+                progress_callback(1.0, f"Đã hoàn thành dịch {total} câu bằng GGUF Local AI.")
         return blocks
 
     def _parse_json_array_response(self, content: str, expected_count: int) -> Optional[List[str]]:
@@ -494,29 +591,27 @@ class LlamaCppTranslator(BaseTranslator):
             try:
                 arr = json.loads(raw_json)
                 if isinstance(arr, list) and len(arr) == expected_count:
-                    return [str(item) for item in arr]
-            except Exception:
+                    if all(isinstance(item, str) for item in arr):
+                        return arr
+            except ValueError:
                 pass
-
-            # Step 2: Extract all quoted string literals inside brackets
-            extracted_strings = re.findall(r'"((?:[^"\\]|\\.)*)"', raw_json)
-            if len(extracted_strings) == expected_count:
-                return [s.replace('\\"', '"').replace('\\n', '\n') for s in extracted_strings]
+            return None
 
         # Step 3: Extract numbered list if model responded with 1. xxx 2. yyy
         numbered_lines = re.findall(r'^\s*\d+[\.\:\-]\s*(.*)$', cleaned, re.MULTILINE)
         if len(numbered_lines) == expected_count:
             return [l.strip().strip('"').strip("'") for l in numbered_lines]
 
-        # Step 4: Extract raw lines excluding JSON structure tokens
-        lines = [line.strip().strip('"').strip("'").rstrip(',') for line in cleaned.splitlines() if line.strip()]
-        lines = [l for l in lines if l not in ("[", "]", "```", "```json")]
-        if len(lines) == expected_count:
-            return lines
-
         return None
 
-    def _translate_batch(self, texts: List[str], source_lang_full: str, target_lang_full: str) -> List[str]:
+    def _translate_batch(
+        self,
+        texts: List[str],
+        source_lang_full: str,
+        target_lang_full: str,
+        source_lang_iso: str = "auto",
+        target_lang_iso: str = "vi",
+    ) -> List[str]:
         if "{source_lang}" in self.custom_prompt or "{target_lang}" in self.custom_prompt:
             try:
                 prompt_system = self.custom_prompt.format(source_lang=source_lang_full, target_lang=target_lang_full)
@@ -542,14 +637,7 @@ class LlamaCppTranslator(BaseTranslator):
         except Exception as e:
             logger.debug(f"GGUF batch translation parse attempt: {e}")
 
-        # Robust Fallback to FreeGoogleTranslator if JSON array fails for this batch
-        try:
-            fallback = FreeGoogleTranslator()
-            fallback_blocks = [SubtitleBlock(index=i+1, start_time="00:00:00,000", end_time="00:00:01,000", text=t) for i, t in enumerate(texts)]
-            res = fallback.translate_blocks(fallback_blocks, source_lang=source_lang_full, target_lang=target_lang_full)
-            return [b.translated_text for b in res]
-        except Exception:
-            return texts
+        raise RuntimeError("GGUF không trả về đủ câu dịch hợp lệ. Hãy kiểm tra mô hình và thử lại.")
 
 
 def get_available_gguf_models() -> List[Path]:
@@ -636,6 +724,8 @@ class MarianNMTTranslator(BaseTranslator):
             target_model_name = f"Helsinki-NLP/opus-mt-en-{tgt}"
 
         if self.model is None or self.model_name != target_model_name:
+            if hasattr(self, "unload"):
+                self.unload()
             self.model_name = target_model_name
             self.model = None
             self.tokenizer = None
@@ -643,17 +733,17 @@ class MarianNMTTranslator(BaseTranslator):
         try:
             self._load_model()
         except Exception as e:
-            logger.warning(f"Failed to load MarianMT model {self.model_name}: {e}. Falling back to Free Google Translate.")
-            fallback = FreeGoogleTranslator()
-            return fallback.translate_blocks(blocks, source_lang, target_lang, progress_callback, cancel_callback=cancel_callback)
+            raise RuntimeError(f"Không nạp được mô hình MarianMT: {e}") from e
 
         batch_size = 32
+        cancelled = False
         for i in range(0, total, batch_size):
             if cancel_callback:
                 while cancel_callback() == "paused":
                     time.sleep(0.3)
                 if cancel_callback() is True:
                     logger.info("MarianMT translation cancelled by user.")
+                    cancelled = True
                     break
 
             batch = blocks[i : i + batch_size]
@@ -667,15 +757,25 @@ class MarianNMTTranslator(BaseTranslator):
                 with torch.no_grad():
                     translated_tokens = self.model.generate(**inputs)
                 results = self.tokenizer.batch_decode(translated_tokens, skip_special_tokens=True)
-                for block, trans in zip(batch, results):
-                    block.translated_text = trans if trans else block.text
+                if cancel_callback and cancel_callback() is True:
+                    cancelled = True
+                    break
+                _apply_translation_batch(batch, results)
             except Exception as e:
                 logger.warning(f"MarianMT batch translation error: {e}")
-                for block in batch:
-                    block.translated_text = block.text
+                try:
+                    import torch
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                except Exception:
+                    pass
+                raise RuntimeError(f"MarianMT không dịch được nhóm câu từ vị trí {i + 1}: {e}") from e
 
         if progress_callback:
-            progress_callback(1.0, f"Đã dịch xong {total} câu bằng GPU Offline NMT.")
+            if cancelled:
+                progress_callback(0.0, "Đã dừng dịch phụ đề theo yêu cầu.")
+            else:
+                progress_callback(1.0, f"Đã dịch xong {total} câu bằng GPU Offline NMT.")
         return blocks
 
 
@@ -690,8 +790,10 @@ class LLMTranslator(BaseTranslator):
         custom_prompt: Optional[str] = None,
         batch_size: int = 20,
     ):
-        self.api_key = api_key or os.environ.get("OPENAI_API_KEY", "")
         self.api_base = api_base or os.environ.get("OPENAI_API_BASE", "https://api.openai.com/v1")
+        self.api_key = api_key or ""
+        if api_key is None and self.api_base.rstrip("/") == "https://api.openai.com/v1":
+            self.api_key = os.environ.get("OPENAI_API_KEY", "")
         self.model = model
         self.batch_size = batch_size
         self.custom_prompt = custom_prompt or (
@@ -728,12 +830,14 @@ class LLMTranslator(BaseTranslator):
         source_lang_full = lang_name_map.get(source_lang.lower(), source_lang)
         target_lang_full = lang_name_map.get(target_lang.lower(), target_lang)
 
+        cancelled = False
         for i in range(0, total, self.batch_size):
             if cancel_callback:
                 while cancel_callback() == "paused":
                     time.sleep(0.3)
                 if cancel_callback() is True:
                     logger.info("LLM translation cancelled by user.")
+                    cancelled = True
                     break
 
             batch = blocks[i : i + self.batch_size]
@@ -741,21 +845,89 @@ class LLMTranslator(BaseTranslator):
                 progress_callback(i / total, f"Đang dịch câu {i + 1} - {min(i + len(batch), total)}/{total}...")
 
             texts_to_translate = [b.text for b in batch]
-            translated_texts = self._translate_batch(texts_to_translate, source_lang_full, target_lang_full, target_lang_iso=target_lang)
+            translated_texts = self._translate_batch(
+                texts_to_translate,
+                source_lang_full,
+                target_lang_full,
+                source_lang_iso=source_lang,
+                target_lang_iso=target_lang,
+                cancel_callback=cancel_callback,
+            )
 
-            for block, trans in zip(batch, translated_texts):
-                block.translated_text = trans if trans else block.text
+            if cancel_callback and cancel_callback() is True:
+                cancelled = True
+                break
+            _apply_translation_batch(batch, translated_texts)
 
             is_local = ("localhost" in self.api_base.lower() or "127.0.0.1" in self.api_base)
             if (i + len(batch)) < total and not is_local:
                 time.sleep(3.0)
 
         if progress_callback:
-            progress_callback(1.0, f"Đã hoàn thành dịch {total} câu phụ đề.")
+            if cancelled:
+                progress_callback(0.0, "Đã dừng dịch phụ đề theo yêu cầu.")
+            else:
+                progress_callback(1.0, f"Đã hoàn thành dịch {total} câu phụ đề.")
 
         return blocks
 
-    def _translate_batch(self, texts: List[str], source_lang_full: str, target_lang_full: str, target_lang_iso: str = "vi") -> List[str]:
+    @staticmethod
+    def _extract_json_array(content: str, expected_count: int) -> Optional[List[str]]:
+        if not content or not content.strip():
+            return None
+        cleaned = content.strip()
+        # Thử phân tích trực tiếp
+        candidates = [cleaned]
+        fenced = re.findall(r"```(?:json)?\s*(.*?)```", cleaned, flags=re.IGNORECASE | re.DOTALL)
+        candidates.extend(c.strip() for c in fenced if c.strip())
+
+        # Quét mảng ngoặc vuông cân bằng thay vì regex tham lam
+        start_idx = cleaned.find("[")
+        while start_idx != -1:
+            depth = 0
+            in_str = False
+            escaped = False
+            for idx in range(start_idx, len(cleaned)):
+                ch = cleaned[idx]
+                if escaped:
+                    escaped = False
+                    continue
+                if ch == "\\" and in_str:
+                    escaped = True
+                    continue
+                if ch == '"':
+                    in_str = not in_str
+                    continue
+                if not in_str:
+                    if ch == "[":
+                        depth += 1
+                    elif ch == "]":
+                        depth -= 1
+                        if depth == 0:
+                            candidates.append(cleaned[start_idx : idx + 1])
+                            break
+            start_idx = cleaned.find("[", start_idx + 1)
+
+        for cand in candidates:
+            sanitized = re.sub(r",\s*\]", "]", cand)
+            try:
+                parsed = json.loads(sanitized)
+                if isinstance(parsed, list) and len(parsed) == expected_count:
+                    if all(isinstance(t, str) and t.strip() for t in parsed):
+                        return parsed
+            except Exception:
+                continue
+        return None
+
+    def _translate_batch(
+        self,
+        texts: List[str],
+        source_lang_full: str,
+        target_lang_full: str,
+        source_lang_iso: str = "auto",
+        target_lang_iso: str = "vi",
+        cancel_callback: Optional[Callable[[], Any]] = None,
+    ) -> List[str]:
         if "{source_lang}" in self.custom_prompt or "{target_lang}" in self.custom_prompt:
             try:
                 prompt_system = self.custom_prompt.format(source_lang=source_lang_full, target_lang=target_lang_full)
@@ -820,9 +992,11 @@ class LLMTranslator(BaseTranslator):
                     }],
                     "generationConfig": {"temperature": 0.2}
                 }
-            elif is_anthropic and "anthropic.com" in self.api_base.lower():
+            elif is_anthropic:
                 # Anthropic native /messages endpoint
                 base = self.api_base.rstrip('/')
+                if not base or "api.openai.com" in base.lower():
+                    base = "https://api.anthropic.com/v1"
                 url = f"{base}/messages" if not base.endswith("/messages") else base
                 headers = {
                     "Content-Type": "application/json",
@@ -855,7 +1029,10 @@ class LLMTranslator(BaseTranslator):
                 }
 
             model_success = False
+            transient_retries = 0
             for attempt in range(4):
+                if cancel_callback and cancel_callback() is True:
+                    return list(texts)
                 try:
                     req = urllib.request.Request(
                         url,
@@ -864,29 +1041,40 @@ class LLMTranslator(BaseTranslator):
                     )
                     with urllib.request.urlopen(req, timeout=35.0) as resp:
                         res_json = json.loads(resp.read().decode("utf-8"))
-                        
+
                         content = ""
-                        if "candidates" in res_json and len(res_json["candidates"]) > 0:
-                            cand = res_json["candidates"][0]
-                            if "content" in cand and "parts" in cand["content"]:
-                                content = cand["content"]["parts"][0].get("text", "").strip()
-                        elif "content" in res_json and isinstance(res_json["content"], list):
-                            content = res_json["content"][0].get("text", "").strip()
-                        elif "choices" in res_json and len(res_json["choices"]) > 0:
-                            content = res_json["choices"][0]["message"]["content"].strip()
+                        cands = res_json.get("candidates")
+                        if isinstance(cands, list) and len(cands) > 0:
+                            cand = cands[0] or {}
+                            parts = (cand.get("content") or {}).get("parts") or []
+                            if parts and isinstance(parts[0], dict):
+                                content = str(parts[0].get("text") or "").strip()
+                        elif isinstance(res_json.get("content"), list) and len(res_json["content"]) > 0:
+                            first_blk = res_json["content"][0] or {}
+                            if isinstance(first_blk, dict):
+                                content = str(first_blk.get("text") or "").strip()
+                        elif isinstance(res_json.get("choices"), list) and len(res_json["choices"]) > 0:
+                            msg = (res_json["choices"][0] or {}).get("message") or {}
+                            content = str(msg.get("content") or "").strip()
 
                         if content:
-                            json_match = re.search(r"\[.*\]", content, re.DOTALL)
-                            if json_match:
-                                translated_list = json.loads(json_match.group(0))
-                                if isinstance(translated_list, list) and len(translated_list) == len(texts):
-                                    return [str(t) for t in translated_list]
-                            # Mảng JSON không khớp độ dài: cho phép thử sang mô hình dự phòng
-                            break
+                            parsed = self._extract_json_array(content, len(texts))
+                            if parsed is not None:
+                                model_success = True
+                                return parsed
+                        if transient_retries < 2:
+                            transient_retries += 1
+                            if cancel_callback and cancel_callback() is True:
+                                return list(texts)
+                            time.sleep(float(transient_retries))
+                            continue
+                        break
                 except urllib.error.HTTPError as err:
                     if err.code in (429, 500, 502, 503, 504):
                         wait_sec = (2 ** attempt) * 2  # 2s, 4s, 8s, 16s
                         logger.warning(f"HTTP {err.code} Service Unavailable / Rate Limit for model '{current_model}'. Waiting {wait_sec}s before retry (Attempt {attempt + 1}/4)...")
+                        if cancel_callback and cancel_callback() is True:
+                            return list(texts)
                         time.sleep(wait_sec)
                         continue
                     else:
@@ -894,17 +1082,18 @@ class LLMTranslator(BaseTranslator):
                         break
                 except Exception as e:
                     logger.warning(f"LLM translation request failed for model '{current_model}': {e}")
+                    if transient_retries < 2:
+                        transient_retries += 1
+                        if cancel_callback and cancel_callback() is True:
+                            return list(texts)
+                        time.sleep(float(transient_retries))
+                        continue
                     break
 
             if model_success:
                 break
 
-        # Fallback to Free Google Translate if all LLM models/attempts failed
-        # FIX-3: Truyền ISO code ("vi", "en"...) thay vì tên ngôn ngữ ("Vietnamese")
-        logger.info("Falling back to Free Google Translate engine for current batch.")
-        fallback_trans = FreeGoogleTranslator()
-        return [fallback_trans._translate_single_text(t, "auto", target_lang_iso) for t in texts]
-
+        raise RuntimeError("Mô hình đã chọn không trả về bản dịch hợp lệ. Hãy kiểm tra kết nối và cấu hình mô hình.")
 
 
 class SubtitleTranslator:
@@ -924,8 +1113,25 @@ class SubtitleTranslator:
             self.translator = MarianNMTTranslator(model_name=model if model and "opus-mt" in model else "Helsinki-NLP/opus-mt-en-vi")
         elif engine == "llm":
             self.translator = LLMTranslator(api_key=api_key, api_base=api_base, model=model)
-        else:
+        elif engine == "google":
             self.translator = FreeGoogleTranslator()
+        else:
+            raise ValueError(f"Công cụ dịch không được hỗ trợ: {engine}")
+
+    @staticmethod
+    def _read_text_with_fallback(path: Path) -> str:
+        raw = path.read_bytes()
+        if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+            try:
+                return raw.decode("utf-16")
+            except UnicodeDecodeError:
+                pass
+        for enc in ("utf-8-sig", "utf-8", "cp1258", "gb18030", "shift_jis"):
+            try:
+                return raw.decode(enc)
+            except UnicodeDecodeError:
+                continue
+        return raw.decode("utf-8", errors="replace")
 
     def translate_file(
         self,
@@ -942,10 +1148,11 @@ class SubtitleTranslator:
         if not input_path.exists():
             raise FileNotFoundError(f"SRT file not found: {input_path}")
 
-        content = input_path.read_text(encoding="utf-8", errors="ignore")
+        content = self._read_text_with_fallback(input_path)
         blocks = parse_srt(content)
 
         if not blocks:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_text(content, encoding="utf-8")
             return output_path
 

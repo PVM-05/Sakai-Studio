@@ -72,6 +72,12 @@ test/*.png
 test/*.jpg
 test/*.wav
 test/*.mp3
+# Local renders, audio and previews. Keep the application's design assets.
+/logs/
+*.[mM][pP]4
+*.[mM][pP]3
+*.[pP][nN][gG]
+!/design/*.[pP][nN][gG]
 
 # Test audio fixtures
 test/fixtures/*.wav

@@ -5,7 +5,7 @@ import json
 import numpy as np
 from pathlib import Path
 from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QFileDialog
-from PySide6.QtCore import Slot, Signal, Qt, QThread
+from PySide6.QtCore import Slot, Signal, Qt, QThread, QTimer
 from PySide6 import QtWidgets
 from qfluentwidgets import (PushButton, PrimaryPushButton, CardWidget, FluentIcon, InfoBar,
                            ComboBoxSettingCard, PushSettingCard)
@@ -35,17 +35,24 @@ class FastSrtExtractThread(QThread):
         self._is_stopped = True
 
     def run(self):
+        try:
+            self._extract()
+        except Exception as exc:
+            self.finished_signal.emit("", False, f"Lỗi trích xuất: {exc}")
+
+    def _extract(self):
         if not self.video_path or not os.path.exists(self.video_path):
             self.finished_signal.emit("", False, "Tệp video không tồn tại.")
             return
 
         cap = cv2.VideoCapture(self.video_path)
-        if not cap.isOpened():
-            self.finished_signal.emit("", False, "Không thể mở tệp video.")
-            return
-
-        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-        cap.release()
+        try:
+            if not cap.isOpened():
+                self.finished_signal.emit("", False, "Không thể mở tệp video.")
+                return
+            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        finally:
+            cap.release()
 
         engine = VideoOcrEngine(
             ocr_mode=self.ocr_mode,
@@ -60,11 +67,7 @@ class FastSrtExtractThread(QThread):
                 engine.stop()
             self.progress_signal.emit(pct, msg)
 
-        try:
-            segments = engine.extract_subtitles(self.video_path, self.sub_areas, progress_callback)
-        except Exception as e:
-            self.finished_signal.emit("", False, f"Lỗi trích xuất: {e}")
-            return
+        segments = engine.extract_subtitles(self.video_path, self.sub_areas, progress_callback)
 
         if self._is_stopped:
             self.finished_signal.emit("", False, "Đã hủy trích xuất.")
@@ -91,7 +94,7 @@ class FastSrtExtractThread(QThread):
             out_srt_path = str(video_p.with_suffix('.srt'))
 
         try:
-            SubtitleExporter.export_srt(out_srt_path, items, fps)
+            out_srt_path = SubtitleExporter.export_srt(out_srt_path, items, fps, keep_existing=True)
             self.finished_signal.emit(out_srt_path, True, f"Trích xuất thành công {len(items)} câu phụ đề.")
         except Exception as e:
             self.finished_signal.emit("", False, f"Lỗi ghi tệp phụ đề: {e}")
@@ -106,6 +109,10 @@ class ExtractorInterface(QWidget):
         self.video_path = None
         self.last_exported_srt_path = None
         self._extract_thread = None
+        self._current_extract_task_index = -1
+        self._next_task = QTimer(self)
+        self._next_task.setSingleShot(True)
+        self._next_task.timeout.connect(self._continue_queue)
         self._init_ui()
 
     def _init_ui(self):
@@ -181,10 +188,21 @@ class ExtractorInterface(QWidget):
         task_container = CardWidget(self)
         task_layout = QHBoxLayout(task_container)
         task_layout.setContentsMargins(0, 0, 0, 0)
-        self.task_list_component = TaskListComponent(self)
+        self.task_list_component = TaskListComponent(self, extraction=True)
         self.task_list_component.task_selected.connect(self._on_task_selected)
+        self.task_list_component.task_deleted.connect(self._on_task_deleted)
+        # Chuyển thao tác thả về thẻ để chỉ nhận video và đồng bộ phần xem trước.
+        self.task_list_component.setAcceptDrops(False)
+        self.task_list_component.table.setAcceptDrops(False)
+        self.task_list_component.table.viewport().setAcceptDrops(False)
+        self.video_display_component.selections_changed.connect(self._store_areas)
         task_layout.addWidget(self.task_list_component)
         right_layout.addWidget(task_container, 1)
+        self.btn_restore = PushButton("Khôi phục hàng đợi trích xuất", self)
+        self.btn_restore.setIcon(FluentIcon.HISTORY)
+        self.btn_restore.setVisible(self.task_list_component.has_saved_session())
+        self.btn_restore.clicked.connect(self._restore_queue)
+        right_layout.addWidget(self.btn_restore)
 
         # Bảng nút bấm điều khiển
         button_container = CardWidget(self)
@@ -230,38 +248,49 @@ class ExtractorInterface(QWidget):
                 child.contentLabel.setWordWrap(True)
                 child.titleLabel.setWordWrap(True)
 
-    def dragEnterEvent(self, event):
+    @staticmethod
+    def _dropped_videos(event):
         mime = event.mimeData()
-        if mime and hasattr(mime, 'hasUrls') and mime.hasUrls():
+        if mime and mime.hasUrls():
             for url in mime.urls():
-                p = os.path.abspath(os.path.normpath(url.toLocalFile())) if url.toLocalFile() else ""
-                if p and is_video_file(p):
-                    event.acceptProposedAction()
-                    return
-        super().dragEnterEvent(event)
+                path = url.toLocalFile()
+                if path and is_video_file(path) and os.path.isfile(path):
+                    yield os.path.abspath(path)
+
+    def dragEnterEvent(self, event):
+        if self.acceptDrops() and any(self._dropped_videos(event)):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
 
     def dragMoveEvent(self, event):
-        mime = event.mimeData()
-        if mime and hasattr(mime, 'hasUrls') and mime.hasUrls():
-            for url in mime.urls():
-                p = os.path.abspath(os.path.normpath(url.toLocalFile())) if url.toLocalFile() else ""
-                if p and is_video_file(p):
-                    event.acceptProposedAction()
-                    return
-        super().dragMoveEvent(event)
+        self.dragEnterEvent(event)
 
     def dropEvent(self, event):
-        mime = event.mimeData()
-        if mime and hasattr(mime, 'hasUrls') and mime.hasUrls():
-            files = [os.path.abspath(os.path.normpath(u.toLocalFile())) for u in mime.urls() if u.toLocalFile()]
-            valid_files = [f for f in files if is_video_file(f)]
-            if valid_files:
-                for f in valid_files:
-                    self.task_list_component.add_task(f)
-                self._load_video(valid_files[0])
-                event.acceptProposedAction()
-                return
-        super().dropEvent(event)
+        files = list(self._dropped_videos(event))
+        if self.acceptDrops() and files:
+            self._add_videos(files)
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def _restore_queue(self):
+        if not self.task_list_component.tasks:
+            if not self.task_list_component.load_session():
+                InfoBar.warning("Không thể khôi phục", "Không còn video nguồn khả dụng.", parent=self)
+        self.btn_restore.hide()
+
+    def _store_areas(self, areas):
+        tasks = self.task_list_component
+        index = tasks.find_task_index_by_path(self.video_path)
+        if index >= 0:
+            tasks.update_task_option(index, TaskOptions.SUB_AREAS, list(areas))
+
+    def _add_videos(self, files):
+        self.btn_restore.hide()
+        tasks = self.task_list_component
+        tasks.add_tasks(list(dict.fromkeys(files)))
+        tasks.select_task(tasks.find_task_index_by_path(files[0]))
 
     def _open_file(self):
         files, _ = QFileDialog.getOpenFileNames(
@@ -271,54 +300,44 @@ class ExtractorInterface(QWidget):
             "Tệp Video (*.mp4 *.mkv *.avi *.mov *.flv *.webm);;Tất cả tệp (*)"
         )
         if files:
-            for f in files:
-                self.task_list_component.add_task(f)
-            self._load_video(files[0])
+            self._add_videos(files)
 
     def _on_task_selected(self, index, file_path):
         self._load_video(file_path)
 
-    def _load_video(self, video_path):
-        if not video_path or not os.path.exists(video_path):
+    def _on_task_deleted(self, index):
+        tasks = self.task_list_component
+        if tasks.find_task_index_by_path(self.video_path) >= 0:
             return
-        self.video_path = video_path
-        self.video_display_component.set_video_path(video_path)
-        cap = cv2.VideoCapture(video_path)
-        try:
-            if cap.isOpened():
-                w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-                h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-                fc = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-                self.video_display_component.set_video_parameters(w, h, fps=fps)
-                if hasattr(self.video_display_component, "video_slider"):
-                    self.video_display_component.video_slider.blockSignals(True)
-                    self.video_display_component.video_slider.setRange(1, max(1, fc))
-                    self.video_display_component.video_slider.setValue(1)
-                    self.video_display_component.video_slider.blockSignals(False)
-                    if not getattr(self, "_slider_preview_connected", False):
-                        self.video_display_component.video_slider.valueChanged.connect(self._on_slider_frame_changed)
-                        self._slider_preview_connected = True
-                self.video_display_component.set_controls_enabled(True)
-                ret, frame = cap.read()
-                if ret:
-                    self.video_display_component.update_video_display(frame)
-        finally:
-            cap.release()
+        if tasks.tasks:
+            tasks.select_task(min(index, len(tasks.tasks) - 1))
+        else:
+            self.video_path = None
+            self.video_display_component.clear_display()
+            self._set_subtitle(None)
 
-    def _on_slider_frame_changed(self, frame_no: int):
-        """Đọc khung hình theo vị trí thanh trượt trên thẻ Trích xuất."""
-        if not self.video_path or not os.path.exists(self.video_path):
-            return
-        cap = cv2.VideoCapture(self.video_path)
-        try:
-            if cap.isOpened():
-                cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, int(frame_no) - 1))
-                ret, frame = cap.read()
-                if ret and frame is not None:
-                    self.video_display_component.update_video_display(frame)
-        finally:
-            cap.release()
+    def _set_subtitle(self, path):
+        valid = bool(path and os.path.isfile(path) and str(path).lower().endswith(".srt"))
+        self.last_exported_srt_path = path if valid else None
+        self.btn_jump_translate.setEnabled(valid)
+        self.btn_jump_translate.setToolTip(path if valid else "Trích xuất phụ đề trước khi dịch")
+
+    def _load_video(self, video_path):
+        self.video_path = video_path
+        tasks = self.task_list_component
+        task = tasks.get_task(tasks.find_task_index_by_path(video_path))
+        self._set_subtitle(task.output_path if task and task.status == TaskStatus.COMPLETED else None)
+        if self.video_display_component.load_video_preview(video_path):
+            if task:
+                areas = task.options.get(TaskOptions.SUB_AREAS.value, [])
+                self.video_display_component.set_selection_rects([tuple(area) for area in areas])
+        else:
+            InfoBar.warning("Không thể xem trước", os.path.basename(video_path), parent=self, duration=3000)
+
+    def _set_busy(self, busy):
+        self.setAcceptDrops(not busy)
+        for widget in (self.btn_open, self.btn_add_area, self.task_list_component, self.video_display_component):
+            widget.setEnabled(not busy)
 
     def _add_area(self):
         self.video_display_component.add_default_selection()
@@ -373,7 +392,12 @@ class ExtractorInterface(QWidget):
         except Exception as e:
             InfoBar.error("Lỗi mở tệp", str(e), parent=self, duration=3000)
 
+    def _continue_queue(self):
+        if self._extract_thread is None and self.task_list_component.get_pending_tasks():
+            self._start_extraction()
+
     def _start_extraction(self):
+        self._next_task.stop()
         if self._extract_thread is not None:
             try:
                 is_running = self._extract_thread.isRunning()
@@ -389,18 +413,23 @@ class ExtractorInterface(QWidget):
                 return
 
         self._is_cancelling = False
-        pending = self.task_list_component.get_pending_tasks() if hasattr(self, "task_list_component") else []
+        tasks = self.task_list_component
+        pending = tasks.get_pending_tasks()
+        target_idx = tasks.find_task_index_by_path(self.video_path)
         if pending:
             target_idx, target_task = pending[0]
-            self._current_extract_task_index = target_idx
-            self.video_path = target_task.path
-            self.task_list_component.update_task_status(target_idx, TaskStatus.PROCESSING)
-        else:
-            self._current_extract_task_index = -1
-
-        if not self.video_path or not os.path.exists(self.video_path):
-            InfoBar.warning("Cảnh báo", "Vui lòng chọn tệp video trước khi trích xuất!", parent=self, duration=3000)
+            if self.video_path != target_task.path:
+                tasks.select_task(target_idx)
+        self._current_extract_task_index = target_idx
+        if not self.video_path or not os.path.isfile(self.video_path):
+            self._on_extraction_finished("", False, "Tệp nguồn không tồn tại. Hãy chọn lại video.")
             return
+
+        if target_idx >= 0:
+            tasks.update_task_status(target_idx, TaskStatus.PROCESSING)
+            tasks.update_task_progress(target_idx, 0)
+        self._set_subtitle(None)
+        self._set_busy(True)
 
         idx = self.mode_card.comboBox.currentIndex()
         ocr_mode = "fast" if idx == 1 else ("precise" if idx == 2 else "auto")
@@ -409,7 +438,7 @@ class ExtractorInterface(QWidget):
         lang_codes = list(config.ocrLanguage.validator.options)
         ocr_lang = lang_codes[lang_idx] if 0 <= lang_idx < len(lang_codes) else "auto"
 
-        sub_areas = self.video_display_component.selection_rects
+        sub_areas = list(self.video_display_component.selection_rects)
         save_dir = config.srtSaveDirectory.value or ""
 
         self.btn_extract.setEnabled(True)
@@ -438,6 +467,8 @@ class ExtractorInterface(QWidget):
                 self.task_list_component.update_task_progress(cur_idx, pct)
 
     def closeEvent(self, event):
+        self._next_task.stop()
+        self._is_cancelling = True
         try:
             if self._extract_thread is not None and self._extract_thread.isRunning():
                 self._extract_thread.stop()
@@ -451,6 +482,11 @@ class ExtractorInterface(QWidget):
         self._extract_thread = None
         was_cancelling = getattr(self, "_is_cancelling", False)
         self._is_cancelling = False
+        self._set_busy(False)
+        self.btn_extract.setToolTip("")
+        if success and not os.path.isfile(out_srt_path):
+            success = False
+            message = "Không tìm thấy tệp phụ đề vừa xuất."
         self.btn_extract.setEnabled(True)
         self.btn_extract.setText("Trích xuất SRT")
         self.btn_extract.setIcon(FluentIcon.DOCUMENT)
@@ -458,32 +494,35 @@ class ExtractorInterface(QWidget):
         cur_idx = getattr(self, "_current_extract_task_index", -1)
         if cur_idx >= 0 and hasattr(self, "task_list_component"):
             if success and out_srt_path:
+                self.task_list_component.tasks[cur_idx].output_path = out_srt_path
                 self.task_list_component.update_task_progress(cur_idx, 100)
                 self.task_list_component.update_task_status(cur_idx, TaskStatus.COMPLETED)
             else:
-                self.task_list_component.update_task_status(cur_idx, TaskStatus.FAILED)
+                status = TaskStatus.PENDING if was_cancelling else TaskStatus.FAILED
+                self.task_list_component.update_task_status(cur_idx, status)
+                self.task_list_component.update_task_progress(cur_idx, 0)
         self._current_extract_task_index = -1
 
-        if success and out_srt_path:
-            self.last_exported_srt_path = out_srt_path
-            self.btn_jump_translate.setEnabled(True)
-            pending = self.task_list_component.get_pending_tasks() if (not was_cancelling and hasattr(self, "task_list_component")) else []
-            if pending:
-                QtCore.QTimer.singleShot(150, self._start_extraction)
-                return
-            InfoBar.success(
-                "Hoàn thành trích xuất",
-                f"{message}\nTệp phụ đề đã lưu tại: {os.path.basename(out_srt_path)}",
-                parent=self,
-                duration=4500
-            )
-        else:
-            InfoBar.error("Thất bại", message, parent=self, duration=3500)
+        self._set_subtitle(out_srt_path if success else None)
+        if was_cancelling and not success:
+            InfoBar.info("Đã hủy", "Bạn có thể bắt đầu lại khi sẵn sàng.", parent=self, duration=2500)
+            return
+        if not success:
+            InfoBar.error("Trích xuất thất bại", message, parent=self, duration=3500)
+        if not was_cancelling and self.task_list_component.get_pending_tasks():
+            self._next_task.start(150)
+        elif success:
+            InfoBar.success("Hoàn thành trích xuất", f"{message}\nĐã lưu {os.path.basename(out_srt_path)}",
+                            parent=self, duration=4500)
 
     def _jump_to_translate(self):
+        path = self.last_exported_srt_path
+        if not path or not os.path.isfile(path):
+            self._set_subtitle(None)
+            InfoBar.warning("Không tìm thấy phụ đề", "Hãy kiểm tra vị trí tệp hoặc trích xuất lại.",
+                            parent=self, duration=3000)
+            return
         main_win = self.window()
         if hasattr(main_win, 'toolsInterface'):
             main_win.switchTo(main_win.toolsInterface)
-            main_win.toolsInterface.switch_to_sub_tab(2)
-            if hasattr(self, 'last_exported_srt_path') and self.last_exported_srt_path:
-                main_win.toolsInterface.open_srt_in_translator(self.last_exported_srt_path)
+            main_win.toolsInterface.open_srt_in_translator(path, video_path=self.video_path)

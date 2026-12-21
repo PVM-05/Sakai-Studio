@@ -54,10 +54,12 @@ class LamaInpaint:
         if orig_width * orig_height > 1280 * 720:
             mini_batch_size = 1
         elif vram_mb > 0:
-            bytes_per_frame = orig_width * orig_height * 16
+            bytes_per_frame = orig_width * orig_height * 400
             mini_batch_size = max(1, min(4, int(vram_mb * 1024 * 1024 / max(1, bytes_per_frame))))
+            if vram_mb <= 6500:
+                mini_batch_size = min(2, mini_batch_size)
         else:
-            mini_batch_size = 4
+            mini_batch_size = 2
 
         results = [None] * len(images)
         for start in range(0, len(images), mini_batch_size):
@@ -81,7 +83,7 @@ class LamaInpaint:
             try:
                 img_tensor = torch.from_numpy(padded_imgs).to(self.device)
                 mask_tensor = torch.from_numpy(padded_masks).to(self.device)
-                mask_tensor = (mask_tensor > 0.1) * 1
+                mask_tensor = (mask_tensor > 0.1).float()
 
                 device_type = "cuda" if self.device.type == "cuda" else "cpu"
                 dtype = torch.float32
@@ -177,7 +179,12 @@ class LamaInpaint:
                     # Đảm bảo không vượt quá index của input_mask nếu list ngắn hơn
                     m_idx = min(j, len(input_mask) - 1)
                     m_j = input_mask[m_idx]
-                    cur_mask = m_j[:, :, None] if m_j.ndim == 2 else m_j
+                    if m_j.ndim == 2:
+                        cur_mask = m_j[:, :, None]
+                    elif m_j.ndim == 3 and m_j.shape[2] > 1:
+                        cur_mask = m_j[:, :, :1]
+                    else:
+                        cur_mask = m_j
                 else:
                     cur_mask = calc_mask
 
@@ -187,10 +194,22 @@ class LamaInpaint:
                 cropped_frames.append(image_crop)
                 cropped_masks.append(mask_crop)
 
-            # 批量推理
-            comps[k] = self._inpaint_batch(cropped_frames, cropped_masks)
+            # Chỉ chạy mô hình trên các khung thực sự có mặt nạ dương
+            active_idx = [idx_m for idx_m, cm in enumerate(cropped_masks) if np.any(cm > 0.05)]
+            if not active_idx:
+                comps[k] = [f.copy() for f in cropped_frames]
+            elif len(active_idx) == len(cropped_frames):
+                comps[k] = self._inpaint_batch(cropped_frames, cropped_masks)
+            else:
+                out_k = [f.copy() for f in cropped_frames]
+                act_res = self._inpaint_batch(
+                    [cropped_frames[idx_m] for idx_m in active_idx],
+                    [cropped_masks[idx_m] for idx_m in active_idx],
+                )
+                for pos_m, idx_m in enumerate(active_idx):
+                    out_k[idx_m] = act_res[pos_m]
+                comps[k] = out_k
             del cropped_frames, cropped_masks
-            gc.collect()
 
         # 如果存在去除部分
         if inpaint_area:

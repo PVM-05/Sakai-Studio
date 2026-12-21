@@ -1,4 +1,5 @@
 import cv2
+import math
 import numpy as np
 import sys
 try:
@@ -138,10 +139,10 @@ class RobustWatermarkTracker:
                                 accept_position = False
 
                     if accept_position:
-                        # EMA Smoothing for position to reduce jitter
+                        # EMA Smoothing for position to reduce jitter (70% vị trí mới, 30% vị trí cũ)
                         alpha = 0.7
-                        nx = int(alpha * self.bbox[0] + (1 - alpha) * new_bbox[0])
-                        ny = int(alpha * self.bbox[1] + (1 - alpha) * new_bbox[1])
+                        nx = int(round(alpha * new_bbox[0] + (1 - alpha) * self.bbox[0]))
+                        ny = int(round(alpha * new_bbox[1] + (1 - alpha) * self.bbox[1]))
                         self.bbox = (nx, ny, best_w, best_h)
                         self.frames_since_update += 1
                         
@@ -219,11 +220,16 @@ class RobustWatermarkTracker:
                         if hasattr(self, 'frames_since_update') and self.frames_since_update > 200:
                             threshold = 0.45
                             
-                        if score < threshold: # Lỏng hơn Template Matching một chút nhưng đủ để chặn bám bụi cây
+                        if score is None or math.isnan(float(score)) or float(score) < threshold: # Lỏng hơn Template Matching một chút nhưng đủ để chặn bám bụi cây
                             return False, self.bbox
                 except Exception as e:
                     print(f"[ObjectTracker] CSRT verify error: {e}")
-            
+
+            ih, iw = image.shape[:2]
+            cx = max(0, min(iw - 1, cx))
+            cy = max(0, min(ih - 1, cy))
+            cw = max(1, min(cw, iw - cx))
+            ch = max(1, min(ch, ih - cy))
             self.bbox = (cx, cy, cw, ch)
             return True, self.bbox
             
@@ -495,8 +501,16 @@ class ObjectTracker:
         gray_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         ocr_boxes_cache = None
         for i, tracker in enumerate(trackers):
+            if tracker is None:
+                if ocr_boxes_cache is None:
+                    ocr_boxes_cache = sub_detector.detect_subtitle(frame)
+                if self._reinit_tracker(i, frame, ocr_boxes_cache, sub_remover, trackers, boxes):
+                    lost_counts[i] = 0
+                else:
+                    lost_counts[i] += 1
+                    continue
             try:
-                success, bbox = tracker.update(frame, gray_frame)
+                success, bbox = trackers[i].update(frame, gray_frame)
                 if success:
                     x, y, w, h = bbox
                     boxes[i] = (int(x), int(y), int(w), int(h))
@@ -517,19 +531,26 @@ class ObjectTracker:
             if lost_counts[i] < 5:
                 x, y, w, h = boxes[i]
                 fh, fw = frame.shape[:2]
-                frame_boxes.append((
-                    max(0, int(x) - padding),
-                    min(fw, int(x + w) + padding),
-                    max(0, int(y) - padding),
-                    min(fh, int(y + h) + padding)
-                ))
+                bxmin = max(0, int(x) - padding)
+                bxmax = min(fw, int(x + w) + padding)
+                bymin = max(0, int(y) - padding)
+                bymax = min(fh, int(y + h) + padding)
+                if bxmax > bxmin and bymax > bymin:
+                    frame_boxes.append((bxmin, bxmax, bymin, bymax))
         return frame_boxes
 
     def find_subtitle_frame_no(self, sub_remover=None):
+        if not self.sub_areas:
+            return {}
+        self.trackers = []
+        self.tracker_boxes = []
+        self.forward_lost_counts = []
         from src.core.tools.common_tools import open_capture_no_hwaccel
         video_cap = open_capture_no_hwaccel(self.video_path)
+        if not video_cap.isOpened():
+            return {}
         raw_fc = video_cap.get(cv2.CAP_PROP_FRAME_COUNT)
-        frame_count = max(1, int(raw_fc)) if (raw_fc and not float('nan') == raw_fc and raw_fc > 0) else 1
+        frame_count = max(1, int(raw_fc)) if (raw_fc is not None and math.isfinite(float(raw_fc)) and raw_fc > 0) else 1
         tbar = tqdm(total=frame_count, unit='frame', position=0, file=sys.__stdout__, desc='Object Tracking')
         
         subtitle_frame_no_box_dict = {}
@@ -692,7 +713,10 @@ class ObjectTracker:
                 
                 # Re-open video capture to flush FFmpeg HW decoder pool (chống lỗi Static surface pool size exceeded)
                 video_cap.release()
-                video_cap = self._open_capture_no_hwaccel(self.video_path)
+                from src.core.tools.common_tools import open_capture_no_hwaccel
+                video_cap = open_capture_no_hwaccel(self.video_path)
+                if not video_cap.isOpened():
+                    break
                 video_cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame_to_read - 1)
                 
                 # Đọc tiến toàn bộ chunk vào RAM
@@ -818,11 +842,15 @@ class ObjectTracker:
                 
                 first_boxes_in_chunk = chunk_dict.get(chunk_start, [])
                 next_back_boxes = []
+                sam2_pad = 10
                 for b in first_boxes_in_chunk:
                     if b is not None and len(b) >= 4:
                         xmin, xmax, ymin, ymax = b[:4]
-                        x, y = xmin, ymin
-                        w, h = xmax - xmin, ymax - ymin
+                        raw_w, raw_h = int(xmax - xmin), int(ymax - ymin)
+                        px = min(sam2_pad, max(0, (raw_w - 6) // 2))
+                        py = min(sam2_pad, max(0, (raw_h - 6) // 2))
+                        x, y = int(xmin + px), int(ymin + py)
+                        w, h = raw_w - 2 * px, raw_h - 2 * py
                         if w >= 5 and h >= 5:
                             next_back_boxes.append((x, y, w, h))
                 
@@ -868,7 +896,8 @@ class ObjectTracker:
                             inter_w = max(0, inter_xmax - inter_xmin)
                             inter_h = max(0, inter_ymax - inter_ymin)
                             
-                            iou = (inter_w * inter_h) / float(cw * ch + (oxmax - oxmin) * (oymax - oymin) - inter_w * inter_h)
+                            denom = float(cw * ch + (oxmax - oxmin) * (oymax - oymin) - inter_w * inter_h)
+                            iou = (inter_w * inter_h) / denom if denom > 0.0 else 0.0
                             if iou > 0.15:
                                 nx = int(max(0, min(oxmin, frame_f.shape[1] - 5)))
                                 ny = int(max(0, min(oymin, frame_f.shape[0] - 5)))
@@ -910,11 +939,15 @@ class ObjectTracker:
             
             last_boxes = chunk_dict.get(chunk_end, [])
             next_boxes = []
+            sam2_pad = 10
             for b in last_boxes:
                 if b is not None and len(b) >= 4:
                     xmin, xmax, ymin, ymax = b[:4]
-                    x, y = xmin, ymin
-                    w, h = xmax - xmin, ymax - ymin
+                    raw_w, raw_h = int(xmax - xmin), int(ymax - ymin)
+                    px = min(sam2_pad, max(0, (raw_w - 6) // 2))
+                    py = min(sam2_pad, max(0, (raw_h - 6) // 2))
+                    x, y = int(xmin + px), int(ymin + py)
+                    w, h = raw_w - 2 * px, raw_h - 2 * py
                     if w >= 5 and h >= 5:
                         next_boxes.append((x, y, w, h))
             
@@ -930,11 +963,16 @@ class ObjectTracker:
 
         if video_cap:
             video_cap.release()
+        if hasattr(sam2_tracker, "release"):
+            sam2_tracker.release()
 
+        fw = getattr(sam2_tracker, "video_width", 0) or 1920
+        fh = getattr(sam2_tracker, "video_height", 0) or 1080
         subtitle_frame_no_box_dict, report = self.interpolate_and_analyze_tracks(
             subtitle_frame_no_box_dict,
             total_frames=total_frames,
             max_interp_gap=15,
+            frame_size=(fh, fw),
         )
         self.last_tracking_report = report
         if sub_remover:

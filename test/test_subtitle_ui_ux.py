@@ -68,7 +68,9 @@ def test_home_interface_stop_button_restores_full_ui_and_grid_rows():
         home._toggle_buttons(False)
         assert home.file_button.isHidden() is True
         assert home.pause_resume_button.isHidden() is False
-        assert home.setting_interface.isEnabled() is False
+        # QLayout quản lý kích thước. Khung cha mới khóa các điều khiển con.
+        assert home.settings_container.isEnabled() is False
+        assert home.setting_interface.inpaint_combo.isEnabled() is False
         assert home.run_button.isHidden() is True
         assert home.stop_button.isHidden() is False
 
@@ -76,7 +78,7 @@ def test_home_interface_stop_button_restores_full_ui_and_grid_rows():
         home.stop_button_clicked()
         assert home.file_button.isHidden() is False
         assert home.pause_resume_button.isHidden() is True
-        assert home.setting_interface.isEnabled() is True
+        assert home.settings_container.isEnabled() is True
         assert home.run_button.isHidden() is False
         assert home.stop_button.isHidden() is True
 
@@ -340,3 +342,82 @@ def test_p1_plan1_task_list_protection_ab_order_and_setting_none_mode(tmp_path, 
     finally:
         config.set(config.subtitleDetectMode, orig_detect)
         home.close()
+
+
+def test_shared_removal_workspace_preserves_edits_and_frame(monkeypatch, tmp_path):
+    import numpy as np
+    from src.desktop.ui import dynamic_text_interface as ui
+    from src.desktop.ui.tools_interface import ToolsInterface
+    app = _get_qapp()
+    tools = ToolsInterface()
+    try:
+        assert tools.stacked_widget.count() == 4
+        tools.switch_to_sub_tab(3)
+        home, editor = tools.homeInterface, tools.dynamicTextInterface
+        view = home.video_display_component
+        path = str(tmp_path/"one.mp4")
+        home.current_video_path = path
+        view.video_slider.setRange(1,30)
+        view.video_slider.blockSignals(True)
+        view.video_slider.setValue(13)
+        monkeypatch.setattr(ui.jobs,"read_frame",lambda p,i:(np.zeros((80,120,3),np.uint8),30,30))
+        monkeypatch.setattr(view,"get_protected_rects",lambda:[(2,22,30,90)])
+        monkeypatch.setattr(view,"preview_coordinates_to_video_coordinates",lambda rects:rects)
+        tools.switch_to_sub_tab(4)
+        assert tools.stacked_widget.currentIndex()==3 and editor.index==12
+        assert editor.path==path
+        shield, = editor.processing_tracks()
+        assert shield.action=="protect" and shield.end==29
+        assert shield.quad(12)[0].tolist()==[30,2]
+        editor._jump(18)
+        editor.dirty=True
+        tools.switch_to_sub_tab(3)
+        assert view.video_slider.value()==19
+        monkeypatch.setattr(editor,"_confirm",lambda *a:False)
+        home.current_video_path=str(tmp_path/"two.mp4")
+        tools.switch_to_sub_tab(4)
+        assert editor.path==path and editor.dirty
+        assert tools.removal.pages.currentWidget()==home
+        home.current_video_path=path
+        tools.switch_to_sub_tab(4)
+        assert editor.dirty and editor.index==18
+        editor.dirty=False
+    finally:
+        tools.close()
+        app.processEvents()
+
+
+def test_queue_output_only_applies_to_its_video_and_keeps_draft(monkeypatch,tmp_path):
+    import numpy as np
+    from src.desktop.ui import dynamic_text_interface as ui
+    from src.desktop.ui.component.task_list_component import TaskStatus
+    from src.desktop.ui.removal_workspace import RemovalWorkspace
+    app = _get_qapp()
+    w = RemovalWorkspace()
+    try:
+        home, editor = w.home, w.editor
+        path, clean = tmp_path/"source.mp4", tmp_path/"clean.mp4"
+        path.touch()
+        clean.touch()
+        monkeypatch.setattr(home, "load_video", lambda p: setattr(home, "current_video_path", p))
+        monkeypatch.setattr(ui.jobs,"read_frame",lambda p,i:(np.zeros((80,120,3),np.uint8),30,30))
+        home.open_downloaded_video(str(path))
+        tasks = home.task_list_component
+        task = tasks.get_task(tasks.find_task_index_by_path(str(path)))
+        task.status, task.output_path = TaskStatus.COMPLETED, str(clean)
+        home.open_downloaded_video(str(path))
+        assert tasks.get_task(tasks.find_task_index_by_path(str(path))) is task
+        assert w.select(True) and editor.queue_output==str(clean)
+        assert not editor.use_output.isEnabled()
+        t = ui.dt.Track("字幕",{0:np.float32([[0,0],[70,0],[70,40],[0,40]])},"Chữ","replace")
+        editor._show_tracks([t])
+        editor.use_output.click()
+        assert editor.path==str(clean) and editor.source_path==str(path)
+        assert editor._model()=="overlay" and editor.tracks==[t]
+        assert w.select(False) and w.select(True)
+        assert editor.path==str(clean) and editor.tracks==[t]
+    finally:
+        w.home.close()
+        w.editor.close()
+        w.close()
+        app.processEvents()

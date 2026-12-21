@@ -51,6 +51,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         ai_layout.setSpacing(12)
         
         ai_title = SubtitleLabel("Cấu hình Trí tuệ Nhân tạo", parent)
+        ai_title.setWordWrap(True)
         ai_layout.addWidget(ai_title)
         
         ai_form = QtWidgets.QFormLayout()
@@ -92,7 +93,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         self.subtitle_detect_model_combo.setMinimumHeight(34)
         self.subtitle_detect_model_combo.addItems([list(tr['SubtitleDetectMode'].values())[i] for i,_ in enumerate(config.subtitleDetectMode.validator.options)])
         self.subtitle_detect_model_combo.setCurrentIndex(get_idx(config.subtitleDetectMode.value, config.subtitleDetectMode.validator.options))
-        self.subtitle_detect_model_combo.currentIndexChanged.connect(lambda idx: config.set(config.subtitleDetectMode, list(config.subtitleDetectMode.validator.options)[idx]))
+        self.subtitle_detect_model_combo.currentIndexChanged.connect(lambda idx: (config.set(config.subtitleDetectMode, list(config.subtitleDetectMode.validator.options)[idx]), self._mark_custom_preset()))
         config.subtitleDetectMode.valueChanged.connect(lambda val: _set_combo_index_silent(self.subtitle_detect_model_combo, get_idx(val, config.subtitleDetectMode.validator.options)))
         config.subtitleDetectMode.valueChanged.connect(self._sync_ocr_controls_state)
         ai_form.addRow(create_label("Mô hình quét chữ:"), self.subtitle_detect_model_combo)
@@ -121,9 +122,9 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         self.sam2_switch.setOnText("Bật")
         self.sam2_switch.setOffText("Tắt")
         self.sam2_switch.setChecked(config.sam2Refine.value)
-        self.sam2_switch.checkedChanged.connect(lambda checked: config.set(config.sam2Refine, checked))
+        self.sam2_switch.checkedChanged.connect(lambda checked: (config.set(config.sam2Refine, checked), self._mark_custom_preset()))
         config.sam2Refine.valueChanged.connect(lambda checked: self._set_switch_silent(self.sam2_switch, checked))
-        self.sam2_switch.setToolTip("Sử dụng Segment Anything Model 2 để cắt mặt nạ ôm sát viền đối tượng, giảm vùng xóa thừa")
+        self.sam2_switch.setToolTip("Sử dụng mô hình phân đoạn thông minh để cắt mặt nạ ôm sát viền đối tượng, giảm vùng xóa thừa")
         ai_form.addRow(create_label("Tinh chỉnh bằng SAM 2:"), self.sam2_switch)
 
         self.addWidget(ai_card)
@@ -137,6 +138,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         mask_layout.setSpacing(12)
         
         mask_title = SubtitleLabel("Tùy chỉnh Mặt nạ", parent)
+        mask_title.setWordWrap(True)
         mask_layout.addWidget(mask_title)
 
         mask_form = QtWidgets.QFormLayout()
@@ -158,7 +160,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         self.auto_tighten_switch.setOnText("Bật")
         self.auto_tighten_switch.setOffText("Tắt")
         self.auto_tighten_switch.setChecked(config.autoTighten.value)
-        self.auto_tighten_switch.checkedChanged.connect(lambda checked: config.set(config.autoTighten, checked))
+        self.auto_tighten_switch.checkedChanged.connect(lambda checked: (config.set(config.autoTighten, checked), self._mark_custom_preset()))
         config.autoTighten.valueChanged.connect(lambda checked: self._set_switch_silent(self.auto_tighten_switch, checked))
         self.auto_tighten_switch.setToolTip("Tự động phân tích và co hẹp mặt nạ ôm khít chữ khi vẽ khung")
         mask_form.addRow(create_label("Tự động ôm khít:"), self.auto_tighten_switch)
@@ -169,6 +171,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         self.dilation_slider.setRange(0, 50)
         self.dilation_slider.setValue(config.maskDilation.value)
         self.dilation_label = CaptionLabel(f"{config.maskDilation.value} điểm ảnh")
+        self.dilation_label.setWordWrap(True)
         self.dilation_label.setMinimumWidth(88)
         self.dilation_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.dilation_slider.valueChanged.connect(self._on_dilation_slider_changed)
@@ -196,6 +199,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         self.feather_slider.setRange(0, 30)
         self.feather_slider.setValue(config.maskFeather.value)
         self.feather_label = CaptionLabel(f"{config.maskFeather.value} điểm ảnh")
+        self.feather_label.setWordWrap(True)
         self.feather_label.setMinimumWidth(88)
         self.feather_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.feather_slider.valueChanged.connect(lambda val: (self.feather_label.setText(f"{val} điểm ảnh"), config.set(config.maskFeather, val), self._mark_custom_preset()))
@@ -210,6 +214,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         self.fade_padding_slider.setRange(0, 15)
         self.fade_padding_slider.setValue(config.maskFadePadding.value)
         self.fade_padding_label = CaptionLabel(f"{config.maskFadePadding.value} khung hình")
+        self.fade_padding_label.setWordWrap(True)
         self.fade_padding_label.setMinimumWidth(88)
         self.fade_padding_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.fade_padding_slider.valueChanged.connect(lambda val: (self.fade_padding_label.setText(f"{val} khung hình"), config.set(config.maskFadePadding, val), self._mark_custom_preset()))
@@ -227,7 +232,9 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         tools_layout = QtWidgets.QVBoxLayout(tools_card)
         tools_layout.setContentsMargins(16, 16, 16, 16)
         tools_layout.setSpacing(12)
-        tools_layout.addWidget(SubtitleLabel("Công cụ và Tương tác", parent))
+        tools_title = SubtitleLabel("Công cụ và Tương tác", parent)
+        tools_title.setWordWrap(True)
+        tools_layout.addWidget(tools_title)
 
 
 
@@ -274,8 +281,15 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         self.clear_brush_btn = TransparentToolButton(clear_icon, parent)
         self.clear_brush_btn.setToolTip("Xóa toàn bộ nét cọ đã vẽ")
 
+        protect_icon = FluentIcon.PIN if hasattr(FluentIcon, 'PIN') else FluentIcon.CHECKBOX
+        self.protect_area_btn = TransparentToolButton(protect_icon, parent)
+        self.protect_area_btn.setCheckable(True)
+        self.protect_area_btn.setStyleSheet(tool_btn_qss)
+        self.protect_area_btn.setToolTip("Khoanh vùng bảo vệ không xóa")
+
         btn_layout.addWidget(self.auto_detect_frame_btn)
         btn_layout.addWidget(self.brush_mode_btn)
+        btn_layout.addWidget(self.protect_area_btn)
         btn_layout.addWidget(self.red_mask_btn)
         btn_layout.addWidget(self.clear_brush_btn)
         btn_layout.addStretch()
@@ -372,7 +386,8 @@ class SettingInterface(QtWidgets.QVBoxLayout):
             return
         self._applying_preset = True
         try:
-            if spec["inpaintMode"] in list(config.inpaintMode.validator.options):
+            inpaint_locked = hasattr(self, 'inpaint_combo') and (not self.inpaint_combo.isEnabled())
+            if (not inpaint_locked) and spec["inpaintMode"] in list(config.inpaintMode.validator.options):
                 config.set(config.inpaintMode, spec["inpaintMode"])
             if spec["maskType"] in list(config.maskType.validator.options):
                 config.set(config.maskType, spec["maskType"])
@@ -395,6 +410,9 @@ class SettingInterface(QtWidgets.QVBoxLayout):
             self.ocr_language_combo.setEnabled(ocr_enabled)
         if hasattr(self, 'ocr_mode_combo'):
             self.ocr_mode_combo.setEnabled(ocr_enabled)
+        if hasattr(self, 'auto_detect_frame_btn'):
+            is_auto_track = bool(getattr(config, 'movingSubtitleTracking', None) and config.movingSubtitleTracking.value)
+            self.auto_detect_frame_btn.setEnabled(ocr_enabled and not is_auto_track)
 
     def _on_dilation_slider_changed(self, val: int):
         """Cập nhật nhãn và giá trị độ giãn nở thủ công khi không dùng chế độ tự động."""
@@ -430,82 +448,42 @@ class SettingInterface(QtWidgets.QVBoxLayout):
 
     def reset_setting(self):
         """Đặt lại toàn bộ cài đặt về giá trị mặc định"""
-        # Triển khai đặt lại cấu hình mặc định
-        pass
+        items_to_reset = (
+            config.inpaintMode,
+            config.subtitleDetectMode,
+            config.ocrLanguage,
+            config.ocrMode,
+            config.sam2Refine,
+            config.maskType,
+            config.autoTighten,
+            config.maskDilation,
+            config.autoMaskDilation,
+            config.maskFeather,
+            config.maskFadePadding,
+        )
+        for item in items_to_reset:
+            default_val = getattr(item, "defaultValue", None)
+            if default_val is not None:
+                config.set(item, default_val)
 
-    def update_gpu_info(self):
-        """Cập nhật động thông tin GPU và hiệu năng đang chạy dựa trên cài đặt"""
-        import torch
-        
-        # Nếu đang ở chế độ tự động tối ưu hóa hiệu năng
-        is_auto = config.autoHardwareTuning.value
-        
-        if is_auto:
-            if not torch.cuda.is_available():
-                max_load_pp, max_load_sttn = 15, 20
-                performance_tier = "Tự động - Chỉ dùng bộ xử lý"
-            else:
-                try:
-                    device_idx = torch.cuda.current_device()
-                    total_vram = torch.cuda.get_device_properties(device_idx).total_memory / (1024 ** 3)
-                    if total_vram >= 16:
-                        max_load_pp, max_load_sttn = 75, 100
-                        performance_tier = "Tự động - Cao cấp"
-                    elif total_vram >= 10:
-                        max_load_pp, max_load_sttn = 55, 70
-                        performance_tier = "Tự động - Trung cấp"
-                    elif total_vram >= 6:
-                        max_load_pp, max_load_sttn = 40, 50
-                        performance_tier = "Tự động - Phổ thông"
-                    else:
-                        max_load_pp, max_load_sttn = 25, 30
-                        performance_tier = "Tự động - Thấp"
-                except Exception:
-                    max_load_pp, max_load_sttn = 50, 50
-                    performance_tier = "Tự động - Không xác định"
-        else:
-            # Nếu người dùng tắt tự động tối ưu hóa, lấy thông số thực tế của thanh trượt
-            max_load_pp = config.propainterMaxLoadNum.value
-            max_load_sttn = config.sttnMaxLoadNum.value
-            performance_tier = "Thủ công"
-
-        # Lấy thông tin thiết bị đồ họa
-        gpu_title = "Thiết bị: Bộ xử lý trung tâm"
-        if torch.cuda.is_available():
-            try:
-                device_idx = torch.cuda.current_device()
-                gpu_name = torch.cuda.get_device_name(device_idx)
-                total_vram = torch.cuda.get_device_properties(device_idx).total_memory / (1024 ** 3)
-                gpu_title = f"Card đồ họa: {gpu_name} ({total_vram:.1f} GB bộ nhớ đồ họa)"
-            except Exception:
-                gpu_title = "Đã phát hiện card đồ họa CUDA"
-
-        gpu_content = f"Chế độ: {performance_tier} | Cấu hình: ProPainter {max_load_pp} khung hình, STTN {max_load_sttn} khung hình."
-        if hasattr(self, 'gpu_info_card'):
-            self.gpu_info_card.setTitle(gpu_title)
-            self.gpu_info_card.setContent(gpu_content)
-
-        # Cảnh báo VRAM nếu chạy Tracking + ProPainter trên máy yếu
-        is_moving_tracking = getattr(config, 'movingSubtitleTracking', None) and config.movingSubtitleTracking.value
-        inpaint_mode = getattr(config, 'inpaintMode', None) and config.inpaintMode.value
-        mode_val = getattr(inpaint_mode, 'value', inpaint_mode)
-        if torch.cuda.is_available() and is_moving_tracking and mode_val == "propainter":
-            try:
-                device_idx = torch.cuda.current_device()
-                total_vram = torch.cuda.get_device_properties(device_idx).total_memory / (1024 ** 3)
-                if total_vram < 6.0:
-                    from qfluentwidgets import InfoBar, InfoBarPosition
-                    InfoBar.warning(
-                        title="Cảnh báo bộ nhớ đồ họa",
-                        content="Bạn đang bật tính năng xóa phụ đề di chuyển cùng với ProPainter trong khi máy có dưới 6 GB bộ nhớ đồ họa. Vui lòng cân nhắc tắt tính năng hoặc giảm số khung xử lý tối đa.",
-                        orient=QtCore.Qt.Horizontal,
-                        isClosable=True,
-                        position=InfoBarPosition.TOP,
-                        duration=5000,
-                        parent=self.parentWidget()
-                    )
-            except Exception:
-                pass
+        _set_combo_index_silent(self.inpaint_combo, get_idx(config.inpaintMode.value, config.inpaintMode.validator.options))
+        _set_combo_index_silent(self.subtitle_detect_model_combo, get_idx(config.subtitleDetectMode.value, config.subtitleDetectMode.validator.options))
+        _set_combo_index_silent(self.ocr_language_combo, get_idx(config.ocrLanguage.value, config.ocrLanguage.validator.options))
+        _set_combo_index_silent(self.ocr_mode_combo, get_idx(config.ocrMode.value, config.ocrMode.validator.options))
+        self._set_switch_silent(self.sam2_switch, config.sam2Refine.value)
+        _set_combo_index_silent(self.mask_type_combo, get_idx(config.maskType.value, config.maskType.validator.options))
+        self._set_switch_silent(self.auto_tighten_switch, config.autoTighten.value)
+        self._set_slider_silent(self.dilation_slider, config.maskDilation.value)
+        self.dilation_label.setText(f"{config.maskDilation.value} điểm ảnh")
+        self._set_switch_silent(self.auto_dilation_switch, config.autoMaskDilation.value)
+        self._set_slider_silent(self.feather_slider, config.maskFeather.value)
+        self.feather_label.setText(f"{config.maskFeather.value} điểm ảnh")
+        self._set_slider_silent(self.fade_padding_slider, config.maskFadePadding.value)
+        self.fade_padding_label.setText(f"{config.maskFadePadding.value} khung hình")
+        self._sync_ocr_controls_state(config.subtitleDetectMode.value)
+        self._sync_dilation_slider_state(config.autoMaskDilation.value)
+        if hasattr(self, 'preset_combo'):
+            _set_combo_index_silent(self.preset_combo, 0)
 
     def retranslateUi(self):
         """Cập nhật lại văn bản hiển thị trên các SettingCard khi đổi ngôn ngữ nóng"""
@@ -527,20 +505,20 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         self.subtitle_detect_model_combo.blockSignals(True)
         current_detect_idx = self.subtitle_detect_model_combo.currentIndex()
         self.subtitle_detect_model_combo.clear()
-        self.subtitle_detect_model_combo.addItems([list(tr['SubtitleDetectMode'].values())[i] for i,_ in enumerate(config.subtitleDetectMode.validator.options)])
+        detect_labels = list(tr['SubtitleDetectMode'].values())
+        self.subtitle_detect_model_combo.addItems([
+            detect_labels[i] if i < len(detect_labels) else opt.value
+            for i, opt in enumerate(config.subtitleDetectMode.validator.options)
+        ])
         self.subtitle_detect_model_combo.setCurrentIndex(current_detect_idx)
         self.subtitle_detect_model_combo.blockSignals(False)
         self.subtitle_detect_model_combo.setToolTip(tr["Setting"].get("SubtitleDetectModeTooltip", "Chọn mô hình quét nhận diện chữ"))
         
-        # Cập nhật combo mask type
+        # Cập nhật combo mask type (giữ nhãn ngắn gọn đồng bộ giao diện)
         self.mask_type_combo.blockSignals(True)
         current_mask_idx = self.mask_type_combo.currentIndex()
         self.mask_type_combo.clear()
-        self.mask_type_combo.addItems([
-            tr['Setting'].get('MaskTypeStroke', 'Nét chữ'),
-            tr['Setting'].get('MaskTypeBox', 'Hộp chữ nhật'),
-            tr['Setting'].get('MaskTypePolygon', 'Đa giác'),
-        ])
+        self.mask_type_combo.addItems(["Nét chữ", "Hộp chữ nhật", "Đa giác"])
         if 0 <= current_mask_idx < self.mask_type_combo.count():
             self.mask_type_combo.setCurrentIndex(current_mask_idx)
         else:
@@ -554,17 +532,18 @@ class SettingInterface(QtWidgets.QVBoxLayout):
             self.ocr_language_combo.blockSignals(True)
             current_ocr_idx = self.ocr_language_combo.currentIndex()
             self.ocr_language_combo.clear()
+            default_ocr_items = ["Tự động phát hiện", "Tiếng Việt", "Tiếng Anh", "Tiếng Trung", "Tiếng Nhật", "Tiếng Hàn"]
             if 'OcrLanguage' in tr:
-                ocr_items = [list(tr['OcrLanguage'].values())[i] for i, _ in enumerate(config.ocrLanguage.validator.options)]
+                ocr_vals = list(tr['OcrLanguage'].values())
+                ocr_items = [
+                    ocr_vals[i] if i < len(ocr_vals) else (default_ocr_items[i] if i < len(default_ocr_items) else str(opt.value))
+                    for i, opt in enumerate(config.ocrLanguage.validator.options)
+                ]
             else:
-                ocr_items = ["Tự động phát hiện", "Tiếng Việt", "Tiếng Anh", "Tiếng Trung", "Tiếng Nhật", "Tiếng Hàn"]
+                ocr_items = default_ocr_items
             self.ocr_language_combo.addItems(ocr_items)
             self.ocr_language_combo.setCurrentIndex(current_ocr_idx)
             self.ocr_language_combo.blockSignals(False)
-        
-        if hasattr(self, 'gpu_info_card'):
-            self.gpu_info_card.setToolTip(tr["Setting"].get("GpuInfoTooltip", "Thông tin bộ xử lý đồ họa"))
-        self.update_gpu_info()
 
         # Cập nhật lại tự động xuống dòng sau khi đổi ngôn ngữ
         # Cải tiến WordWrap cho nhãn cài đặt và Fix chiều cao ComboBox bị ép trong QFormLayout

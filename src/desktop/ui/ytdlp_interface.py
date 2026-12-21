@@ -176,6 +176,16 @@ def translate_ytdlp_error(err):
         return f"Lỗi phân tích hoặc tải video: {last_line}"
 
 
+_VIDEO_SUFFIXES = {".mp4", ".mkv", ".avi", ".mov", ".flv", ".wmv", ".webm", ".m4v"}
+
+
+def _available_media(path):
+    try:
+        return bool(path and os.path.isfile(path) and os.path.getsize(path) > 0)
+    except OSError:
+        return False
+
+
 class HistoryActionWidget(QtWidgets.QWidget):
     def __init__(self, filepath, parent_interface, parent=None):
         super().__init__(parent)
@@ -188,7 +198,7 @@ class HistoryActionWidget(QtWidgets.QWidget):
         
         self.play_btn = TransparentToolButton(FluentIcon.PLAY, self)
         self.play_btn.setFixedSize(28, 28)
-        self.play_btn.setToolTip("Phát video")
+        self.play_btn.setToolTip("Phát tệp")
         self.play_btn.clicked.connect(self.play_video)
         
         self.folder_btn = TransparentToolButton(FluentIcon.FOLDER, self)
@@ -210,7 +220,7 @@ class HistoryActionWidget(QtWidgets.QWidget):
         layout.addWidget(self.folder_btn)
         
         _, ext = os.path.splitext(filepath)
-        if ext.lower() in ['.mp4', '.mkv', '.avi', '.mov', '.flv', '.wmv', '.webm']:
+        if ext.lower() in _VIDEO_SUFFIXES:
             layout.addWidget(self.import_btn)
         else:
             self.import_btn.hide()
@@ -219,23 +229,17 @@ class HistoryActionWidget(QtWidgets.QWidget):
         layout.addStretch()
         
     def play_video(self):
-        if os.path.exists(self.filepath):
-            os.startfile(self.filepath)
-            
-    def open_folder(self):
-        if os.path.exists(self.filepath):
+        if self.parent_interface._check_download(self.filepath):
             try:
-                from showinfm import show_in_file_manager
-                show_in_file_manager(self.filepath)
-            except Exception:
-                os.startfile(os.path.dirname(self.filepath))
-                
+                os.startfile(self.filepath)
+            except OSError as exc:
+                InfoBar.error("Không thể phát tệp", str(exc), parent=self.parent_interface)
+
+    def open_folder(self):
+        self.parent_interface._show_download(self.filepath)
+
     def import_to_remover(self):
-        if os.path.exists(self.filepath):
-            main_win = self.window()
-            if hasattr(main_win, 'toolsInterface'):
-                main_win.switchTo(main_win.toolsInterface)
-                main_win.toolsInterface.open_video_in_remover(self.filepath)
+        self.parent_interface._send_to_remover(self.filepath)
 
     def delete_history_item(self):
         if hasattr(self.parent_interface, 'delete_single_history_item'):
@@ -434,7 +438,7 @@ class YtdlpWorker(QThread):
             candidate = safe_name
             counter = 1
             while True:
-                exists = any(os.path.exists(os.path.join(save_dir, candidate + ext)) for ext in ['', '.mp4', '.mkv', '.webm', '.avi', '.mp3', '.m4a', '.wav', '.flac', '.part', '.ytdl'])
+                exists = any(os.path.exists(os.path.join(save_dir, candidate + ext)) for ext in ('', *_VIDEO_SUFFIXES, '.mp3', '.m4a', '.wav', '.flac', '.aac', '.opus', '.part', '.ytdl'))
                 if not exists:
                     break
                 candidate = f"{safe_name} ({counter})"
@@ -445,12 +449,14 @@ class YtdlpWorker(QThread):
             final_name = get_unique_filename(self.save_dir, self.custom_filename.strip())
             if final_name != self.custom_filename.strip():
                 self.log_sig.emit(f"Tệp '{self.custom_filename.strip()}' đã tồn tại trong thư mục lưu. Đã tự động đổi tên thành: '{final_name}'")
-            out_pattern = f"{final_name}.%(ext)s"
+            out_pattern = final_name.replace("%", "%%") + ".%(ext)s"
         else:
             out_pattern = '%(title)s.%(ext)s'
 
+        final_paths = []
         ydl_opts = {
-            'outtmpl': os.path.join(self.save_dir, out_pattern),
+            'post_hooks': [final_paths.append],
+            'outtmpl': os.path.join(os.fspath(self.save_dir).replace('%', '%%'), out_pattern),
             'overwrites': True,
             'progress_hooks': [progress_hook],
             'logger': YtdlpLogger(self.log_sig),
@@ -522,38 +528,21 @@ class YtdlpWorker(QThread):
                 info = ydl.extract_info(self.url, download=True)
                 if not info or not isinstance(info, dict):
                     raise RuntimeError("Không thể trích xuất dữ liệu video từ nguồn tải.")
-                if info.get('_type') == 'playlist':
-                    entries = info.get('entries') or []
-                    if entries and entries[0]:
-                        try:
-                            downloaded_filename = ydl.prepare_filename(entries[0])
-                        except Exception:
-                            downloaded_filename = self.save_dir
-                    else:
-                        downloaded_filename = self.save_dir
-                else:
-                    filename = ydl.prepare_filename(info)
-                    base, _ = os.path.splitext(filename)
-                    if self.selected_format_type == 'Audio Only' or (not self.selected_format_id and self.format_opt == 'audio_only'):
-                        for candidate_ext in [audio_ext, 'mp3', 'm4a', 'wav', 'flac', 'aac', 'opus']:
-                            target = f"{base}.{candidate_ext}"
-                            if os.path.exists(target):
-                                filename = target
-                                break
-                    else:
-                        for candidate_ext in [self.preferred_container, 'mp4', 'mkv', 'webm', 'avi', 'mov']:
-                            target = f"{base}.{candidate_ext}"
-                            if os.path.exists(target):
-                                filename = target
-                                break
-                    downloaded_filename = filename
+                # yt-dlp báo đường dẫn sau khi ghép hình, chuyển âm thanh và di chuyển tệp.
+                # Không dò các tệp trùng tên từ những lần tải trước.
+                if info.get('_type') == 'playlist' and not info.get('entries'):
+                    raise RuntimeError("Danh sách tải không có video khả dụng.")
+                downloaded_filename = final_paths[-1] if final_paths else info.get("filepath")
+                if not _available_media(downloaded_filename):
+                    raise RuntimeError("Không tìm thấy tệp đầu ra hoặc tệp đã tải trống.")
+                downloaded_filename = os.path.abspath(downloaded_filename)
         except Exception as e:
             if self._is_cancelled:
                 cancelled = True
             else:
                 error_msg = str(e)
 
-        if cancelled:
+        if cancelled or self._is_cancelled:
             self.status_sig.emit('cancelled')
         elif error_msg is not None:
             self.error_sig.emit(error_msg)
@@ -583,7 +572,10 @@ class YtdlpInterface(ScrollArea):
         self.settings = load_settings()
         self.download_queue = []
         self.current_queue_index = -1
+        self._queue_generation = 0
         self._queue_cancelled = False
+        self._queue_succeeded = 0
+        self._queue_failed = 0
         self.download_history = self.settings.get('download_history', [])
         
         self.__init_widgets()
@@ -971,6 +963,12 @@ class YtdlpInterface(ScrollArea):
         self.start_queue_btn.setIcon(FluentIcon.PLAY)
         self.start_queue_btn.clicked.connect(self.start_queue_download)
         
+        self.retry_queue_btn = PushButton(self.queue_card)
+        self.retry_queue_btn.setIcon(FluentIcon.SYNC)
+        self.retry_queue_btn.setToolTip("Đưa video lỗi hoặc đã hủy về trạng thái chờ. Bấm bắt đầu để tải tiếp.")
+        self.retry_queue_btn.clicked.connect(self._requeue_unsuccessful)
+        self.retry_queue_btn.hide()
+
         self.remove_queue_btn = PushButton(self.queue_card)
         self.remove_queue_btn.setIcon(FluentIcon.REMOVE)
         self.remove_queue_btn.clicked.connect(self.remove_selected_queue)
@@ -979,6 +977,7 @@ class YtdlpInterface(ScrollArea):
         self.clear_queue_btn.setIcon(FluentIcon.DELETE)
         self.clear_queue_btn.clicked.connect(self.clear_queue)
         
+        self.queue_title_layout.addWidget(self.retry_queue_btn)
         self.queue_title_layout.addWidget(self.start_queue_btn)
         self.queue_title_layout.addWidget(self.remove_queue_btn)
         self.queue_title_layout.addWidget(self.clear_queue_btn)
@@ -1229,20 +1228,38 @@ class YtdlpInterface(ScrollArea):
                 self.url_input.setText(text)
                 self.start_analysis()
 
-    def open_download_folder(self):
-        if hasattr(self, 'downloaded_filepath') and self.downloaded_filepath and os.path.exists(self.downloaded_filepath):
-            try:
-                from showinfm import show_in_file_manager
-                show_in_file_manager(self.downloaded_filepath)
-            except Exception:
-                os.startfile(os.path.dirname(self.downloaded_filepath))
+    def _check_download(self, path):
+        if _available_media(path):
+            return True
+        if path == self.downloaded_filepath:
+            self.downloaded_filepath = None
+            self.open_folder_btn.hide()
+            self.open_remover_btn.hide()
+        InfoBar.warning("Không thể mở tệp", f"Tệp đã bị di chuyển, bị xóa hoặc trống: {path or ''}",
+                        parent=self, duration=4000)
+        return False
 
-    def open_in_remover(self):
-        if hasattr(self, 'downloaded_filepath') and self.downloaded_filepath and os.path.exists(self.downloaded_filepath):
+    def _show_download(self, path):
+        if not self._check_download(path):
+            return
+        try:
+            from showinfm import show_in_file_manager
+            show_in_file_manager(path)
+        except Exception:
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(os.path.dirname(path)))
+
+    def _send_to_remover(self, path):
+        if self._check_download(path):
             main_win = self.window()
             if hasattr(main_win, 'toolsInterface'):
                 main_win.switchTo(main_win.toolsInterface)
-                main_win.toolsInterface.open_video_in_remover(self.downloaded_filepath)
+                main_win.toolsInterface.open_video_in_remover(path)
+
+    def open_download_folder(self):
+        self._show_download(self.downloaded_filepath)
+
+    def open_in_remover(self):
+        self._send_to_remover(self.downloaded_filepath)
 
     def download_thumbnail_file(self):
         if not self.current_thumbnail_url and not self.current_thumbnail_bytes:
@@ -1778,7 +1795,31 @@ class YtdlpInterface(ScrollArea):
             parent=self
         )
 
+    def _set_queue_controls_enabled(self, enabled):
+        self.start_queue_btn.setEnabled(enabled)
+        self.retry_queue_btn.setEnabled(enabled)
+
+    def _retryable_items(self):
+        labels = tr['Ytdlp']
+        statuses = {labels['StatusQueueFailed'], labels['StatusCancelled']}
+        return [item for item in self.download_queue if item['status'] in statuses]
+
+    def _requeue_unsuccessful(self):
+        if self.is_worker_running() or not self.start_queue_btn.isEnabled():
+            return
+        items = self._retryable_items()
+        if not items:
+            return
+        for item in items:
+            item.update(status=tr['Ytdlp']['StatusQueuePending'], progress=0)
+        self.update_queue_table()
+        self.progress_bar.setValue(0)
+        self.status_label.setText(f"Đã xếp lại {len(items)} video. Bấm bắt đầu để tải tiếp.")
+
     def update_queue_table(self):
+        count = len(self._retryable_items())
+        self.retry_queue_btn.setVisible(count > 0)
+        self.retry_queue_btn.setText(f"Xếp lại ({count})")
         self.queue_table.setRowCount(0)
         self.queue_table.setRowCount(len(self.download_queue))
         
@@ -1825,7 +1866,8 @@ class YtdlpInterface(ScrollArea):
             return False
 
     def on_worker_finished(self):
-        self.worker = None
+        if self.sender() is self.worker:
+            self.worker = None
 
     def remove_selected_queue(self):
         row = self.queue_table.currentRow()
@@ -1859,21 +1901,25 @@ class YtdlpInterface(ScrollArea):
         self.update_queue_table()
 
     def start_queue_download(self):
-        if self.is_worker_running():
+        if self.is_worker_running() or not self.start_queue_btn.isEnabled():
             return
             
+        self.log_console.clear()
+        self._queue_generation += 1
         self._queue_cancelled = False
+        self._queue_succeeded = 0
+        self._queue_failed = 0
         self.download_btn.setEnabled(False)
         self.add_queue_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
-        self.start_queue_btn.setEnabled(False)
+        self._set_queue_controls_enabled(False)
         self.process_next_queue_item()
 
     def process_next_queue_item(self):
         if getattr(self, '_queue_cancelled', False):
             self.current_queue_index = -1
             self.reset_ui_state()
-            self.start_queue_btn.setEnabled(True)
+            self._set_queue_controls_enabled(True)
             return
         # Find next Pending item
         next_idx = -1
@@ -1884,10 +1930,19 @@ class YtdlpInterface(ScrollArea):
                 
         if next_idx == -1:
             self.current_queue_index = -1
-            self.status_label.setText(tr['Ytdlp']['StatusSuccess'])
-            self.progress_bar.setValue(100)
+            labels = tr['Ytdlp']
+            total = self._queue_succeeded + self._queue_failed
+            if not total:
+                summary = f"{labels['StatusQueuePending']}: 0"
+            elif self._queue_failed:
+                summary = (f"{labels['StatusQueueSuccess']}: {self._queue_succeeded}  •  "
+                           f"{labels['StatusQueueFailed']}: {self._queue_failed}")
+            else:
+                summary = labels['StatusSuccess']
+            self.status_label.setText(summary)
+            self.progress_bar.setValue(100 * self._queue_succeeded // total if total else 0)
             self.reset_ui_state()
-            self.start_queue_btn.setEnabled(True)
+            self._set_queue_controls_enabled(True)
             return
             
         self.current_queue_index = next_idx
@@ -1899,11 +1954,14 @@ class YtdlpInterface(ScrollArea):
         # Check disk space before queue item download
         is_enough, free_mb, req_mb = self.check_disk_space(item['save_dir'], item.get('estimated_bytes', 0))
         if not is_enough:
-            item['status'] = tr['Ytdlp']['StatusQueueFailed'] + " (Ổ đĩa đầy)"
+            item['status'] = tr['Ytdlp']['StatusQueuePending']
+            self.current_queue_index = -1
+            self.progress_bar.setValue(0)
+            self.status_label.setText("Không đủ dung lượng. Hãy dọn ổ đĩa rồi bắt đầu lại.")
             self.update_queue_table()
             self.log_console.appendPlainText(f"\nERROR: Dừng hàng đợi do dung lượng ổ đĩa không đủ! (Trống: {free_mb:.1f} MB, Cần ít nhất: {req_mb:.1f} MB)")
             self.reset_ui_state()
-            self.start_queue_btn.setEnabled(True)
+            self._set_queue_controls_enabled(True)
             InfoBar.error(
                 title="Dừng hàng đợi: Hết dung lượng đĩa",
                 content=f"Tải hàng đợi bị dừng lại vì ổ đĩa lưu trữ chỉ còn trống {free_mb:.1f} MB, không đủ để tải video tiếp theo (Cần ít nhất: {req_mb:.1f} MB).",
@@ -1912,13 +1970,12 @@ class YtdlpInterface(ScrollArea):
             )
             return
 
-        self.log_console.clear()
         self.progress_bar.setValue(0)
         
         self.download_btn.setEnabled(False)
         self.add_queue_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
-        self.start_queue_btn.setEnabled(False)
+        self._set_queue_controls_enabled(False)
         
         # Start Worker using queue parameters
         self.worker = YtdlpWorker(
@@ -1970,7 +2027,7 @@ class YtdlpInterface(ScrollArea):
                 self.update_queue_table()
             self.current_queue_index = -1
             self.reset_ui_state()
-            self.start_queue_btn.setEnabled(True)
+            self._set_queue_controls_enabled(True)
         elif status == 'error':
             self.status_label.setText(tr['Ytdlp']['StatusFailed'].format(""))
 
@@ -1980,26 +2037,17 @@ class YtdlpInterface(ScrollArea):
         friendly_msg = translate_ytdlp_error(err)
         self.log_console.appendPlainText(f"\nERROR: {err}\n-> Hướng xử lý: {friendly_msg}")
         if 0 <= self.current_queue_index < len(self.download_queue):
+            self._queue_failed += 1
             self.download_queue[self.current_queue_index]['status'] = tr['Ytdlp']['StatusQueueFailed']
             self.update_queue_table()
         
-        if getattr(self, '_queue_cancelled', False):
-            self.current_queue_index = -1
-            self.reset_ui_state()
-            self.start_queue_btn.setEnabled(True)
-            return
-
-        self.download_btn.setEnabled(False)
-        self.add_queue_btn.setEnabled(False)
-        self.cancel_btn.setEnabled(True)
-        self.start_queue_btn.setEnabled(False)
-        # Proceed to next item automatically
-        QtCore.QTimer.singleShot(1500, self.process_next_queue_item)
+        self._schedule_next_download(1500)
 
     @Slot(str)
     def on_queue_finished(self, filename):
         self.worker = None
         if 0 <= self.current_queue_index < len(self.download_queue):
+            self._queue_succeeded += 1
             item = self.download_queue[self.current_queue_index]
             item['status'] = tr['Ytdlp']['StatusQueueSuccess']
             item['progress'] = 100.0
@@ -2008,21 +2056,24 @@ class YtdlpInterface(ScrollArea):
             # Save to history list
             self.add_to_history(filename, item['title'], item['format_desc'], item['thumbnail_bytes'])
             
-        if getattr(self, '_queue_cancelled', False):
+        self._schedule_next_download(1000)
+
+
+    def _schedule_next_download(self, delay):
+        if self._queue_cancelled:
             self.current_queue_index = -1
             self.reset_ui_state()
-            self.start_queue_btn.setEnabled(True)
+            self._set_queue_controls_enabled(True)
             return
 
-        self.download_btn.setEnabled(False)
-        self.add_queue_btn.setEnabled(False)
-        self.cancel_btn.setEnabled(True)
-        self.start_queue_btn.setEnabled(False)
-        # Proceed to next item in the queue!
-        QtCore.QTimer.singleShot(1000, self.process_next_queue_item)
+        # Lệnh hẹn giờ của lượt đã hủy không được chuyển mục trong lượt mới.
+        generation = self._queue_generation
+        def advance():
+            if generation == self._queue_generation and not self._queue_cancelled:
+                self.process_next_queue_item()
 
+        QtCore.QTimer.singleShot(delay, advance)
 
-    # ==================== DOWNLOAD HISTORY LOGIC ====================
     def add_to_history(self, filepath, title, format_desc, thumb_bytes):
         # Exclude duplicates
         for item in self.download_history:
@@ -2080,11 +2131,11 @@ class YtdlpInterface(ScrollArea):
                     if pix.loadFromData(data):
                         lbl.setPixmap(pix)
                     else:
-                        lbl.setText("No Image")
+                        lbl.setText("Không có ảnh")
                 except Exception:
-                    lbl.setText("Error")
+                    lbl.setText("Lỗi ảnh")
             else:
-                lbl.setText("No Image")
+                lbl.setText("Không có ảnh")
             self.history_table.setCellWidget(row_idx, 0, lbl)
             
             # Column 1: Title
@@ -2212,7 +2263,7 @@ class YtdlpInterface(ScrollArea):
         self.download_btn.setEnabled(False)
         self.add_queue_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
-        self.start_queue_btn.setEnabled(False)
+        self._set_queue_controls_enabled(False)
         self.url_input.setEnabled(False)
         self.analyze_btn.setEnabled(False)
         self.choose_dir_btn.setEnabled(False)
@@ -2247,7 +2298,7 @@ class YtdlpInterface(ScrollArea):
             self.current_queue_index = -1
             self.status_label.setText(tr['Ytdlp']['StatusCancelled'])
             self.reset_ui_state()
-            self.start_queue_btn.setEnabled(True)
+            self._set_queue_controls_enabled(True)
             self.log_console.appendPlainText("\nĐã hủy hàng đợi tải xuống.")
 
     def closeEvent(self, event):
@@ -2293,7 +2344,7 @@ class YtdlpInterface(ScrollArea):
         elif status == 'cancelled':
             self.status_label.setText(tr['Ytdlp']['StatusCancelled'])
             self.reset_ui_state()
-            self.start_queue_btn.setEnabled(True)
+            self._set_queue_controls_enabled(True)
             InfoBar.warning(
                 title=tr['Ytdlp']['Title'],
                 content=tr['Ytdlp']['StatusCancelled'],
@@ -2302,7 +2353,7 @@ class YtdlpInterface(ScrollArea):
             )
         elif status == 'error':
             self.reset_ui_state()
-            self.start_queue_btn.setEnabled(True)
+            self._set_queue_controls_enabled(True)
 
     @Slot(str)
     def on_log(self, msg):
@@ -2325,7 +2376,7 @@ class YtdlpInterface(ScrollArea):
     def on_finished(self, filename):
         self.worker = None
         self.reset_ui_state()
-        self.start_queue_btn.setEnabled(True)
+        self._set_queue_controls_enabled(True)
         self.progress_bar.setValue(100)
         self.status_label.setText(tr['Ytdlp']['StatusSuccess'])
         
@@ -2334,7 +2385,7 @@ class YtdlpInterface(ScrollArea):
         
         if not self.is_playlist:
             _, ext = os.path.splitext(filename)
-            if ext.lower() in ['.mp4', '.mkv', '.avi', '.mov', '.flv', '.wmv', '.webm']:
+            if ext.lower() in _VIDEO_SUFFIXES:
                 self.open_remover_btn.show()
             else:
                 self.open_remover_btn.hide()

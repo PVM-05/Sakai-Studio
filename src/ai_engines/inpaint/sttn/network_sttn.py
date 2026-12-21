@@ -144,12 +144,13 @@ class Attention(nn.Module):
     """
 
     def forward(self, query, key, value, m):
-        scores = torch.matmul(query, key.transpose(-2, -1)
-                              ) / math.sqrt(query.size(-1))
-        scores.masked_fill(m, -1e9)
+        orig_dtype = query.dtype
+        q_f, k_f, v_f = query.float(), key.float(), value.float()
+        scores = torch.matmul(q_f, k_f.transpose(-2, -1)) / math.sqrt(q_f.size(-1))
+        scores = scores.masked_fill(m.bool(), -1e9)
         p_attn = F.softmax(scores, dim=-1)
-        p_val = torch.matmul(p_attn, value)
-        return p_val, p_attn
+        p_val = torch.matmul(p_attn, v_f).to(orig_dtype)
+        return p_val, p_attn.to(orig_dtype)
 
 
 class MultiHeadedAttention(nn.Module):

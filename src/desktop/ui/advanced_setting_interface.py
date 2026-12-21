@@ -33,6 +33,8 @@ class AdvancedSettingInterface(QWidget):
         self.parent = parent
         self.version_manager = VersionService()
         self.__init_widgets()
+        self.on_auto_tuning_changed(config.autoHardwareTuning.value)
+        self.on_translate_subtitles_changed(config.translateSubtitles.value)
 
     def __init_widgets(self):
         main_layout = QVBoxLayout(self)
@@ -308,7 +310,6 @@ class AdvancedSettingInterface(QWidget):
             parent=self.step2_group
         )
         self.auto_hardware_tuning.setToolTip("Tự động phân tích dung lượng VRAM thực tế trên GPU để tối ưu khung hình xử lý đồng thời.")
-        self.auto_hardware_tuning.switchButton.checkedChanged.connect(self.on_auto_tuning_changed)
 
         self.gpu_video_encoding = SwitchSettingCard(
             configItem=config.gpuVideoEncoding,
@@ -412,17 +413,10 @@ class AdvancedSettingInterface(QWidget):
         self.temporal_smoothing_radius.setToolTip("Bán kính khung hình lân cận lấy làm tham chiếu để tính toán mượt hóa thời gian.")
 
         # Listen to config changes to dynamically update GPU info card
-        config.autoHardwareTuning.valueChanged.connect(self.update_gpu_info)
+        config.autoHardwareTuning.valueChanged.connect(self.on_auto_tuning_changed)
         config.propainterMaxLoadNum.valueChanged.connect(self.update_gpu_info)
         config.sttnMaxLoadNum.valueChanged.connect(self.update_gpu_info)
-        self.update_gpu_info()
-
-
-
-        # Trigger single shot initial states
-        QtCore.QTimer.singleShot(0, lambda: self.on_auto_tuning_changed(config.autoHardwareTuning.value))
         config.translateSubtitles.valueChanged.connect(self.on_translate_subtitles_changed)
-        QtCore.QTimer.singleShot(0, lambda: self.on_translate_subtitles_changed(config.translateSubtitles.value))
 
         # ==========================================
         # TAB 3: TÍNH NĂNG SRT && NHẬN DIỆN PHỤ ĐỀ

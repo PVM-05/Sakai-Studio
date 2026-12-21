@@ -1,0 +1,582 @@
+import torch  # noqa: F401
+import cv2
+import numpy as np
+import pytest
+from threading import Event
+
+from src.core import dynamic_text as dt
+
+
+def box(x=20, y=24):
+    return np.float32([[x,y],[x+104,y],[x+104,y+35],[x,y+35]])
+
+
+def scene(x=20):
+    img = np.full((112, 270, 3), 65, np.uint8)
+    cv2.putText(img, "CHINA", (x+2, 51), cv2.FONT_HERSHEY_SIMPLEX, 0.95, (255,)*3, 2)
+    return img
+
+
+def test_scan_follows_duplicate_text_and_splits_changed_caption():
+    frames = [scene(20+i*3) for i in range(6)]
+    for f in frames:
+        f[:, 150:260] = scene()[:, 20:130]
+    frames[-1][:, :145] = 65
+    cv2.putText(frames[-1], "PRICE", (35, 51), cv2.FONT_HERSHEY_SIMPLEX, 0.95, (255,)*3, 2)
+    detections = iter([[("中国", box(20)), ("中国", box(150))],
+                       [("中国", box(150)), ("中国", box(29))],
+                       [("价格", box(35)), ("中国", box(150))]])
+    tracks = dt.track_frames(frames, lambda f: next(detections), 3)
+    assert [t.text for t in tracks] == ["中国", "中国", "价格"]
+    assert abs(tracks[0].quad(2)[0,0]-26) < 2
+    assert tracks[0].end < 5 and tracks[1].end == 5
+    assert tracks[1].quad(3)[0,0] == 150
+
+
+def test_manual_keyframes_interpolate_without_moving_endpoints():
+    t = dt.Track("价格", {0: box(), 10: box(40)})
+    assert np.allclose(t.quad(5), box(30))
+    t.adjust(5, box(35))
+    assert np.allclose(t.quad(5), box(35))
+    assert np.allclose(t.quad(3), box(29))
+    assert t.quad(11) is None
+    assert np.allclose(t.quad(10), box(40))
+
+
+def test_erase_replace_keep_and_bounds():
+    f = scene()
+    t = dt.Track("中国", {1: box()})
+    assert np.array_equal(dt.render(f, [t], 1), f)
+    t.action = "erase"
+    clean = dt.render(f, [t], 1)
+    assert clean[24:59,20:124].max() < 85
+    assert np.array_equal(clean[:,140:], f[:,140:])
+    assert np.array_equal(dt.render(f, [t], 2), f)
+    t.action = "replace"
+    with pytest.raises(ValueError):
+        dt.render(f, [t], 1)
+    t.vi = "Việt Nam"
+    out = dt.render(f, [t], 1)
+    assert out.max() > 220 and not np.array_equal(out, f)
+    assert np.array_equal(out[:,140:], f[:,140:])
+
+
+def test_cancel_before_ocr():
+    stop = Event()
+    stop.set()
+    with pytest.raises(dt.Cancelled):
+        dt.track_frames([scene()], lambda f: pytest.fail(), 1, stop)
+
+
+def test_export_preserves_destination_on_stop_and_rejects_source(tmp_path):
+    from src.core import dynamic_text_video as jobs
+    source = tmp_path / "clip.avi"
+    writer = cv2.VideoWriter(str(source), cv2.VideoWriter_fourcc(*"MJPG"), 10, (270,112))
+    for _ in range(6):
+        writer.write(scene())
+    writer.release()
+    t = dt.Track("中国", {0:box(), 5:box()}, vi="Việt Nam", action="replace")
+    dest = tmp_path / "output.mp4"
+    dest.write_bytes(b"keep")
+    stop = Event()
+    with pytest.raises(ValueError):
+        jobs.export(source,source,[t],False,stop,lambda *_: None)
+    with pytest.raises(dt.Cancelled):
+        jobs.export(source,dest,[t],False,stop,lambda *_: stop.set())
+    assert dest.read_bytes() == b"keep"
+    stop.clear()
+    jobs.export(source,dest,[t],False,stop,lambda *_: None)
+    f, fps, n = jobs.read_frame(dest,3)
+    assert n == 6 and fps == pytest.approx(10) and f.max() > 200
+
+
+def test_translate_uses_saved_engine_only_and_deduplicates(monkeypatch):
+    from src.core import dynamic_text_video as jobs
+    from src.ai_engines import translator
+    from types import SimpleNamespace
+    calls = []
+
+    def run(blocks, source_lang, target_lang, **kw):
+        calls.append((source_lang,target_lang,len(blocks)))
+        blocks[0].translated_text = "Xin chào"
+
+    def create(engine, api_base, **kw):
+        assert engine == "llm" and api_base == "http://localhost:11434/v1"
+        return SimpleNamespace(translator=SimpleNamespace(translate_blocks=run))
+
+    monkeypatch.setattr(translator, "SubtitleTranslator", create)
+    settings = {"engine_type":"llm","base_url":"http://localhost:11434/v1","model_name":"qwen"}
+    result = jobs.translate(["你好","你好"],settings,Event(),lambda *_: None)
+    assert result == {"你好":"Xin chào"} and calls == [("zh","vi",1)]
+    with pytest.raises(ValueError):
+        jobs.translate(["你好"],{},Event(),lambda *_: None)
+
+
+def test_scene_cut_does_not_extend_identical_caption():
+    frames = [scene(), scene(), 255-scene()]
+    tracks = dt.track_frames(frames,lambda f: [("中国",box())],1)
+    assert [(t.start,t.end) for t in tracks] == [(0,1),(2,2)]
+
+
+def test_ui_actions_trim_preview_and_keep_existing(monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from src.desktop.ui import dynamic_text_interface as ui
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(ui.jobs, "read_frame", lambda *_: (scene(), 10, 10))
+    w = ui.DynamicTextInterface()
+    try:
+        w.load_video("test.mp4")
+        t = dt.Track("中国", {0:box(),9:box(30)})
+        w._show_tracks([t])
+        assert not w.export_btn.isEnabled()
+        w.replace.click()
+        assert not w.export_btn.isEnabled()
+        w.vi.setText("Việt Nam")
+        w.vi.textEdited.emit("Việt Nam")
+        assert t.vi == "Việt Nam" and w.export_btn.isEnabled()
+        assert not w.translate.isEnabled()
+        w._jump(4)
+        w._trim(False)
+        assert t.end == 4 and t.quad(5) is None
+        w._finished("preview",dt.render(w.raw,[t],4),"")
+        assert w.canvas.result
+        w.preview.click()
+        assert not w.canvas.result
+        w._add(box(146))
+        w._jump(8)
+        w.end_btn.click()
+        assert w.tracks[-1].end == 8
+        w.all_btn.click()
+        w.erase.click()
+        assert all(t.action=="erase" for t in w.tracks)
+        w.stop = Event()
+        w._sync()
+        assert not w.open_btn.isEnabled() and not w.export_btn.isEnabled()
+        w._cancel()
+        w._finished("scan",None,"cancel")
+        assert w.export_btn.isEnabled() and t.vi == "Việt Nam"
+    finally:
+        w.close()
+        app.processEvents()
+
+
+def test_project_roundtrip_motion_style_and_wrong_video(tmp_path):
+    from src.core import dynamic_text_video as jobs
+    path = tmp_path / "draft.json"
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"abc")
+    t = dt.Track("今日价格", {0:box(), 12:box(56)}, "Giá hôm nay", "replace", False)
+    t.adjust(7,box(51))
+    t.start=2
+    jobs.save_draft(path,source,[t])
+    restored, = jobs.load_draft(path,source,13)
+    assert restored.vi == t.vi and not restored.light and restored.action == t.action
+    assert np.allclose(restored.quad(7), box(51)) and restored.quad(1) is None
+    source.write_bytes(b"changed")
+    with pytest.raises(ValueError):
+        jobs.load_draft(path,source,13)
+
+
+def test_number_change_starts_new_track():
+    a,b = dt.track_frames([scene(),scene()], iter_detect(["售价10000元","售价50000元"]), 1)
+    assert a.end == 0 and b.start == 1
+
+
+def iter_detect(texts):
+    values=iter(texts)
+    return lambda _: [(next(values),box())]
+
+
+def test_bidirectional_scan_recovers_frames_before_first_read():
+    frames = [scene(20+i*2) for i in range(7)]
+    def detect(i, frame):
+        return [] if i == 0 else [("中国",box(20+i*2))]
+    t, = dt.scan_motion(frames, detect, step=3, count=len(frames))
+    assert (t.start,t.end)==(1,6)
+    assert all(abs(t.quad(i)[0,0]-(20+i*2))<1 for i in range(1,7))
+
+
+def test_bidirectional_number_change_and_scene_cut():
+    frames = [scene()]*4+[255-scene()]*3
+    tracks = dt.scan_motion(frames, lambda i,f: [("售价100" if i<3 else "售价500",box())],
+                            step=3,count=7)
+    assert [(t.start,t.end) for t in tracks]==[(0,2),(3,3),(4,6)]
+
+
+def test_compact_lama_preserves_source_resolution_and_unselected_pixels():
+    from src.core.dynamic_text_video import CompactLama
+    class Stub:
+        def inpaint(self,image,mask):
+            assert set(np.unique(mask))=={0,255}
+            assert image.shape[:2]==mask.shape
+            assert image.size<=320*224*3
+            return np.zeros_like(image)
+    original = scene()
+    result = dt.render(original,[dt.Track("中国",{0:box()},action="erase")],0,CompactLama(Stub()))
+    assert original.shape==result.shape and not result[30:54,30:100].any()
+    assert np.array_equal(original[:,135:],result[:,135:])
+
+
+def test_export_chronological_batches_and_reject_truncation(tmp_path):
+    from src.core import dynamic_text_video as jobs
+    source = tmp_path/"in.avi"
+    dest = tmp_path/"out.mp4"
+    writer = cv2.VideoWriter(str(source),cv2.VideoWriter_fourcc(*"MJPG"),10,(270,112))
+    for _ in range(6):
+        writer.write(scene())
+    writer.release()
+    track = dt.Track("中国",{3:box(),5:box()},action="erase")
+    def export(groups):
+        jobs.export(source,dest,[],False,Event(),lambda *_: None,batches=iter(groups))
+    export([(3,[]),(6,[track])])
+    assert jobs.read_frame(dest,2)[0].max()>200
+    assert jobs.read_frame(dest,4)[0].max()<110
+    original = dest.read_bytes()
+    for bad in [[(3,[])],[(4,[track])],[(6,[])]]:
+        with pytest.raises(ValueError):
+            export(bad)
+        assert dest.read_bytes()==original
+
+
+def test_ui_select_han_preserves_logo_and_digits(monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from src.desktop.ui import dynamic_text_interface as ui
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(ui.jobs, "read_frame", lambda *_: (scene(), 10, 10))
+    w = ui.DynamicTextInterface()
+    try:
+        w.load_video("test.mp4")
+        w._show_tracks([dt.Track("作者",{0:box()*0.2}),dt.Track("00:03",{0:box()}),
+                        dt.Track("价格100",{0:box()}),dt.Track("中国",{1:box()})])
+        w.han_btn.click()
+        assert w._rows()==[2,3]
+        w.corner.setChecked(False)
+        w.han_btn.click()
+        assert w._rows()==[0,2,3]
+        w.corner.setChecked(True)
+        w.han_btn.click()
+        w.erase.click()
+        assert [t.action for t in w.tracks]==["keep","keep","erase","erase"]
+        w.mode.setCurrentIndex(2)
+        assert w._model()=="compact"
+    finally:
+        w.close()
+        app.processEvents()
+
+
+def test_auto_scan_two_pass_filters_and_deduplicates(monkeypatch):
+    from src.core import dynamic_text_auto as auto
+    def reader(width, dense=False):
+        hits = [("价格",box()),("00:10",box(140)),("标志",box()*0.2)]
+        if not dense:
+            hits.append(("字幕",box(140)))
+        return lambda f: hits
+    monkeypatch.setattr(dt,"read_ocr",reader)
+    detect = auto._reader(True,Event())
+    assert [t for t,_ in detect(0,scene())]==["价格","字幕"]
+    assert [t for t,_ in detect(6,scene())]==["价格"]
+    assert [t for t,_ in auto._reader(False,Event())(6,scene())]==["价格","标志"]
+
+
+def test_auto_ui_runs_without_manual_scan(monkeypatch,tmp_path):
+    from PySide6.QtWidgets import QApplication
+    from src.desktop.ui import dynamic_text_interface as ui
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(ui.jobs,"read_frame",lambda *_:(scene(),10,10))
+    dest = tmp_path/"out.mp4"
+    monkeypatch.setattr(ui.FolderMemoryDialog,"getSaveFileName",lambda *a,**k:(str(dest),""))
+    monkeypatch.setattr(ui.InfoBar,"success",lambda *a,**k:None)
+    def run(path,output,tracks,stop,report,*,protect_corner,draft):
+        assert not tracks and protect_corner and draft.parent==tmp_path
+        return output,str(draft),[dt.Track("中国",{0:box()},action="erase")]
+    monkeypatch.setattr(ui.auto,"run",run)
+    w = ui.DynamicTextInterface()
+    try:
+        assert not w.auto_btn.isEnabled()
+        w.load_video("test.mp4")
+        def synchronous(task,worker):
+            assert task=="auto"
+            w._finished(task,worker(Event(),lambda *_:None),"")
+        monkeypatch.setattr(w,"_run",synchronous)
+        w.auto_btn.click()
+        assert w._model()=="compact" and len(w.tracks)==1 and w.export_btn.isEnabled()
+        assert not w.dirty
+    finally:
+        w.close()
+        app.processEvents()
+
+
+def test_auto_excludes_manual_intervals_without_interpolating_across(monkeypatch):
+    from src.core import dynamic_text_auto as auto
+    spans = list(auto._new_tracks([dt.Track("中国",{0:box(),5:box()})],6,
+                                  [dt.Track("保留",{8:box(),9:box()})],Event()))
+    assert [(t.start,t.end) for t in spans]==[(6,7),(10,11)]
+
+
+def test_auto_rereads_only_lost_motion_between_anchors(monkeypatch):
+    from src.core import dynamic_text_auto as auto
+    monkeypatch.setattr(dt,"_motion",lambda *_:{})
+    calls = []
+    def detect(i,frame):
+        calls.append(i)
+        return [("标志",box(20+i))]
+    stop = Event()
+    ts = dt.scan_motion([scene()]*7,detect,count=7,
+                        repair=lambda *args:auto._repair_gaps(*args,detect,stop))
+    assert calls==[0,6,1,2,3,4,5]
+    assert len(ts)==1 and sorted(ts[0].samples)==list(range(7))
+
+
+@pytest.mark.parametrize("style",["plain","gold","fade","tag","vertical"])
+def test_vietnamese_overlay_uses_clean_background_and_keeps_style(tmp_path,monkeypatch,style):
+    from src.core import dynamic_text_video as jobs
+    monkeypatch.setattr(cv2,"inpaint",lambda *a:pytest.fail("Không xóa nền lần hai"))
+    source = tmp_path/"clean.mp4"
+    source.write_bytes(b"source")
+    track = dt.Track("价格",{0:box(),30:box(52)},"Giá sốc | 10 mác","replace",style=style)
+    path = tmp_path/"vi.sakai.json"
+    jobs.save_draft(path,source,[track],mode="overlay")
+    tracks,mode = jobs.load_draft(path,source,31,with_mode=True)
+    assert tracks[0].style==style and mode=="overlay"
+    original = scene()
+    frame = jobs.preview(original,tracks,20,mode,Event())
+    assert not np.array_equal(frame,original)
+    assert np.array_equal(frame[:,160:],original[:,160:])
+    tracks[0].action="erase"
+    assert np.array_equal(jobs.preview(original,tracks,20,mode,Event()),original)
+
+
+def test_localize_translates_missing_only_and_preserves_input(tmp_path,monkeypatch):
+    from src.core import dynamic_text_auto as auto, dynamic_text_video as jobs
+    source = tmp_path/"source.mp4"
+    source.write_bytes(b"source")
+    draft = tmp_path/"vi.sakai.json"
+    dest = tmp_path/"vi.mp4"
+    ts = [dt.Track("价格",{0:box()},"Giá sốc","erase",style="tag"),
+          dt.Track("中国",{0:box(140)},action="erase"),dt.Track("保留",{1:box()}),
+          dt.Track("中国",{2:box()},action="replace")]
+    monkeypatch.setattr(jobs,"read_frame",lambda *a:(scene(),10,3))
+    def translate(texts,*args):
+        assert texts==["中国"]
+        return {"中国":"Trung Quốc"}
+    def export(src,path,rows,mode,*args):
+        assert mode=="overlay"
+        assert [t.action for t in rows]==["replace","replace","keep","replace"]
+        assert [t.vi for t in rows]==["Giá sốc","Trung Quốc","","Trung Quốc"]
+    monkeypatch.setattr(jobs,"translate",translate)
+    monkeypatch.setattr(jobs,"export",export)
+    auto.localize(source,dest,ts,{},Event(),lambda *_:None,draft=draft,overlay=True)
+    assert ts[0].action=="erase" and ts[1].vi==""
+    assert jobs.load_draft(draft,source,3)[0].style=="tag"
+
+
+def test_localize_scans_before_translation_and_stops_on_missing_result(tmp_path,monkeypatch):
+    from src.core import dynamic_text_auto as auto, dynamic_text_video as jobs
+    source,dest,draft = tmp_path/"in.avi",tmp_path/"out.mp4",tmp_path/"draft.json"
+    writer = cv2.VideoWriter(str(source),cv2.VideoWriter_fourcc(*"MJPG"),10,(270,112))
+    for _ in range(4):
+        writer.write(scene())
+    writer.release()
+    dest.write_bytes(b"keep")
+    monkeypatch.setattr(auto,"_reader",lambda *a,**kw:lambda i,f:[("中国",box())])
+    monkeypatch.setattr(jobs,"translate",lambda *a:{"中国":"中国"})
+    monkeypatch.setattr(jobs,"export",lambda *a:pytest.fail())
+    with pytest.raises(ValueError,match="chưa dịch"):
+        auto.localize(source,dest,[],{},Event(),lambda *_:None,draft=draft)
+    assert jobs.load_draft(draft,source,4)[0].action=="replace"
+    assert dest.read_bytes()==b"keep"
+
+
+def test_automatic_styles_follow_text_shape_and_placement():
+    from src.core.dynamic_text_auto import _suggest_style
+    def style(text,q):
+        return _suggest_style(dt.Track(text,{1:q,60:q}),(120,200,3))
+    assert style("惊爆价",box())=="tag"
+    assert style("姓名",np.roll(box(),1,axis=0))=="vertical"
+    assert style("好消息",box(y=85))=="plain"
+    assert style("条约",box()+np.float32([[0,0],[0,31],[0,31],[0,0]]))=="gold"
+    assert style("姓名",box())=="plain"
+
+
+def test_ui_clean_background_requires_matching_video_and_keeps_tracks(monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from src.desktop.ui import dynamic_text_interface as ui
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(ui.jobs,"read_frame",lambda p,i:(scene(),10,15 if p=="bad" else 10))
+    files = iter(["bad","clean"])
+    monkeypatch.setattr(ui.FolderMemoryDialog,"getOpenFileName",lambda *a,**k:(next(files),""))
+    w = ui.DynamicTextInterface()
+    try:
+        monkeypatch.setattr(w,"_notice",lambda m:None)
+        w.load_video("src")
+        track = dt.Track("中国",{0:box()},action="erase")
+        w._show_tracks([track])
+        w.backdrop.click()
+        assert w.path=="src"
+        w.backdrop.click()
+        assert w.path=="clean" and w.tracks==[track] and w._model()=="overlay"
+        assert not w.export_btn.isEnabled() and w.localize_btn.isEnabled()
+        w.vi.textEdited.emit("Việt Nam")
+        w.style.setCurrentIndex(2)
+        assert w.export_btn.isEnabled() and track.style=="gold"
+    finally:
+        w.close()
+        app.processEvents()
+
+
+def test_auto_multiple_batches_preserve_edits_and_partial_draft(tmp_path,monkeypatch):
+    from src.core import dynamic_text_auto as auto, dynamic_text_video as jobs
+    from contextlib import nullcontext
+    source = tmp_path/"source.avi"
+    dest = tmp_path/"export.mp4"
+    writer = cv2.VideoWriter(str(source),cv2.VideoWriter_fourcc(*"MJPG"),10,(270,112))
+    for _ in range(9):
+        writer.write(scene())
+    writer.release()
+    monkeypatch.setattr(jobs,"model",lambda _:nullcontext(None))
+    monkeypatch.setattr(auto,"_reader",lambda *_:lambda i,f:[("中国",box())])
+    t = dt.Track("中国",{0:box(),8:box()},"Trung Quốc","replace")
+    t.start,t.end = 1,7
+    t.adjust(5,box(22))
+    log = []
+    _,draft,result = auto.run(source,dest,[t],Event(),lambda n,_:log.append(n),batch_size=3)
+    assert t.action=="replace" and t.start==1 and t.end==7
+    assert log==sorted(log)
+    assert all(u.action=="erase" for u in result)
+    loaded,mode = jobs.load_draft(draft,source,9,with_mode=True)
+    assert mode=="compact" and len(loaded)==len(result)
+    assert np.allclose(next(u for u in loaded if u.vi).quad(5),box(22))
+    assert jobs.read_frame(dest,6)[2]==9
+    original = dest.read_bytes()
+    stop = Event()
+    partial = tmp_path/"partial.sakai.json"
+    def cancel(n,msg):
+        if "Đang xóa" in msg:
+            stop.set()
+    with pytest.raises(dt.Cancelled):
+        auto.run(source,dest,[],stop,cancel,batch_size=3,draft=partial)
+    assert max(t.end for t in jobs.load_draft(partial,source,9))==2
+    assert dest.read_bytes()==original
+
+
+def test_line_breaks_only_when_explicitly_requested(monkeypatch):
+    captions = []
+    draw = dt.ImageDraw.ImageDraw.multiline_text
+    def spy(self,xy,text,*args,**kwargs):
+        captions.append(text)
+        return draw(self,xy,text,*args,**kwargs)
+    monkeypatch.setattr(dt.ImageDraw.ImageDraw,"multiline_text",spy)
+    for width in (98,121,243,325):
+        dt._lettering("Hòa ước tại Versailles",width,98,True)
+    assert captions==["Hòa ước tại Versailles"]*4
+    dt._lettering("Nhãn | 100 mác",231,123,True)
+    assert captions[-1]=="Nhãn\n100 mác"
+
+
+def test_protect_blocks_erasure_and_lettering_and_survives_reload(tmp_path):
+    from src.core import dynamic_text_video as jobs
+    src = tmp_path/"test"
+    src.write_bytes(b"test")
+    t = dt.Track("中国",{0:box()},"Hà Nội","replace",face="serif",outline=False)
+    dt.set_ink(t,(100,210,140))
+    guard = dt.Track("",{0:box(60)},action="protect")
+    path = tmp_path/"draft.json"
+    jobs.save_draft(path,src,[t,guard])
+    tracks = jobs.load_draft(path,src,1)
+    assert tracks[0].ink=="#64d28c" and tracks[0].face=="serif" and not tracks[0].outline
+    for overlay in (False,True):
+        image = scene()
+        result = dt.render(image,tracks,0,overlay_only=overlay)
+        assert np.array_equal(result[24:59,60:164],image[24:59,60:164])
+        assert not np.array_equal(result[:,:60],image[:,:60])
+
+
+def test_sample_color_and_keep_ambiguous_shapes():
+    from src.core import dynamic_text_auto as auto
+    f = scene()
+    f[f[:,:,0]>150]=(33,162,237)
+    assert dt.sample_ink(f,box()).tolist()==[237,162,33]
+    ts = [dt.Track(text,{0:box(),1:box()},action="erase") for text in ["心★","大","中国"]]
+    auto._flag_uncertain(ts)
+    assert [t.action for t in ts]==["keep","keep","erase"]
+
+
+def test_short_dropouts_are_bridged_except_across_cuts_or_changes():
+    from src.core import dynamic_text_auto as auto
+    def layers():
+        return [dt.Track("100元",{0:box(),1:box()}),dt.Track("100元",{4:box(26)})]
+    merged, = auto._bridge_same_text(layers(),set())
+    assert np.allclose(merged.quad(2),box(22))
+    assert len(auto._bridge_same_text(layers(),{3}))==2
+    assert len(auto._bridge_same_text(layers()+[dt.Track("500元",{2:box()})],set()))==3
+
+
+def test_review_finds_single_frame_and_does_not_erase_before_approval(tmp_path,monkeypatch):
+    from src.core import dynamic_text_auto as auto
+    src = tmp_path/"flash.avi"
+    writer = cv2.VideoWriter(str(src),cv2.VideoWriter_fourcc(*"MJPG"),5,(270,112))
+    for k in range(20):
+        writer.write(scene() if k==10 else np.full_like(scene(),65))
+    writer.release()
+    monkeypatch.setattr(dt,"read_ocr",lambda *_:lambda f:[("文字",box())] if f.max()>200 else [])
+    hits = auto.review_segment(src,[],10,Event(),lambda *_:None,overlay=True)
+    assert len(hits)==1 and hits[0].start==hits[0].end==10
+    assert hits[0].touchup and hits[0].action=="keep"
+    assert np.array_equal(dt.render(scene(),hits,10,overlay_only=True),scene())
+    hits[0].action="erase"
+    assert dt.render(scene(),hits,10,overlay_only=True).max()<100
+    assert not auto.review_segment(src,hits,10,Event(),lambda *_:None,overlay=True)
+
+@pytest.mark.parametrize("style", ["gold","tag","navy","red","chat","paper","teal","plain"])
+def test_old_styles_draw_only_glyphs(style):
+    frame = np.random.default_rng(0).integers(36,210,(100,320,3),dtype=np.uint8)
+    q = np.float32([[5,5],[314,5],[314,94],[5,94]])
+    track = dt.Track("莫斯科",{0:q},"Moskva","replace",style=style,ink="#ffe10e")
+    result = dt.render(frame,[track],0,overlay_only=True)
+    changed = np.any(frame!=result,axis=2)
+    assert changed.any()
+    assert not changed[7:92,8:15].all()
+    assert changed.mean()<.55
+
+
+def test_bulk_chinese_selection_leaves_flag_for_manual_review(monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from src.desktop.ui import dynamic_text_interface as ui
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(ui.jobs,"read_frame",lambda p,i:(scene(),10,10))
+    w = ui.DynamicTextInterface()
+    try:
+        w.load_video("src")
+        w.corner.setChecked(False)
+        w._show_tracks([dt.Track("米",{0:box()}),dt.Track("莫斯科",{0:box()})])
+        w._select_chinese()
+        assert list(w._rows())==[1]
+    finally:
+        w.close()
+        app.processEvents()
+
+
+def test_ink_inside_dark_outline_wins_over_map_and_border():
+    f = np.full((100,300,3),(94,111,171),np.uint8)
+    for x in range(25,260,45):
+        cv2.rectangle(f,(x,20),(x+32,80),(10,2,5),-1)
+        cv2.rectangle(f,(x+9,29),(x+23,71),(8,237,249),-1)
+    q = np.float32([[0,0],[299,0],[299,99],[0,99]])
+    assert dt.sample_ink(f,q).tolist()==[249,237,8]
+
+
+def test_detect_fades_and_keep_solid_colour_in_draft(tmp_path):
+    from src.core import dynamic_text_auto as auto, dynamic_text_video as jobs
+    t = dt.Track("中国",{k:box() for k in range(0,49,6)})
+    samples = {(k,t.text):[(np.zeros(2),np.array([level,level,level]),level)]
+               for k,level in zip(t.keys,[70,133,240,240,240,240,240,150,80])}
+    auto._style_tracks([t],scene().shape,samples)
+    assert (t.style,t.fade_in,t.fade_out,t.ink)==("dissolve",12,12,"#f0f0f0")
+    source = tmp_path/"source.mp4"
+    source.write_bytes(b"test")
+    draft = tmp_path/"test.json"
+    jobs.save_draft(draft,source,[t])
+    restored, = jobs.load_draft(draft,source,49)
+    opacity = [dt.caption_opacity(restored,k) for k in [0,5,12,24,36,43,48]]
+    assert opacity==pytest.approx([1/12,.5,1,1,1,.5,1/12])
+    assert auto._fade_length([(0,60),(6,240),(12,240),(18,240)])==0

@@ -1,0 +1,522 @@
+"""Local OCR, independently tracked text layers and perspective-aware Vietnamese rendering."""
+from __future__ import annotations
+
+from bisect import bisect_left
+from dataclasses import dataclass, field
+from difflib import SequenceMatcher
+from functools import lru_cache
+import re
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+
+class Cancelled(Exception):
+    pass
+
+
+def check_stop(stop):
+    if stop is not None and stop.is_set():
+        raise Cancelled()
+
+
+def interpolate(samples, keys, i):
+    if i in samples:
+        return samples[i]
+    k = bisect_left(keys, i)
+    a, b = keys[k-1], keys[k]
+    return samples[a] + (samples[b] - samples[a]) * ((i-a)/(b-a))
+
+
+@dataclass(eq=False)
+class Track:
+    text: str
+    samples: dict[int, np.ndarray]
+    vi: str = ""
+    action: str = "keep"
+    light: bool = True
+    corrections: dict[int, np.ndarray] = field(default_factory=dict)
+    style: str = "plain"
+    touchup: bool = False
+    face: str = "bold"
+    ink: str = ""
+    outline: bool = True
+    fade_in: int = 0
+    fade_out: int = 0
+    shared: bool = False  # Runtime link to the removal workspace, saved as a normal protection.
+
+    def __post_init__(self):
+        self.samples = {i: np.asarray(q, np.float32) for i,q in self.samples.items()}
+        self.keys = sorted(self.samples)
+        self.start, self.end = self.keys[0], self.keys[-1]
+
+    def add(self, i, quad):
+        if i > self.end:
+            self.keys.append(i)
+            self.end = i
+        self.samples[i] = quad
+
+    def quad(self, i):
+        if not self.start <= i <= self.end:
+            return None
+        base = interpolate(self.samples, self.keys, i)
+        if not self.corrections:
+            return base
+        offsets = {self.start: np.zeros_like(base), self.end: np.zeros_like(base), **self.corrections}
+        return base + interpolate(offsets, sorted(offsets), i)
+
+    def adjust(self, i, quad):
+        if self.start <= i <= self.end:
+            self.corrections[i] = quad - interpolate(self.samples, self.keys, i)
+
+
+def read_ocr(max_width=None, *, dense=False):
+    from rapidocr import RapidOCR
+    params = {"EngineConfig.onnxruntime.intra_op_num_threads": 4,
+              "EngineConfig.onnxruntime.inter_op_num_threads": 1}
+    if dense:
+        params.update({"Global.use_cls": False, "Det.limit_side_len": 448})
+    engine = RapidOCR(params=params)
+
+    def detect(frame):
+        h, w = frame.shape[:2]
+        if max_width and w > max_width:
+            frame = cv2.resize(frame, (max_width, max(1, round(h*max_width/w))), interpolation=cv2.INTER_AREA)
+        scale = np.float32([w/frame.shape[1], h/frame.shape[0]])
+        result = engine(frame)
+        if result.boxes is None or result.txts is None:
+            return []
+        return [(text.strip(), np.asarray(points, np.float32)*scale) for points, text, score
+                in zip(result.boxes, result.txts, result.scores)
+                if text.strip() and score >= 0.5 and cv2.contourArea(np.float32(points)) >= 20]
+    return detect
+
+
+def _motion(prev, gray, tracks):
+    """Track character features together in one optical-flow pass per frame."""
+    groups = []
+    for t in tracks:
+        q = t.samples[t.end]
+        x, y, w, h = cv2.boundingRect(q)
+        left, top = max(0, x), max(0, y)
+        if min(w, h) < 4 or x+w <= left or y+h <= top:
+            continue
+        patch = prev[top:y+h, left:x+w]
+        if not patch.size:
+            continue
+        inside = np.zeros(patch.shape, np.uint8)
+        cv2.fillConvexPoly(inside, np.rint(q-[left,top]).astype(np.int32), 255)
+        points = cv2.goodFeaturesToTrack(patch, 32, 0.02, 3, mask=inside)
+        if points is not None and len(points) >= 3:
+            groups.append((t, points.reshape(-1, 2) + np.float32([left, top])))
+    if not groups:
+        return {}
+    points = np.vstack([p for _, p in groups])
+    moved, ok, err = cv2.calcOpticalFlowPyrLK(prev, gray, points, None, winSize=(19,19), maxLevel=3)
+    good = (ok.ravel() == 1) & (err.ravel() < 28)
+    predictions = {}
+    index = 0
+    for t, old in groups:
+        sl = slice(index, index+len(old))
+        index += len(old)
+        valid = good[sl]
+        if valid.sum() < max(3, len(old)*0.35):
+            continue
+        matrix, inliers = cv2.estimateAffinePartial2D(old[valid], moved[sl][valid], ransacReprojThreshold=2)
+        if matrix is None or inliers.sum() < max(3, valid.sum()*0.55):
+            continue
+        if 0.7 < np.linalg.norm(matrix[:, 0]) < 1.4:
+            predictions[t] = cv2.transform(t.samples[t.end][None], matrix)[0]
+    return predictions
+
+
+def ambiguous_glyph(text):
+    """An isolated OCR glyph may be an emblem or another non-text object."""
+    return sum(c.isalnum() for c in text)<2
+
+
+def is_chinese(text):
+    return bool(re.search(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]", text))
+
+
+def logo_corner(q, shape):
+    h,w = shape[:2]
+    return q[:,0].max() < w*0.285 and q[:,1].mean() < h*0.1
+
+
+def _trace(images, anchors, stop):
+    """Propagate a set of OCR corners up to the next anchor, stopping on lost features."""
+    paths = {t: [q] for t, q in anchors.items()}
+    proxies = {Track(t.text, {0: q}): t for t, q in anchors.items()}
+    for a, b in zip(images, images[1:]):
+        if not proxies:
+            break
+        check_stop(stop)
+        moves = _motion(a, b, proxies)
+        proxies = {p: proxies[p] for p in moves}
+        for proxy, q in moves.items():
+            proxy.samples[0] = q
+            paths[proxies[proxy]].append(q)
+    return paths
+
+
+def scan_motion(frames, detect, step=6, stop=None, progress=None, count=None, repair=None, *, cuts=None):
+    """Buffer only one interval. Track new detections backwards as well as forwards."""
+    tracks, active, images = [], [], []
+    colors = []
+    prev = None
+    last = -1
+    for i, frame in enumerate(frames):
+        check_stop(stop)
+        h, w = frame.shape[:2]
+        size = (min(960, w), max(1, round(h*min(960,w)/w)))
+        scale = np.float32([w/size[0], h/size[1]])
+        small = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+        thumb = cv2.resize(small, (64,36), interpolation=cv2.INTER_AREA)
+        cut = prev is None or cv2.absdiff(thumb, prev).mean() > 45
+        prev = thumb
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        if cut:
+            if cuts is not None:
+                cuts.add(i)
+            if active and len(images)>1:
+                paths = _trace(images, {t:t.samples[last]/scale for t in active}, stop)
+                for t, path in paths.items():
+                    for k,q in enumerate(path[1:],1):
+                        t.add(last+k,q*scale)
+            images, active, colors = [], [], []
+        images.append(gray)
+        if repair:
+            colors.append(small)
+        if not cut and i%step and i != count-1:
+            continue
+        found = detect(i,frame)
+        forward = _trace(images, {t:t.samples[last]/scale for t in active}, stop)
+        predicted = {t:p[-1]*scale for t,p in forward.items() if len(p)==len(images)}
+        assigned = _match(active, predicted, found)
+        new = []
+        for idx,(text,q) in enumerate(found):
+            t = assigned.get(idx)
+            if t is None:
+                t = Track(text, {i:q})
+                tracks.append(t)
+            new.append(t)
+        backward = _trace(images[::-1], {t:q/scale for t,(_,q) in zip(new,found)}, stop)
+        for t,path in forward.items():
+            if t in backward:
+                continue
+            for k,q in enumerate(path[1:len(images)-1],1):
+                t.add(last+k,q*scale)
+        for t,(_,q) in zip(new,found):
+            back = backward[t]
+            if t in forward:
+                path = forward[t]
+                for k in range(1,i-last):
+                    j = i-last-k
+                    if k<len(path) and j<len(back):
+                        pos = (path[k]*j + back[j]*k)/(k+j)
+                    elif k<len(path):
+                        pos = path[k]
+                    elif j<len(back):
+                        pos = back[j]
+                    else:
+                        continue
+                    t.add(last+k,pos*scale)
+                t.add(i,q)
+            else:
+                for j,pos in enumerate(back[1:len(images)-1],1):
+                    # A changed price or caption must never share a frame with its predecessor.
+                    if any(old.end >= i-j and cv2.pointPolygonTest(old.samples[i-j],
+                           tuple(map(float, pos.mean(0)*scale)), False)>=0 for old in active
+                           if i-j in old.samples):
+                        break
+                    t.samples[i-j] = pos*scale
+                t.keys = sorted(t.samples)
+                t.start = t.keys[0]
+        if repair and active and new and len(images)>2:
+            repair(last,colors,scale,forward,backward,tracks)
+        active, images, last = new, [gray], i
+        colors = [small] if repair else []
+        if progress:
+            progress(i+1,len(tracks))
+    return tracks
+
+
+def _match(active, predicted, detections):
+    pairs = []
+    for t in active:
+        q = predicted.get(t, t.samples[t.end])
+        center = q.mean(axis=0)
+        size = np.maximum(np.ptp(q, axis=0), 1)
+        for idx, (text, points) in enumerate(detections):
+            delta = np.linalg.norm((points.mean(axis=0) - center) / size)
+            if delta > 0.85:
+                continue
+            if re.findall(r"\d+",text) != re.findall(r"\d+",t.text):
+                continue
+            if text != t.text and (min(len(text), len(t.text)) < 5 or
+                                   SequenceMatcher(None, text, t.text).ratio() < 0.86):
+                continue
+            pairs.append((delta, idx, t))
+    assigned = {}
+    used = set()
+    for _, idx, t in sorted(pairs, key=lambda p: p[0]):
+        if idx not in assigned and t not in used:
+            assigned[idx] = t
+            used.add(t)
+    return assigned
+
+
+def track_frames(frames, detect, step=5, stop=None, progress=None, count=None):
+    count = count or (len(frames) if hasattr(frames, "__len__") else 0)
+    tracks, active = [], []
+    prev = thumb = None
+    last_seen = {}
+    for i, frame in enumerate(frames):
+        check_stop(stop)
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        small = cv2.resize(frame, (64, 36), interpolation=cv2.INTER_AREA)
+        cut = thumb is None or cv2.absdiff(thumb, small).mean() > 45
+        if cut:
+            active = []
+        predictions = _motion(prev, gray, active) if active else {}
+        if cut or i == count-1 or i % step == 0 or len(predictions) < len(active):
+            found = detect(frame)
+            check_stop(stop)
+            assigned = _match(active, predictions, found)
+            updated = []
+            for idx, (text, q) in enumerate(found):
+                t = assigned.get(idx)
+                if t is None:
+                    t = Track(text, {i: q})
+                    tracks.append(t)
+                else:
+                    t.add(i, q)
+                last_seen[t] = i
+                updated.append(t)
+            # Bridge a short OCR dropout only while the same features are still visible.
+            for t, q in predictions.items():
+                if t not in updated and i-last_seen[t] <= step and not any(
+                    cv2.pointPolygonTest(p, tuple(map(float, q.mean(axis=0))), False) >= 0 for _, p in found
+                ):
+                    t.add(i, q)
+                    updated.append(t)
+            active = updated
+        else:
+            for t, q in predictions.items():
+                t.add(i, q)
+        if progress:
+            progress(i+1, len(tracks))
+        prev, thumb = gray, small
+    return tracks
+
+
+def _dimensions(quad):
+    edges = np.linalg.norm(np.roll(quad, -1, axis=0) - quad, axis=1)
+    return max(2, round(float(edges[::2].mean()))), max(2, round(float(edges[1::2].mean())))
+
+
+FACES = {"bold":"segoeuib.ttf","regular":"segoeui.ttf","serif":"timesbd.ttf",
+         "narrow":"arialnb.ttf","mono":"consolab.ttf","arial":"arialbd.ttf"}
+
+
+def sample_ink(frame,q):
+    sample = sample_strokes(frame,q)
+    return sample[0] if sample is not None else None
+
+
+def sample_strokes(frame,q):
+    """Estimate a dominant stroke colour relative to the border of a rectified text patch."""
+    w,h = _dimensions(q)
+    if min(w,h)<6:
+        return None
+    w,h = min(768,w),min(240,h)
+    mat = cv2.getPerspectiveTransform(np.float32(q),np.float32([[0,0],[w-1,0],[w-1,h-1],[0,h-1]]))
+    patch = cv2.warpPerspective(frame,mat,(w,h),borderMode=cv2.BORDER_REPLICATE)
+    rim = np.concatenate([patch[0],patch[-1],patch[:,0],patch[:,-1]])
+    bg = np.median(rim,axis=0)
+    pixels = patch.reshape(-1,3).astype(np.int32)
+    delta = np.linalg.norm(pixels-bg,axis=1)
+    ink = pixels[delta>=max(48,np.percentile(delta,82))]
+    if len(ink)<max(6,w*h*.01):
+        return None
+    bins = (ink//32) @ np.array([64,8,1])
+    mode = np.bincount(bins).argmax()
+    colour = np.median(ink[bins==mode],axis=0)
+    # A thick black outline can dominate the contrast histogram. Look for
+    # saturated fill next to it, excluding the surrounding sign/map colour.
+    if colour.max()<72:
+        gray = cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY)
+        near_dark = cv2.dilate((gray<62).astype(np.uint8),np.ones((9,9),np.uint8))
+        fill = ((near_dark.ravel()>0) & (delta>90) &
+                (pixels.max(axis=1)>174) & (np.ptp(pixels,axis=1)>104))
+        if fill.sum()>=max(12,w*h*.025):
+            candidates = pixels[fill]
+            center = np.median(candidates,axis=0)
+            coherent = candidates[np.linalg.norm(candidates-center,axis=1)<48]
+            if len(coherent)>=len(candidates)*.6:
+                colour = np.median(coherent,axis=0)
+    return colour[::-1].astype(np.uint8), float(np.linalg.norm(colour-bg))
+
+
+def set_ink(t,rgb):
+    t.ink = "#%02x%02x%02x"%tuple(rgb)
+    t.light = bool(np.dot(rgb,[.299,.587,.114])>125)
+
+
+@lru_cache(maxsize=128)
+def _font(size,face="bold"):
+    for name in (FACES.get(face,"segoeuib.ttf"), "arialbd.ttf", "DejaVuSans-Bold.ttf"):
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    raise RuntimeError("Thiếu phông chữ hỗ trợ tiếng Việt.")
+
+
+@lru_cache(maxsize=64)
+def _lettering(text, w, h, light,face="bold",ink="",outline=True):
+    layer = Image.new("RGBA", (w, h))
+    draw = ImageDraw.Draw(layer)
+    # A changing bounding box must never choose a new line break.
+    caption = text.strip().replace(" | ","\n")
+    best = None
+    lo, hi = 2, min(512, h*2)
+    while lo <= hi:
+        size = (lo+hi)//2
+        font = _font(size,face)
+        stroke = max(1, size//20) if outline else 0
+        bounds = draw.multiline_textbbox((0,0), caption, font, spacing=1, align="center", stroke_width=stroke)
+        x, y, right, bottom = bounds
+        if right-x <= w and bottom-y <= h:
+            best = font, stroke, ((w-right-x)/2, (h-bottom-y)/2)
+            lo = size+1
+        else:
+            hi = size-1
+    if best is None:
+        raise ValueError("Bản dịch quá dài cho vùng chữ. Hãy rút gọn hoặc mở rộng khung.")
+    font, stroke, position = best
+    fg, bg = ("white", "black") if light else ("black", "white")
+    draw.multiline_text(position, caption, fill=ink or fg, font=font, align="center", spacing=1,
+                        stroke_width=stroke, stroke_fill=bg)
+    return np.asarray(layer)
+
+
+def _paste(frame, q, text, light, style="plain", opacity=1.0, *, track=None):
+    x, y, w, h = cv2.boundingRect(q)
+    x0, y0 = max(x,0), max(y,0)
+    if x+w <= x0 or y+h <= y0:
+        return
+    patch = frame[y0:y+h, x0:x+w]
+    if not patch.size:
+        return
+    qw, qh = _dimensions(q)
+    options = ()
+    if track is not None:
+        options = (track.face,track.ink,track.outline)
+        # Keep the glyph raster constant through minor changes in OCR dimensions.
+        ref = track.quad((track.start+track.end)//2)
+        rw,rh = _dimensions(ref)
+        if style=="vertical":
+            rw,rh = rh,rw
+        if .8<qw/rw<1.25 and .8<qh/rh<1.25:
+            qw,qh = rw,rh
+    # Supersample small captions; bound the cache for large titles.
+    scale = min(2, 1280/qw, 300/qh)
+    width, height = max(2, round(qw*scale)), max(2, round(qh*scale))
+    # Only glyphs and their optional strokes may cover the restored scene.
+    if style=="tag":
+        q = (q-q.mean(0))*.78+q.mean(0)
+        width,height = max(2,round(width*.78)),max(2,round(height*.78))
+    rgba = _lettering(text,width,height,light,*options)
+    src = np.float32([[0,0],[width-1,0],[width-1,height-1],[0,height-1]])
+    mat = cv2.getPerspectiveTransform(src, q - np.float32([x0,y0]))
+    layer = cv2.warpPerspective(rgba, mat, (patch.shape[1], patch.shape[0]))
+    alpha = layer[..., 3:4].astype(np.float32)*(opacity/255)
+    if style=="gold":
+        # Preserve opaque dark foreground silhouettes crossing bright signs.
+        dark = cv2.inRange(patch,(0,0,0),(20,15,15))
+        if cv2.countNonZero(dark)<dark.size*.35:
+            alpha[cv2.morphologyEx(dark,cv2.MORPH_OPEN,np.ones((5,5),np.uint8))>0] = 0
+    patch[:] = np.rint(layer[..., 2::-1]*alpha + patch*(1-alpha)).astype(np.uint8)
+
+
+def caption_opacity(t,index):
+    duration = max(1,(t.end-t.start+1)//4)
+    opacity = 1.
+    if t.style in ("fade","dissolve"):
+        opacity = min(opacity,(index-t.start+1)/min(t.fade_in or 14,duration))
+    if t.style in ("fadeout","dissolve"):
+        opacity = min(opacity,(t.end-index+1)/min(t.fade_out or 14,duration))
+    return opacity
+
+
+def _draw_translations(out,pending,index,original):
+    for t,q in pending:
+        if t.action=="replace":
+            if t.start<index<t.end and index not in t.corrections:
+                prev,nxt = t.quad(index-1),t.quad(index+1)
+                if max(np.abs(prev-q).max(),np.abs(nxt-q).max()) < min(_dimensions(q))*.22:
+                    q = (prev+2*q+nxt)*.25
+            if t.style=="vertical":
+                q = np.roll(q,-1,axis=0)
+            opacity = caption_opacity(t,index)
+            _paste(out,q,t.vi.strip(),t.light,t.style,opacity,track=t)
+    for t,q in pending:
+        if t.action=="protect":
+            mask = np.zeros(out.shape[:2],np.uint8)
+            cv2.fillConvexPoly(mask,np.rint(q).astype(np.int32),255)
+            cv2.copyTo(original,mask,out)
+    return out
+
+
+def render(frame, tracks, index, lama=None, *, overlay_only=False):
+    pending = []
+    for t in tracks:
+        if t.action == "keep" or (overlay_only and t.action=="erase" and not t.touchup):
+            continue
+        q = t.quad(index)
+        if q is None:
+            continue
+        if t.action == "replace" and not t.vi.strip():
+            raise ValueError("Hãy nhập bản dịch cho “" + t.text + "”.")
+        if not cv2.isContourConvex(q) or cv2.contourArea(q) < 6:
+            raise ValueError(f"Vùng chữ bị gập ở khung {index+1}. Hãy chỉnh lại các góc.")
+        pending.append((t, q))
+    if not any(t.action!="protect" for t,_ in pending):
+        return frame
+    if overlay_only and not any(t.touchup for t,_ in pending):
+        return _draw_translations(frame.copy(),pending,index,frame)
+    mask = np.zeros(frame.shape[:2], np.uint8)
+    for t, q in pending:
+        if t.action=="protect" or (overlay_only and not t.touchup):
+            continue
+        cv2.fillConvexPoly(mask, np.rint(q).astype(np.int32), 255)
+    mask = cv2.dilate(mask, np.ones((5,5), np.uint8))
+    for t,q in pending:
+        if t.action=="protect":
+            cv2.fillConvexPoly(mask,np.rint(q).astype(np.int32),0)
+    # Restrict reconstruction to the selected quadrilaterals, including a small stroke margin.
+    out = frame.copy()
+    gap = getattr(lama, "group_gap", 0)
+    groups = cv2.dilate(mask, np.ones((gap,gap),np.uint8)) if gap else mask
+    contours, _ = cv2.findContours(groups, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for contour in contours:
+        x,y,w,h = cv2.boundingRect(contour)
+        pad = 96 if lama else 12
+        roi = np.s_[max(0,y-pad):y+h+pad, max(0,x-pad):x+w+pad]
+        region = frame[roi]
+        part = mask[roi]
+        if lama:
+            clean = lama.inpaint(region, part)
+        elif overlay_only and region.shape[0]*region.shape[1]>80000:
+            scale = (80000/(region.shape[0]*region.shape[1]))**.5
+            small = cv2.resize(region,None,fx=scale,fy=scale,interpolation=cv2.INTER_AREA)
+            holes = cv2.resize(part,small.shape[1::-1],interpolation=cv2.INTER_AREA)
+            clean = cv2.resize(cv2.inpaint(small,holes,3,cv2.INPAINT_NS),region.shape[1::-1],
+                               interpolation=cv2.INTER_CUBIC)
+        else:
+            clean = cv2.inpaint(region, part, 3, cv2.INPAINT_NS)
+        cv2.copyTo(clean, part, out[roi])
+    return _draw_translations(out,pending,index,frame)

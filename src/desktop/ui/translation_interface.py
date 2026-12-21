@@ -7,23 +7,22 @@ Tích hợp nạp Video / Phụ đề, Trình phát Video Preview, Trích phụ 
 from __future__ import annotations
 
 import os
-import cv2
 import json
 import threading
 from pathlib import Path
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QTableWidgetItem,
-    QHeaderView, QFileDialog
+    QHeaderView, QAbstractItemView
 )
-from PySide6.QtCore import Qt, Signal, Slot, QThread
+from PySide6.QtCore import Qt, Signal, Slot, QSaveFile, QIODevice
 from qfluentwidgets import (
     CardWidget, PushButton, ComboBox, EditableComboBox, TableWidget, TitleLabel,
     BodyLabel, InfoBar, FluentIcon, ProgressBar, PrimaryPushButton, LineEdit,
-    PasswordLineEdit, CaptionLabel, SubtitleLabel
+    PasswordLineEdit, CheckBox, CaptionLabel, SubtitleLabel
 )
 
 from src.ai_engines.translator import SubtitleTranslator, parse_srt, blocks_to_srt, SubtitleBlock, fetch_accessible_models
-from src.core.tools.subtitle_exporter import frame_to_timestamp_srt
+from src.ai_engines.translator import blocks_to_bilingual_srt
 from src.core.tools.folder_memory import FolderMemoryDialog
 
 # File cấu hình lưu API Settings người dùng
@@ -250,7 +249,7 @@ PROVIDERS_INFO = {
 
 class TranslationInterface(QWidget):
     """
-    Giao diện Chuyên biệt cho Dịch Phụ Đề SRT & Trích xuất Video.
+    Giao diện Chuyên biệt cho Dịch phụ đề SRT & Trích xuất Video.
     """
     progress_signal = Signal(float, str)
     finished_signal = Signal(bool, str)
@@ -261,7 +260,8 @@ class TranslationInterface(QWidget):
         self.setObjectName("TranslationInterface")
         self.current_srt_path = None
         self.current_video_path = None
-        self.batch_folder = None
+        self._is_stopped = False
+        self._is_paused = False
         self.subtitle_blocks: list[SubtitleBlock] = []
         self._is_translating = False
         self._is_updating_provider = False
@@ -271,6 +271,7 @@ class TranslationInterface(QWidget):
         self.api_key_verified: bool = False
 
         self._init_ui()
+        self._edit_triggers = self.table.editTriggers()
         self._load_saved_api_config()
         self._connect_signals()
 
@@ -286,13 +287,14 @@ class TranslationInterface(QWidget):
         title_layout = QVBoxLayout(title_card)
         title_layout.setContentsMargins(16, 14, 16, 14)
 
-        header_title = TitleLabel("Dịch Phụ Đề", self)
-        header_desc = CaptionLabel(
-            "Công cụ chuyên biệt dịch phụ đề SRT/VTT/ASS. Hỗ trợ dịch tự động bằng các mô hình AI.", self
+        header_title = TitleLabel("Dịch phụ đề", self)
+        self.source_label = CaptionLabel(
+            "Chọn hoặc thả tệp SRT, VTT, ASS vào đây để bắt đầu.", self
         )
-        header_desc.setWordWrap(True)
+        self.source_label.setTextFormat(Qt.PlainText)
+        self.source_label.setWordWrap(True)
         title_layout.addWidget(header_title)
-        title_layout.addWidget(header_desc)
+        title_layout.addWidget(self.source_label)
         main_layout.addWidget(title_card)
 
         # -------------------------------------------------------------
@@ -304,7 +306,7 @@ class TranslationInterface(QWidget):
         control_layout.setSpacing(12)
 
         # Row 0: Select File
-        self.file_button = PushButton("Chọn tệp Phụ đề", self)
+        self.file_button = PushButton("Chọn tệp phụ đề", self)
         self.file_button.setIcon(FluentIcon.FOLDER)
         control_layout.addWidget(self.file_button, 0, 0, 1, 2)
 
@@ -422,14 +424,24 @@ class TranslationInterface(QWidget):
 
         # Search Bar
         filter_layout = QHBoxLayout()
-        filter_layout.addWidget(BodyLabel("Tìm kiếm câu phụ đề:"))
         self.search_edit = LineEdit(self)
-        self.search_edit.setPlaceholderText("Nhập từ khóa cần lọc...")
-        filter_layout.addWidget(self.search_edit)
+        self.search_edit.setPlaceholderText("Tìm trong câu gốc và bản dịch")
+        self.search_edit.setClearButtonEnabled(True)
+        filter_layout.addWidget(self.search_edit, 1)
+        self.only_missing = CheckBox("Chỉ hiện câu trống", self)
+        self.only_missing.setToolTip("Khi lưu, tất cả các câu đều được xuất.")
+        filter_layout.addWidget(self.only_missing)
+        self.result_count = CaptionLabel("Chưa có phụ đề", self)
+        filter_layout.addWidget(self.result_count)
+        self.keep_existing = CheckBox("Giữ bản dịch đã có", self)
+        self.keep_existing.setChecked(True)
+        self.keep_existing.setToolTip("Bỏ chọn để dịch lại toàn bộ tệp, kể cả các câu đã sửa tay.")
+        filter_layout.addWidget(self.keep_existing)
         table_layout.addLayout(filter_layout)
 
         # Table Widget
         self.table = TableWidget(self)
+        self.table.verticalHeader().hide()
         self.table.setColumnCount(4)
         self.table.setHorizontalHeaderLabels([
             "STT", "Mốc thời gian", "Văn bản gốc", "Văn bản dịch (Nhấp đúp để sửa)"
@@ -467,7 +479,7 @@ class TranslationInterface(QWidget):
         self.stop_btn.setVisible(False)
         export_layout.addWidget(self.stop_btn)
 
-        self.export_srt_button = PushButton("Lưu tệp phụ đề dịch", self)
+        self.export_srt_button = PushButton("Lưu bản dịch", self)
         self.export_srt_button.setIcon(FluentIcon.SAVE)
         self.export_srt_button.setEnabled(False)
         export_layout.addWidget(self.export_srt_button)
@@ -477,7 +489,7 @@ class TranslationInterface(QWidget):
         self.export_bilingual_srt_button.setEnabled(False)
         export_layout.addWidget(self.export_bilingual_srt_button)
 
-        self.send_to_tts_button = PrimaryPushButton("Chuyển Sang Lồng Tiếng", self)
+        self.send_to_tts_button = PrimaryPushButton("Chuyển sang lồng tiếng", self)
         self.send_to_tts_button.setIcon(FluentIcon.MICROPHONE)
         self.send_to_tts_button.setEnabled(False)
         export_layout.addWidget(self.send_to_tts_button)
@@ -492,39 +504,33 @@ class TranslationInterface(QWidget):
                 child.contentLabel.setWordWrap(True)
                 child.titleLabel.setWordWrap(True)
 
-    def dragEnterEvent(self, event):
+    def _dropped_subtitle(self, event, *, require_file=False):
         mime = event.mimeData()
-        if mime and hasattr(mime, 'hasUrls') and mime.hasUrls():
-            for url in mime.urls():
-                p = os.path.abspath(os.path.normpath(url.toLocalFile())) if url.toLocalFile() else ""
-                if p and p.lower().endswith(('.srt', '.vtt', '.ass', '.txt')):
-                    event.acceptProposedAction()
-                    return
-        super().dragEnterEvent(event)
+        if self._is_translating or not mime or not mime.hasUrls():
+            return None
+        for url in mime.urls():
+            path = Path(url.toLocalFile())
+            if path.suffix.lower() in {".srt", ".vtt", ".ass", ".txt"}:
+                if not require_file or path.is_file():
+                    return str(path.absolute())
+        return None
+
+    def dragEnterEvent(self, event):
+        if self._dropped_subtitle(event):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
 
     def dragMoveEvent(self, event):
-        mime = event.mimeData()
-        if mime and hasattr(mime, 'hasUrls') and mime.hasUrls():
-            for url in mime.urls():
-                p = os.path.abspath(os.path.normpath(url.toLocalFile())) if url.toLocalFile() else ""
-                if p and p.lower().endswith(('.srt', '.vtt', '.ass', '.txt')):
-                    event.acceptProposedAction()
-                    return
-        super().dragMoveEvent(event)
+        self.dragEnterEvent(event)
 
     def dropEvent(self, event):
-        if getattr(self, "_is_translating", False):
+        path = self._dropped_subtitle(event, require_file=True)
+        if path:
+            self.load_subtitle_file(path)
+            event.acceptProposedAction()
+        else:
             event.ignore()
-            return
-        mime = event.mimeData()
-        if mime and hasattr(mime, 'hasUrls') and mime.hasUrls():
-            for url in mime.urls():
-                p = os.path.abspath(os.path.normpath(url.toLocalFile())) if url.toLocalFile() else ""
-                if p and p.lower().endswith(('.srt', '.vtt', '.ass', '.txt')) and os.path.isfile(p):
-                    self.load_subtitle_file(p)
-                    event.acceptProposedAction()
-                    return
-        super().dropEvent(event)
 
     def _connect_signals(self):
         self.file_button.clicked.connect(self._open_single_file)
@@ -547,7 +553,7 @@ class TranslationInterface(QWidget):
         self.stop_btn.clicked.connect(self._stop_translation)
         self.search_edit.textChanged.connect(self._filter_table)
         self.table.cellChanged.connect(self._on_table_cell_changed)
-        self.table.itemSelectionChanged.connect(self._on_table_row_selected)
+        self.only_missing.toggled.connect(lambda: self._filter_table(self.search_edit.text()))
         self.export_srt_button.clicked.connect(self._export_srt)
         self.export_bilingual_srt_button.clicked.connect(self._export_bilingual_srt)
         self.send_to_tts_button.clicked.connect(self._send_to_omnivoice)
@@ -750,12 +756,15 @@ class TranslationInterface(QWidget):
         self.api_key_verified = False
         provider_keys = list(PROVIDERS_INFO.keys())
         curr_idx = self.provider_combo.currentIndex()
+        curr_p_key = ""
         if 0 <= curr_idx < len(provider_keys):
             curr_p_key = provider_keys[curr_idx]
             if PROVIDERS_INFO.get(curr_p_key, {}).get("is_local"):
                 return
 
         key = key_text.strip()
+        if curr_p_key == "Custom Endpoint":
+            return
         detected_provider = self._detect_provider_from_key(key)
 
         if not detected_provider:
@@ -771,32 +780,60 @@ class TranslationInterface(QWidget):
                 self.provider_combo.setCurrentIndex(idx)
             else:
                 from PySide6.QtCore import QTimer
-                self._debounce_timer = QTimer(self)
-                self._debounce_timer.setSingleShot(True)
-                self._debounce_timer.timeout.connect(
-                    lambda: self._start_async_fetch_models(detected_provider, key, show_toast=False)
-                )
+                self._pending_debounce_fetch = (detected_provider, key)
+                if getattr(self, "_debounce_timer", None) is None:
+                    self._debounce_timer = QTimer(self)
+                    self._debounce_timer.setSingleShot(True)
+                    self._debounce_timer.timeout.connect(
+                        lambda: self._start_async_fetch_models(*self._pending_debounce_fetch, show_toast=False)
+                        if getattr(self, "_pending_debounce_fetch", None) else None
+                    )
                 self._debounce_timer.start(500)
 
     def _open_single_file(self):
         filepath, _ = FolderMemoryDialog.getOpenFileName(
             self,
-            "Chọn tệp Phụ đề",
+            "Chọn tệp phụ đề",
             filter_str="Tệp Phụ đề (*.srt *.vtt *.ass);;Tất cả tệp (*)",
             category="subtitle"
         )
         if filepath:
             self.load_subtitle_file(filepath)
 
-    def load_subtitle_file(self, filepath: str):
+    def load_subtitle_file(self, filepath: str, video_path: str | None = None):
         """Nạp trực tiếp tệp phụ đề từ đường dẫn"""
+        if self._is_translating:
+            InfoBar.warning("Đang dịch", "Hãy dừng dịch trước khi mở tệp khác.", parent=self)
+            return
         if not filepath or not os.path.exists(filepath):
             return
         try:
-            content = Path(filepath).read_text(encoding="utf-8", errors="ignore")
-            self.subtitle_blocks = parse_srt(content)
+            content = SubtitleTranslator._read_text_with_fallback(Path(filepath))
+            blocks = parse_srt(content)
+            if not blocks:
+                InfoBar.warning(
+                    "Không thể nạp phụ đề",
+                    f"Không tìm thấy câu phụ đề có mốc thời gian trong {os.path.basename(filepath)}. "
+                    "Hãy kiểm tra nội dung và định dạng tệp.",
+                    parent=self,
+                    duration=5000,
+                )
+                return
+
+            self.subtitle_blocks = blocks
             self.current_srt_path = filepath
+            self.current_video_path = video_path if video_path and os.path.isfile(video_path) else None
+            caption = Path(filepath).name
+            if self.current_video_path:
+                caption += f"  ·  Video gốc: {Path(self.current_video_path).name}"
+            self.source_label.setText(caption)
+            self.source_label.setToolTip(str(filepath))
+            self.search_edit.clear()
+            self.only_missing.setChecked(False)
+            self.keep_existing.setChecked(True)
             self._populate_table(self.subtitle_blocks)
+            self.progress_bar.setValue(0)
+            self.status_label.setText("Sẵn sàng.")
             InfoBar.success(
                 "Đã nạp tệp phụ đề",
                 f"Tệp {os.path.basename(filepath)} ({len(self.subtitle_blocks)} câu)",
@@ -806,9 +843,22 @@ class TranslationInterface(QWidget):
         except Exception as e:
             InfoBar.error("Lỗi nạp phụ đề", str(e), parent=self, duration=3500)
 
-    def _on_table_row_selected(self):
-        """(Không còn dùng để seek video vì đã tách module)"""
-        pass
+    def _sync_actions(self):
+        idle = not self._is_translating
+        for widget in (self.file_button, self.keep_existing, self.engine_combo, self.src_lang_combo,
+                       self.tgt_lang_combo, self.btn_toggle_api, self.api_config_card):
+            widget.setEnabled(idle)
+        self.setAcceptDrops(idle)
+        self.table.setEditTriggers(self._edit_triggers if idle else QAbstractItemView.NoEditTriggers)
+        for button in (self.translate_btn, self.export_srt_button, self.export_bilingual_srt_button,
+                       self.send_to_tts_button):
+            button.setEnabled(idle and bool(self.subtitle_blocks))
+            if button is not self.translate_btn:
+                button.setVisible(idle)
+
+    @staticmethod
+    def _has_translation(block):
+        return isinstance(block.translated_text, str) and bool(block.translated_text.strip())
 
     def _populate_table(self, blocks: list[SubtitleBlock]):
         self.table.blockSignals(True)
@@ -831,35 +881,42 @@ class TranslationInterface(QWidget):
             self.table.setItem(row, 3, item_trans)
         self.table.blockSignals(False)
         
-        has_data = len(blocks) > 0
-        if hasattr(self, 'translate_btn'):
-            self.translate_btn.setEnabled(has_data)
-        if hasattr(self, 'export_srt_button'):
-            self.export_srt_button.setEnabled(has_data)
-        if hasattr(self, 'export_bilingual_srt_button'):
-            self.export_bilingual_srt_button.setEnabled(has_data)
-        if hasattr(self, 'send_to_tts_button'):
-            self.send_to_tts_button.setEnabled(has_data)
+        self._sync_actions()
+        self._filter_table(self.search_edit.text())
 
     def _filter_table(self, query: str):
-        query = query.lower().strip()
-        for row in range(self.table.rowCount()):
-            orig = self.table.item(row, 2).text().lower() if self.table.item(row, 2) else ""
-            trans = self.table.item(row, 3).text().lower() if self.table.item(row, 3) else ""
-            match = (query in orig) or (query in trans)
-            self.table.setRowHidden(row, not match if query else False)
+        query = query.casefold().strip()
+        only_missing = self.only_missing.isChecked()
+        visible = missing = 0
+        for row, block in enumerate(self.subtitle_blocks):
+            blank = not self._has_translation(block)
+            missing += blank
+            match = not query or query in block.text.casefold() or (
+                not blank and query in block.translated_text.casefold())
+            show = match and (blank or not only_missing)
+            if self.table.isRowHidden(row) == show:
+                self.table.setRowHidden(row, not show)
+            visible += show
+        self.result_count.setText(f"Hiện {visible}/{len(self.subtitle_blocks)} · Còn {missing} câu trống")
 
     def _on_table_cell_changed(self, row: int, column: int):
         if column == 3 and 0 <= row < len(self.subtitle_blocks):
             new_text = self.table.item(row, 3).text()
-            self.subtitle_blocks[row].translated_text = new_text
+            self.subtitle_blocks[row].translated_text = new_text if new_text.strip() else ""
+            self._filter_table(self.search_edit.text())
 
     def _start_translation(self):
         if self._is_translating:
             return
 
-        if not self.subtitle_blocks and not self.current_srt_path:
+        if not self.subtitle_blocks:
             InfoBar.warning("Cảnh báo", "Vui lòng mở tệp phụ đề trước khi dịch!", parent=self, duration=3000)
+            return
+
+        keep = self.keep_existing.isChecked()
+        pending = [b for b in self.subtitle_blocks if not keep or not self._has_translation(b)]
+        if not pending:
+            InfoBar.info("Không còn câu trống", "Bỏ chọn “Giữ bản dịch đã có” để dịch lại toàn bộ.", parent=self)
             return
 
         src_selected = self.src_lang_combo.currentText()
@@ -908,9 +965,8 @@ class TranslationInterface(QWidget):
         self._is_translating = True
         self._is_paused = False
         self._is_stopped = False
-        self.file_button.setEnabled(False)
-        self._populate_table(self.subtitle_blocks)
-        self.translate_btn.setEnabled(False)
+        self._sync_actions()
+        self.status_label.setText(f"Đang dịch {len(pending)} câu…")
         self.pause_btn.setVisible(True)
         self.pause_btn.setText("Tạm dừng")
         self.pause_btn.setIcon(FluentIcon.PAUSE)
@@ -943,7 +999,7 @@ class TranslationInterface(QWidget):
                         pass
 
                 translator.translator.translate_blocks(
-                    self.subtitle_blocks,
+                    pending,
                     source_lang=source_lang,
                     target_lang=target_lang,
                     progress_callback=_safe_prog,
@@ -975,14 +1031,15 @@ class TranslationInterface(QWidget):
 
         self.table.blockSignals(True)
         for row, b in enumerate(self.subtitle_blocks):
-            if b.translated_text:
-                item = self.table.item(row, 3)
-                if item and item.text() != b.translated_text:
-                    item.setText(b.translated_text)
+            text = b.translated_text if self._has_translation(b) else ""
+            item = self.table.item(row, 3)
+            if item and item.text() != text:
+                item.setText(text)
         self.table.blockSignals(False)
+        self._filter_table(self.search_edit.text())
 
     def _toggle_pause_translation(self):
-        if not self._is_translating:
+        if not self._is_translating or self._is_stopped:
             return
         self._is_paused = not self._is_paused
         if self._is_paused:
@@ -998,87 +1055,74 @@ class TranslationInterface(QWidget):
         if not self._is_translating:
             return
         self._is_stopped = True
+        self._is_paused = False
+        self.pause_btn.setEnabled(False)
+        self.stop_btn.setEnabled(False)
         self.status_label.setText("Đang dừng dịch thuật...")
 
     @Slot(float, str)
     def _update_progress(self, val: float, msg: str):
-        self.progress_bar.setValue(int(val * 100))
+        if not self._is_translating or self._is_stopped or self._is_paused:
+            return
+        self.progress_bar.setValue(min(99, int(val * 100)))
         self.status_label.setText(msg)
         self._update_table_live()
 
     @Slot(bool, str)
     def _on_translation_finished(self, success: bool, message: str):
-        self._is_translating = False
-        self._is_paused = False
-        self._is_stopped = False
-        self.file_button.setEnabled(True)
-        self.translate_btn.setEnabled(True)
-        self.pause_btn.setVisible(False)
-        self.stop_btn.setVisible(False)
+        stopped = self._is_stopped
+        self._is_translating = self._is_paused = self._is_stopped = False
+        self._update_table_live()
+        self._sync_actions()
+        for button in (self.pause_btn, self.stop_btn):
+            button.setEnabled(True)
+            button.setVisible(False)
 
-        if success:
-            if "dừng dịch" in message.lower():
-                self.status_label.setText("Đã dừng dịch.")
-                InfoBar.warning("Thông báo", message, parent=self, duration=3500)
-            else:
-                self.progress_bar.setValue(100)
-                self.status_label.setText("Hoàn thành dịch thuật!")
-                InfoBar.success("Thành công", "Đã dịch xong toàn bộ tệp phụ đề!", parent=self, duration=3500)
-            self._populate_table(self.subtitle_blocks)
+        if stopped:
+            self.status_label.setText("Đã dừng dịch.")
+        elif success:
+            self.progress_bar.setValue(100)
+            self.status_label.setText("Đã dịch xong.")
         else:
             self.status_label.setText("Lỗi khi dịch.")
-            InfoBar.error("Lỗi Dịch Thuật", message, parent=self, duration=4000)
+            InfoBar.error("Lỗi dịch thuật", message, parent=self, duration=6000)
+        if stopped or not success:
+            self.keep_existing.setChecked(True)
 
     def _export_srt(self):
-        if not self.subtitle_blocks:
-            InfoBar.warning("Cảnh báo", "Không có dữ liệu phụ đề để xuất!", parent=self, duration=2500)
-            return
-
-        default_name = "translated.srt"
-        if self.current_srt_path:
-            p = Path(self.current_srt_path)
-            default_name = f"{p.stem}_translated.srt"
-        elif self.current_video_path:
-            p = Path(self.current_video_path)
-            default_name = f"{p.stem}_translated.srt"
-
-        filepath, _ = FolderMemoryDialog.getSaveFileName(
-            self, "Lưu file phụ đề dịch", default_filename=default_name, filter_str="Phụ đề (*.srt)", category="subtitle"
-        )
-        if filepath:
-            try:
-                content = blocks_to_srt(self.subtitle_blocks, use_translated=True)
-                Path(filepath).write_text(content, encoding="utf-8")
-                InfoBar.success("Đã lưu", f"Đã xuất tệp phụ đề tại: {os.path.basename(filepath)}", parent=self, duration=3000)
-            except Exception as exc:
-                InfoBar.error("Lỗi lưu tệp", f"Không thể ghi tệp phụ đề: {exc}", parent=self, duration=3500)
+        self._save_subtitles(bilingual=False)
 
     def _export_bilingual_srt(self):
-        if not self.subtitle_blocks:
-            InfoBar.warning("Cảnh báo", "Không có dữ liệu phụ đề để xuất!", parent=self, duration=2500)
+        self._save_subtitles(bilingual=True)
+
+    def _save_subtitles(self, bilingual: bool):
+        if self._is_translating or not self.subtitle_blocks:
             return
-
-        default_name = "bilingual.srt"
-        if self.current_srt_path:
-            p = Path(self.current_srt_path)
-            default_name = f"{p.stem}_bilingual.srt"
-        elif self.current_video_path:
-            p = Path(self.current_video_path)
-            default_name = f"{p.stem}_bilingual.srt"
-
+        source = self.current_srt_path or self.current_video_path
+        suffix = "bilingual" if bilingual else "translated"
+        filename = f"{Path(source).stem}_{suffix}.srt" if source else f"{suffix}.srt"
         filepath, _ = FolderMemoryDialog.getSaveFileName(
-            self, "Lưu file phụ đề song ngữ", default_filename=default_name, filter_str="Phụ đề (*.srt)", category="subtitle"
+            self, "Lưu phụ đề song ngữ" if bilingual else "Lưu phụ đề dịch",
+            default_filename=filename, filter_str="Phụ đề (*.srt)", category="subtitle"
         )
-        if filepath:
-            try:
-                from src.ai_engines.translator import blocks_to_bilingual_srt
-                content = blocks_to_bilingual_srt(self.subtitle_blocks)
-                Path(filepath).write_text(content, encoding="utf-8")
-                InfoBar.success("Đã lưu", f"Đã xuất tệp phụ đề song ngữ tại: {os.path.basename(filepath)}", parent=self, duration=3000)
-            except Exception as exc:
-                InfoBar.error("Lỗi lưu tệp", f"Không thể ghi tệp phụ đề song ngữ: {exc}", parent=self, duration=3500)
+        if not filepath:
+            return
+        try:
+            content = (blocks_to_bilingual_srt(self.subtitle_blocks) if bilingual
+                       else blocks_to_srt(self.subtitle_blocks, use_translated=True))
+            data = content.encode("utf-8")
+            output = QSaveFile(str(filepath))
+            if not output.open(QIODevice.OpenModeFlag.WriteOnly):
+                raise OSError(output.errorString())
+            if output.write(data) != len(data) or not output.commit():
+                raise OSError(output.errorString())
+            InfoBar.success("Đã lưu", Path(filepath).name, parent=self, duration=3000)
+        except Exception as exc:
+            InfoBar.error("Lỗi lưu tệp", str(exc), parent=self, duration=3500)
 
     def _send_to_omnivoice(self):
+        if self._is_translating:
+            return
         if not self.subtitle_blocks:
             InfoBar.warning("Cảnh báo", "Chưa có dữ liệu phụ đề để chuyển sang lồng tiếng!", parent=self, duration=2500)
             return
@@ -1128,7 +1172,7 @@ class TranslationInterface(QWidget):
             model_name = self.model_combo.currentText().strip() or getattr(self, "_pending_saved_model_name", "")
             src_label = self.src_lang_combo.currentText().strip()
             tgt_label = self.tgt_lang_combo.currentText().strip()
-            if p_key == "Custom Endpoint" and self.custom_base_url_edit.text().strip():
+            if provider_name == "Custom Endpoint" and self.custom_base_url_edit.text().strip():
                 base_url = self.custom_base_url_edit.text().strip()
             else:
                 base_url = PROVIDERS_INFO.get(provider_name, {}).get("base_url", "")
@@ -1213,11 +1257,11 @@ class TranslationInterface(QWidget):
                 self._is_loading_config = False
 
     def retranslateUi(self):
-        self.file_button.setText("Chọn tệp Phụ đề")
+        self.file_button.setText("Chọn tệp phụ đề")
         self.btn_toggle_api.setText("Cấu hình AI")
         self.translate_btn.setText("Bắt đầu dịch")
         self.btn_verify_key.setText("Xác thực & Nạp Key")
         self.btn_save_config.setText("Lưu Cài Đặt")
-        self.export_srt_button.setText("Lưu tệp phụ đề dịch")
+        self.export_srt_button.setText("Lưu bản dịch")
         self.export_bilingual_srt_button.setText("Lưu phụ đề song ngữ")
-        self.send_to_tts_button.setText("Chuyển Sang Lồng Tiếng")
+        self.send_to_tts_button.setText("Chuyển sang lồng tiếng")

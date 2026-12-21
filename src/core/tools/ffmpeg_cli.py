@@ -1,6 +1,7 @@
 import os
 import shutil
 import stat
+import sys
 
 import platform
 from .common_tools import merge_big_file_if_not_exists
@@ -50,6 +51,22 @@ class FFmpegCLI:
                     return candidate
             except Exception:
                 pass
+
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+        extra_dirs = [
+            os.path.join(repo_root, "backend", "ffmpeg", os.path.basename(ffmpeg_dir)),
+            os.path.join(repo_root, "backend", "ffmpeg"),
+        ]
+        meipass = getattr(sys, "_MEIPASS", "")
+        if meipass:
+            extra_dirs.extend([
+                os.path.join(meipass, "backend", "ffmpeg", os.path.basename(ffmpeg_dir)),
+                os.path.join(meipass, "ffmpeg", os.path.basename(ffmpeg_dir)),
+            ])
+        for d in extra_dirs:
+            cand = os.path.join(d, ffmpeg_exe)
+            if os.path.isfile(cand):
+                return cand
 
         which_ffmpeg = shutil.which("ffmpeg")
         if which_ffmpeg:

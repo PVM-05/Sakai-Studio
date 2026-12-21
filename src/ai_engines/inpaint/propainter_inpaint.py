@@ -77,25 +77,28 @@ def read_mask(mpath, length, size, flow_mask_dilates=8, mask_dilates=5):
     for mask_img in masks_img:
         mask_img = np.array(mask_img.convert('L'))
 
-        # Dilate 8 pixel so that all known pixel is trustworthy
+        # Giãn nở nhanh bằng cv2.dilate thay vì scipy.ndimage.binary_dilation
+        bin_u8 = binary_mask(mask_img).astype(np.uint8)
         if flow_mask_dilates > 0:
-            flow_mask_img = scipy.ndimage.binary_dilation(mask_img, iterations=flow_mask_dilates).astype(np.uint8)
+            k_f = np.ones((flow_mask_dilates * 2 + 1, flow_mask_dilates * 2 + 1), np.uint8)
+            flow_mask_img = (cv2.dilate(bin_u8, k_f, iterations=1) > 0).astype(np.uint8)
         else:
-            flow_mask_img = binary_mask(mask_img).astype(np.uint8)
-        # Close the small holes inside the foreground objects
-        # flow_mask_img = cv2.morphologyEx(flow_mask_img, cv2.MORPH_CLOSE, np.ones((21, 21),np.uint8)).astype(bool)
-        # flow_mask_img = scipy.ndimage.binary_fill_holes(flow_mask_img).astype(np.uint8)
+            flow_mask_img = bin_u8
         flow_masks.append(Image.fromarray(flow_mask_img * 255))
 
         if mask_dilates > 0:
-            mask_img = scipy.ndimage.binary_dilation(mask_img, iterations=mask_dilates).astype(np.uint8)
+            k_m = np.ones((mask_dilates * 2 + 1, mask_dilates * 2 + 1), np.uint8)
+            mask_img = (cv2.dilate(bin_u8, k_m, iterations=1) > 0).astype(np.uint8)
         else:
-            mask_img = binary_mask(mask_img).astype(np.uint8)
+            mask_img = bin_u8
         masks_dilated.append(Image.fromarray(mask_img * 255))
 
-    if len(masks_img) == 1:
+    if len(masks_img) == 1 and length > 1:
         flow_masks = flow_masks * length
         masks_dilated = masks_dilated * length
+    elif 0 < len(flow_masks) < length:
+        flow_masks = flow_masks + [flow_masks[-1]] * (length - len(flow_masks))
+        masks_dilated = masks_dilated + [masks_dilated[-1]] * (length - len(masks_dilated))
 
     return flow_masks, masks_dilated
 
@@ -263,144 +266,161 @@ class PropainterInpaint:
         frames = to_tensors()(frames).unsqueeze(0) * 2 - 1
         flow_masks = to_tensors()(flow_masks).unsqueeze(0)
         masks_dilated = to_tensors()(masks_dilated).unsqueeze(0)
+        # Đảm bảo kích thước không gian chia hết cho 8 để tránh lỗi lệch kích thước trong RecurrentFlowCompleteNet
+        orig_h_p, orig_w_p = frames.shape[-2], frames.shape[-1]
+        pad_h_8 = (8 - (orig_h_p % 8)) % 8
+        pad_w_8 = (8 - (orig_w_p % 8)) % 8
+        if pad_h_8 > 0 or pad_w_8 > 0:
+            frames = torch.nn.functional.pad(frames, (0, pad_w_8, 0, pad_h_8), mode='reflect')
+            flow_masks = torch.nn.functional.pad(flow_masks, (0, pad_w_8, 0, pad_h_8), mode='constant', value=0.0)
+            masks_dilated = torch.nn.functional.pad(masks_dilated, (0, pad_w_8, 0, pad_h_8), mode='constant', value=0.0)
+            h = orig_h_p + pad_h_8
+            w = orig_w_p + pad_w_8
         frames, flow_masks, masks_dilated = frames.to(self.device), flow_masks.to(self.device), masks_dilated.to(
             self.device)
         video_length = frames.size(1)
-        with torch.no_grad():
-            # ---- compute flow ----
-            if frames.size(-1) <= 640:
-                short_clip_len = 12
-            elif frames.size(-1) <= 720:
-                short_clip_len = 8
-            elif frames.size(-1) <= 1280:
-                short_clip_len = 4
-            else:
-                short_clip_len = 2
-
-            # use fp32 for RAFT
-            if frames.size(1) > short_clip_len:
-                gt_flows_f_list, gt_flows_b_list = [], []
-                for f in range(0, video_length, short_clip_len):
-                    end_f = min(video_length, f + short_clip_len)
-                    if f == 0:
-                        flows_f, flows_b = self.fix_raft(frames[:, f:end_f], iters=raft_iters)
-                    else:
-                        flows_f, flows_b = self.fix_raft(frames[:, f - 1:end_f], iters=raft_iters)
-                    gt_flows_f_list.append(flows_f)
-                    gt_flows_b_list.append(flows_b)
-                gt_flows_f = torch.cat(gt_flows_f_list, dim=1)
-                gt_flows_b = torch.cat(gt_flows_b_list, dim=1)
-                gt_flows_bi = (gt_flows_f, gt_flows_b)
-            else:
-                gt_flows_bi = self.fix_raft(frames, iters=raft_iters)
-
-            if self.use_half:
-                frames, flow_masks, masks_dilated = frames.half(), flow_masks.half(), masks_dilated.half()
-                gt_flows_bi = (gt_flows_bi[0].half(), gt_flows_bi[1].half())
-
-            # ---- complete flow ----
-            flow_length = gt_flows_bi[0].size(1)
-            if flow_length > self.sub_video_length:
-                pred_flows_f, pred_flows_b = [], []
-                pad_len = 5
-                for f in range(0, flow_length, self.sub_video_length):
-                    s_f = max(0, f - pad_len)
-                    e_f = min(flow_length, f + self.sub_video_length + pad_len)
-                    pad_len_s = max(0, f) - s_f
-                    pad_len_e = e_f - min(flow_length, f + self.sub_video_length)
-                    pred_flows_bi_sub, _ = self.fix_flow_complete.forward_bidirect_flow(
-                        (gt_flows_bi[0][:, s_f:e_f], gt_flows_bi[1][:, s_f:e_f]),
-                        flow_masks[:, s_f:e_f + 1])
-                    pred_flows_bi_sub = self.fix_flow_complete.combine_flow(
-                        (gt_flows_bi[0][:, s_f:e_f], gt_flows_bi[1][:, s_f:e_f]),
-                        pred_flows_bi_sub,
-                        flow_masks[:, s_f:e_f + 1])
-
-                    pred_flows_f.append(pred_flows_bi_sub[0][:, pad_len_s:e_f - s_f - pad_len_e])
-                    pred_flows_b.append(pred_flows_bi_sub[1][:, pad_len_s:e_f - s_f - pad_len_e])
-
-                pred_flows_f = torch.cat(pred_flows_f, dim=1)
-                pred_flows_b = torch.cat(pred_flows_b, dim=1)
-                pred_flows_bi = (pred_flows_f, pred_flows_b)
-            else:
-                pred_flows_bi, _ = self.fix_flow_complete.forward_bidirect_flow(gt_flows_bi, flow_masks)
-                pred_flows_bi = self.fix_flow_complete.combine_flow(gt_flows_bi, pred_flows_bi, flow_masks)
-            del gt_flows_bi, flow_masks
-
-            # ---- image propagation ----
-            masked_frames = frames * (1 - masks_dilated)
-            # ensure a minimum of 100 frames for image propagation
-            subvideo_length_img_prop = min(100, self.sub_video_length)
-            if video_length > subvideo_length_img_prop:
-                updated_frames, updated_masks = [], []
-                pad_len = 10
-                for f in range(0, video_length, subvideo_length_img_prop):
-                    s_f = max(0, f - pad_len)
-                    e_f = min(video_length, f + subvideo_length_img_prop + pad_len)
-                    pad_len_s = max(0, f) - s_f
-                    pad_len_e = e_f - min(video_length, f + subvideo_length_img_prop)
-
-                    b, t, _, _, _ = masks_dilated[:, s_f:e_f].size()
-                    pred_flows_bi_sub = (pred_flows_bi[0][:, s_f:e_f - 1], pred_flows_bi[1][:, s_f:e_f - 1])
-                    prop_imgs_sub, updated_local_masks_sub = self.model.img_propagation(masked_frames[:, s_f:e_f],
-                                                                                        pred_flows_bi_sub,
-                                                                                        masks_dilated[:, s_f:e_f],
-                                                                                        'nearest')
-                    updated_frames_sub = frames[:, s_f:e_f] * (1 - masks_dilated[:, s_f:e_f]) + prop_imgs_sub.view(b, t, 3, h, w) * masks_dilated[:, s_f:e_f]
-                    updated_masks_sub = updated_local_masks_sub.view(b, t, 1, h, w)
-                    updated_frames.append(updated_frames_sub[:, pad_len_s:e_f - s_f - pad_len_e])
-                    updated_masks.append(updated_masks_sub[:, pad_len_s:e_f - s_f - pad_len_e])
-
-                updated_frames = torch.cat(updated_frames, dim=1)
-                updated_masks = torch.cat(updated_masks, dim=1)
-            else:
-                b, t, _, _, _ = masks_dilated.size()
-                prop_imgs, updated_local_masks = self.model.img_propagation(masked_frames, pred_flows_bi, masks_dilated,
-                                                                       'nearest')
-                updated_frames = frames * (1 - masks_dilated) + prop_imgs.view(b, t, 3, h, w) * masks_dilated
-                updated_masks = updated_local_masks.view(b, t, 1, h, w)
-            del masked_frames
-
-        accum_frames = [None] * video_length
-        accum_weights = [0.0] * video_length
-
-        neighbor_stride = max(1, self.neighbor_length // 2)
-        if video_length > self.sub_video_length:
-            ref_num = self.sub_video_length // self.ref_stride
-        else:
-            ref_num = -1
-
-        # ---- feature propagation + transformer ----
-        for f in range(0, video_length, neighbor_stride):
-            neighbor_ids = [
-                i for i in range(max(0, f - neighbor_stride),
-                                 min(video_length, f + neighbor_stride + 1))
-            ]
-            ref_ids = get_ref_index(f, neighbor_ids, video_length, self.ref_stride, ref_num)
-            selected_imgs = updated_frames[:, neighbor_ids + ref_ids, :, :, :]
-            selected_masks = masks_dilated[:, neighbor_ids + ref_ids, :, :, :]
-            selected_update_masks = updated_masks[:, neighbor_ids + ref_ids, :, :, :]
-            selected_pred_flows_bi = (
-                pred_flows_bi[0][:, neighbor_ids[:-1], :, :, :], pred_flows_bi[1][:, neighbor_ids[:-1], :, :, :])
-
+        gt_flows_bi = None
+        pred_flows_bi = None
+        updated_frames = None
+        updated_masks = None
+        try:
             with torch.no_grad():
-                l_t = len(neighbor_ids)
-                pred_img = self.model(selected_imgs, selected_pred_flows_bi, selected_masks, selected_update_masks, l_t)
-                pred_img = pred_img.view(-1, 3, h, w)
-                pred_img = (pred_img + 1) / 2
-                pred_img = pred_img.cpu().permute(0, 2, 3, 1).numpy() * 255
-                for i in range(len(neighbor_ids)):
-                    idx = neighbor_ids[i]
-                    w_i = max(0.25, 1.0 - 0.5 * abs(idx - f) / float(neighbor_stride))
-                    img = np.asarray(pred_img[i], dtype=np.float32)
-                    if accum_frames[idx] is None:
-                        accum_frames[idx] = img * w_i
-                    else:
-                        accum_frames[idx] += img * w_i
-                    accum_weights[idx] += w_i
+                # ---- compute flow ----
+                if frames.size(-1) <= 640:
+                    short_clip_len = 12
+                elif frames.size(-1) <= 720:
+                    short_clip_len = 8
+                elif frames.size(-1) <= 1280:
+                    short_clip_len = 4
+                else:
+                    short_clip_len = 2
 
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+                # use fp32 for RAFT
+                if frames.size(1) > short_clip_len:
+                    gt_flows_f_list, gt_flows_b_list = [], []
+                    for f in range(0, video_length, short_clip_len):
+                        end_f = min(video_length, f + short_clip_len)
+                        if f == 0:
+                            flows_f, flows_b = self.fix_raft(frames[:, f:end_f], iters=raft_iters)
+                        else:
+                            flows_f, flows_b = self.fix_raft(frames[:, f - 1:end_f], iters=raft_iters)
+                        gt_flows_f_list.append(flows_f)
+                        gt_flows_b_list.append(flows_b)
+                    gt_flows_f = torch.cat(gt_flows_f_list, dim=1)
+                    gt_flows_b = torch.cat(gt_flows_b_list, dim=1)
+                    gt_flows_bi = (gt_flows_f, gt_flows_b)
+                else:
+                    gt_flows_bi = self.fix_raft(frames, iters=raft_iters)
+
+                if self.use_half:
+                    frames, flow_masks, masks_dilated = frames.half(), flow_masks.half(), masks_dilated.half()
+                    gt_flows_bi = (gt_flows_bi[0].half(), gt_flows_bi[1].half())
+
+                # ---- complete flow ----
+                flow_length = gt_flows_bi[0].size(1)
+                if flow_length > self.sub_video_length:
+                    pred_flows_f, pred_flows_b = [], []
+                    pad_len = 5
+                    for f in range(0, flow_length, self.sub_video_length):
+                        s_f = max(0, f - pad_len)
+                        e_f = min(flow_length, f + self.sub_video_length + pad_len)
+                        pad_len_s = max(0, f) - s_f
+                        pad_len_e = e_f - min(flow_length, f + self.sub_video_length)
+                        pred_flows_bi_sub, _ = self.fix_flow_complete.forward_bidirect_flow(
+                            (gt_flows_bi[0][:, s_f:e_f], gt_flows_bi[1][:, s_f:e_f]),
+                            flow_masks[:, s_f:e_f + 1])
+                        pred_flows_bi_sub = self.fix_flow_complete.combine_flow(
+                            (gt_flows_bi[0][:, s_f:e_f], gt_flows_bi[1][:, s_f:e_f]),
+                            pred_flows_bi_sub,
+                            flow_masks[:, s_f:e_f + 1])
+
+                        pred_flows_f.append(pred_flows_bi_sub[0][:, pad_len_s:e_f - s_f - pad_len_e])
+                        pred_flows_b.append(pred_flows_bi_sub[1][:, pad_len_s:e_f - s_f - pad_len_e])
+
+                    pred_flows_f = torch.cat(pred_flows_f, dim=1)
+                    pred_flows_b = torch.cat(pred_flows_b, dim=1)
+                    pred_flows_bi = (pred_flows_f, pred_flows_b)
+                else:
+                    pred_flows_bi, _ = self.fix_flow_complete.forward_bidirect_flow(gt_flows_bi, flow_masks)
+                    pred_flows_bi = self.fix_flow_complete.combine_flow(gt_flows_bi, pred_flows_bi, flow_masks)
+                gt_flows_bi = None
+                flow_masks = None
+
+                # ---- image propagation ----
+                masked_frames = frames * (1 - masks_dilated)
+                # ensure a minimum of 100 frames for image propagation
+                subvideo_length_img_prop = min(100, self.sub_video_length)
+                if video_length > subvideo_length_img_prop:
+                    updated_frames, updated_masks = [], []
+                    pad_len = 10
+                    for f in range(0, video_length, subvideo_length_img_prop):
+                        s_f = max(0, f - pad_len)
+                        e_f = min(video_length, f + subvideo_length_img_prop + pad_len)
+                        pad_len_s = max(0, f) - s_f
+                        pad_len_e = e_f - min(video_length, f + subvideo_length_img_prop)
+
+                        b, t, _, _, _ = masks_dilated[:, s_f:e_f].size()
+                        pred_flows_bi_sub = (pred_flows_bi[0][:, s_f:e_f - 1], pred_flows_bi[1][:, s_f:e_f - 1])
+                        prop_imgs_sub, updated_local_masks_sub = self.model.img_propagation(masked_frames[:, s_f:e_f],
+                                                                                            pred_flows_bi_sub,
+                                                                                            masks_dilated[:, s_f:e_f],
+                                                                                            'nearest')
+                        updated_frames_sub = frames[:, s_f:e_f] * (1 - masks_dilated[:, s_f:e_f]) + prop_imgs_sub.view(b, t, 3, h, w) * masks_dilated[:, s_f:e_f]
+                        updated_masks_sub = updated_local_masks_sub.view(b, t, 1, h, w)
+                        updated_frames.append(updated_frames_sub[:, pad_len_s:e_f - s_f - pad_len_e])
+                        updated_masks.append(updated_masks_sub[:, pad_len_s:e_f - s_f - pad_len_e])
+
+                    updated_frames = torch.cat(updated_frames, dim=1)
+                    updated_masks = torch.cat(updated_masks, dim=1)
+                else:
+                    b, t, _, _, _ = masks_dilated.size()
+                    prop_imgs, updated_local_masks = self.model.img_propagation(masked_frames, pred_flows_bi, masks_dilated,
+                                                                           'nearest')
+                    updated_frames = frames * (1 - masks_dilated) + prop_imgs.view(b, t, 3, h, w) * masks_dilated
+                    updated_masks = updated_local_masks.view(b, t, 1, h, w)
+                del masked_frames
+
+            accum_frames = [None] * video_length
+            accum_weights = [0.0] * video_length
+
+            neighbor_stride = max(1, self.neighbor_length // 2)
+            if video_length > self.sub_video_length:
+                ref_num = self.sub_video_length // self.ref_stride
+            else:
+                ref_num = -1
+
+            # ---- feature propagation + transformer ----
+            for f in range(0, video_length, neighbor_stride):
+                neighbor_ids = [
+                    i for i in range(max(0, f - neighbor_stride),
+                                     min(video_length, f + neighbor_stride + 1))
+                ]
+                ref_ids = get_ref_index(f, neighbor_ids, video_length, self.ref_stride, ref_num)
+                selected_imgs = updated_frames[:, neighbor_ids + ref_ids, :, :, :]
+                selected_masks = masks_dilated[:, neighbor_ids + ref_ids, :, :, :]
+                selected_update_masks = updated_masks[:, neighbor_ids + ref_ids, :, :, :]
+                selected_pred_flows_bi = (
+                    pred_flows_bi[0][:, neighbor_ids[:-1], :, :, :], pred_flows_bi[1][:, neighbor_ids[:-1], :, :, :])
+
+                with torch.no_grad():
+                    l_t = len(neighbor_ids)
+                    pred_img = self.model(selected_imgs, selected_pred_flows_bi, selected_masks, selected_update_masks, l_t)
+                    pred_img = pred_img.view(-1, 3, h, w)
+                    pred_img = (pred_img + 1) / 2
+                    pred_img = pred_img.cpu().permute(0, 2, 3, 1).numpy() * 255
+                    for i in range(len(neighbor_ids)):
+                        idx = neighbor_ids[i]
+                        w_i = max(0.25, 1.0 - 0.5 * abs(idx - f) / float(neighbor_stride))
+                        img = np.asarray(pred_img[i][:orig_h_p, :orig_w_p], dtype=np.float32)
+                        if accum_frames[idx] is None:
+                            accum_frames[idx] = img * w_i
+                        else:
+                            accum_frames[idx] += img * w_i
+                        accum_weights[idx] += w_i
+        finally:
+            frames = flow_masks = masks_dilated = gt_flows_bi = pred_flows_bi = updated_frames = updated_masks = None
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
         comp_frames = [
             cv2.cvtColor(np.clip(accum_frames[i] / max(accum_weights[i], 1e-5), 0, 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
             if accum_frames[i] is not None else cv2.cvtColor(frames_inp[i], cv2.COLOR_RGB2BGR)
@@ -455,8 +475,12 @@ class PropainterInpaint:
                 masks_scaled[k].append(cur_mask[y1_a:y2_a, x1_a:x2_a, :])
 
         for k in range(len(inpaint_area)):
-            mask_arg = masks_scaled[k] if is_mask_list else masks_scaled[k][0]
-            comps[k] = self.inpaint(frames_scaled[k], mask_arg)
+            has_k_mask = any(np.any(m > 0.05) for m in masks_scaled[k])
+            if not has_k_mask:
+                comps[k] = [f.copy() for f in frames_scaled[k]]
+            else:
+                mask_arg = masks_scaled[k] if is_mask_list else masks_scaled[k][0]
+                comps[k] = self.inpaint(frames_scaled[k], mask_arg)
             del frames_scaled[k], masks_scaled[k]
             gc.collect()
 

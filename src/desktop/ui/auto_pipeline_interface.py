@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, Signal, Slot, QThread
 from PySide6.QtGui import QShowEvent
 from qfluentwidgets import (
-    CardWidget, PushButton, PrimaryPushButton, ComboBox, TitleLabel,
+    ScrollArea, CardWidget, PushButton, PrimaryPushButton, ComboBox, TitleLabel,
     BodyLabel, CaptionLabel, InfoBar, FluentIcon, ProgressBar, TextEdit,
     SubtitleLabel, CheckBox
 )
@@ -410,7 +410,7 @@ class VideoQueueDialog(QDialog):
 
     def __init__(self, video_queue: list[str], parent=None):
         super().__init__(parent=parent)
-        self.setWindowTitle("Danh Sách Hàng Đợi Video")
+        self.setWindowTitle("Hàng đợi Video")
         self.resize(720, 440)
         self.video_queue = list(video_queue)
 
@@ -650,7 +650,7 @@ class AutoPipelineWorker(QThread):
                             extracted_blocks,
                             source_lang=self.ocr_lang,
                             target_lang=self.target_lang,
-                            progress_callback=lambda p, msg: self.log_signal.emit(f"  └─► [Nhánh Dịch AI] Tiến độ: {p}% - {msg}"),
+                            progress_callback=lambda p, msg: self.log_signal.emit(f"  └─► [Nhánh Dịch AI] Tiến độ: {p:.0%} - {msg}"),
                             cancel_callback=self._is_stopped_requested,
                         )
                         self.log_signal.emit("  └─► [Nhánh Dịch AI] Hoàn tất dịch phụ đề sang ngôn ngữ đích!")
@@ -1093,11 +1093,14 @@ class AutoPipelineWorker(QThread):
                     if self._is_stopped_requested():
                         proc.terminate()
                         try:
-                            proc.wait(timeout=3)
+                            if hasattr(proc, 'wait'):
+                                proc.wait(timeout=3)
                         except Exception:
-                            proc.kill()
+                            if hasattr(proc, 'kill'):
+                                proc.kill()
                             try:
-                                proc.wait(timeout=2)
+                                if hasattr(proc, 'wait'):
+                                    proc.wait(timeout=2)
                             except Exception:
                                 pass
                         break
@@ -1150,54 +1153,59 @@ class AutoPipelineInterface(QWidget):
         self._load_pipeline_config()
         self._connect_signals()
         self._update_settings_summary()
-        self.setAcceptDrops(True)
+        self._set_video_queue([])
+
+    def _set_pipeline_busy(self, busy: bool):
+        self.setAcceptDrops(not busy)
+        self.btn_select_video.setEnabled(not busy)
+        self.btn_select_folder.setEnabled(not busy)
+        self.btn_view_queue.setEnabled(not busy and bool(self.video_queue))
+        self.btn_run_pipeline.setEnabled(not busy and bool(self.current_video_path))
+        self.btn_cancel_pipeline.setEnabled(busy)
+        self.video_display.setEnabled(not busy)
+
+    @staticmethod
+    def _dropped_videos(event):
+        mime = event.mimeData()
+        if mime and mime.hasUrls():
+            for url in mime.urls():
+                path = url.toLocalFile()
+                if path and is_video_file(path):
+                    yield os.path.abspath(path)
 
     def dragEnterEvent(self, event):
-        mime = event.mimeData()
-        if mime and hasattr(mime, 'hasUrls') and mime.hasUrls():
-            for url in mime.urls():
-                p = os.path.abspath(os.path.normpath(url.toLocalFile())) if url.toLocalFile() else ""
-                if p and is_video_file(p):
-                    event.acceptProposedAction()
-                    return
-        super().dragEnterEvent(event)
+        if self.acceptDrops() and any(self._dropped_videos(event)):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
 
     def dragMoveEvent(self, event):
-        mime = event.mimeData()
-        if mime and hasattr(mime, 'hasUrls') and mime.hasUrls():
-            for url in mime.urls():
-                p = os.path.abspath(os.path.normpath(url.toLocalFile())) if url.toLocalFile() else ""
-                if p and is_video_file(p):
-                    event.acceptProposedAction()
-                    return
-        super().dragMoveEvent(event)
+        self.dragEnterEvent(event)
 
     def dropEvent(self, event):
-        mime = event.mimeData()
-        if mime and hasattr(mime, 'hasUrls') and mime.hasUrls():
-            files = [os.path.abspath(os.path.normpath(u.toLocalFile())) for u in mime.urls() if u.toLocalFile()]
-            video_files = [f for f in files if is_video_file(f)]
-            if video_files:
-                self.video_queue = video_files
-                self._select_video_file_by_path(video_files[0])
-                self.btn_view_queue.setEnabled(True)
-                if len(video_files) == 1:
-                    self.lbl_video_status.setText(f"Đã nạp Video: {os.path.basename(video_files[0])}")
-                    InfoBar.success("Đã nạp Video", f"Tệp: {os.path.basename(video_files[0])}", parent=self, duration=2500)
-                else:
-                    self.lbl_video_status.setText(f"Hàng đợi kéo thả ({len(video_files)} video): {os.path.basename(video_files[0])}")
-                    InfoBar.success("Đã nạp video hàng loạt", f"Đã xếp hàng đợi {len(video_files)} video để xử lý tuần tự!", parent=self, duration=3000)
-                self.lbl_video_status.setStyleSheet("color: #107c41; font-weight: bold;")
-                event.acceptProposedAction()
-                return
-        super().dropEvent(event)
+        files = list(self._dropped_videos(event))
+        if self.acceptDrops() and files:
+            self._set_video_queue(files)
+            event.acceptProposedAction()
+        else:
+            event.ignore()
 
     def showEvent(self, event: QShowEvent):
         super().showEvent(event)
         self._update_settings_summary()
 
     def _init_ui(self):
-        main_layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = ScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        content = QWidget()
+        content.setObjectName("pipelineContent")
+        content.setStyleSheet("#pipelineContent { background: transparent; }")
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+        main_layout = QVBoxLayout(content)
         main_layout.setContentsMargins(24, 18, 24, 18)
         main_layout.setSpacing(12)
 
@@ -1208,9 +1216,9 @@ class AutoPipelineInterface(QWidget):
         header_layout = QVBoxLayout(header_card)
         header_layout.setContentsMargins(16, 12, 16, 12)
 
-        title = TitleLabel("Tự Động", self)
+        title = TitleLabel("Xử lý video tự động", self)
         desc = CaptionLabel(
-            "Quy trình tự động hóa một chạm: Video nguồn -> Nhận diện phụ đề OCR -> Dịch AI & Xóa phụ đề song song -> Ghép phụ đề & Lồng tiếng -> Xuất Video",
+            "Chọn video hoặc thư mục, kiểm tra ngôn ngữ và kiểu phụ đề rồi bắt đầu xử lý.",
             self,
         )
         desc.setWordWrap(True)
@@ -1228,20 +1236,20 @@ class AutoPipelineInterface(QWidget):
 
         # Hàng 1: Chọn Video / Thư mục, Danh sách hàng đợi & Chuyển sang Tải Video
         row1 = QHBoxLayout()
-        self.btn_select_video = PushButton("Chọn Video Nguồn", self)
+        self.btn_select_video = PushButton("Chọn video", self)
         self.btn_select_video.setIcon(FluentIcon.VIDEO)
-        self.btn_select_folder = PushButton("Chọn Thư Mục Video", self)
+        self.btn_select_folder = PushButton("Chọn thư mục", self)
         self.btn_select_folder.setIcon(FluentIcon.FOLDER)
 
-        self.btn_view_queue = PushButton("Danh Sách Hàng Đợi", self)
+        self.btn_view_queue = PushButton("Hàng đợi", self)
         self.btn_view_queue.setIcon(FluentIcon.VIEW)
         self.btn_view_queue.setEnabled(False)
 
-        self.lbl_video_status = BodyLabel("Đã nạp: Chưa chọn video nào", self)
+        self.lbl_video_status = BodyLabel("Chọn hoặc kéo thả video vào đây", self)
         self.lbl_video_status.setWordWrap(True)
-        self.lbl_video_status.setStyleSheet("color: #666666; font-style: italic;")
+        self.lbl_video_status.setTextFormat(Qt.PlainText)
 
-        self.btn_nav_ytdlp = PushButton("Tải Video", self)
+        self.btn_nav_ytdlp = PushButton("Tải video", self)
         self.btn_nav_ytdlp.setIcon(FluentIcon.DOWNLOAD)
 
         row1.addWidget(self.btn_select_video)
@@ -1258,7 +1266,7 @@ class AutoPipelineInterface(QWidget):
 
         # Hàng 2: Trạng thái OCR & Dịch thuật
         row2 = QHBoxLayout()
-        lbl_trans_title = BodyLabel("Dịch thuật & OCR:", self)
+        lbl_trans_title = BodyLabel("Nhận diện và dịch:", self)
         lbl_trans_title.setStyleSheet("font-weight: bold;")
         self.lbl_summary_translate = CaptionLabel("Thiết lập: Tự động phát hiện -> Tiếng Việt", self)
         self.lbl_summary_translate.setWordWrap(True)
@@ -1281,7 +1289,7 @@ class AutoPipelineInterface(QWidget):
 
         # Hàng 3: Trạng thái Xóa phụ đề, Phần cứng & Kiểu phụ đề hiển thị trực tiếp
         row3 = QHBoxLayout()
-        lbl_remove_title = BodyLabel("Xóa Phụ Đề Video:", self)
+        lbl_remove_title = BodyLabel("Xóa phụ đề:", self)
         lbl_remove_title.setStyleSheet("font-weight: bold;")
         self.lbl_summary_remover = CaptionLabel("Thiết lập: STTN Tự Động | Tăng tốc phần cứng: BẬT", self)
         self.lbl_summary_remover.setWordWrap(True)
@@ -1338,12 +1346,12 @@ class AutoPipelineInterface(QWidget):
         monitor_layout.setContentsMargins(14, 12, 14, 12)
         monitor_layout.setSpacing(10)
 
-        monitor_layout.addWidget(SubtitleLabel("Sơ Đồ & Tiến Trình Tự Động", self))
+        monitor_layout.addWidget(SubtitleLabel("Tiến trình xử lý", self))
 
         steps = [
-            "Nhận diện phụ đề OCR và mốc thời gian",
-            "Dịch AI và Xóa phụ đề gốc song song",
-            "Ghép phụ đề mới và Xuất Video",
+            "Nhận diện chữ và mốc thời gian",
+            "Dịch và xóa phụ đề gốc",
+            "Ghép phụ đề và xuất video",
         ]
         self.stepper_widget = StepperWidget(steps, self)
         monitor_layout.addWidget(self.stepper_widget)
@@ -1368,12 +1376,13 @@ class AutoPipelineInterface(QWidget):
         self.progress_bar = ProgressBar(self)
         self.progress_bar.setValue(0)
         self.status_label = BodyLabel("Sẵn sàng chạy luồng tự động.", self)
+        self.status_label.setWordWrap(True)
         action_row1.addWidget(self.progress_bar, 1)
         action_row1.addWidget(self.status_label)
         action_layout.addLayout(action_row1)
 
         action_row2 = QHBoxLayout()
-        self.pause_review_checkbox = CheckBox("Dừng duyệt và sửa phụ đề trước khi ghép video", self)
+        self.pause_review_checkbox = CheckBox("Duyệt phụ đề trước khi ghép", self)
         action_row2.addWidget(self.pause_review_checkbox)
 
         self.conflict_mode_combo = ComboBox(self)
@@ -1386,12 +1395,12 @@ class AutoPipelineInterface(QWidget):
         action_row2.addWidget(self.conflict_mode_combo)
         action_row2.addStretch(1)
 
-        self.btn_cancel_pipeline = PushButton("Hủy Tác Vụ", self)
+        self.btn_cancel_pipeline = PushButton("Hủy tác vụ", self)
         self.btn_cancel_pipeline.setIcon(FluentIcon.CLOSE)
         self.btn_cancel_pipeline.setEnabled(False)
         action_row2.addWidget(self.btn_cancel_pipeline)
 
-        self.btn_run_pipeline = PrimaryPushButton("Bắt Đầu Luồng Tự Động", self)
+        self.btn_run_pipeline = PrimaryPushButton("Bắt đầu xử lý", self)
         self.btn_run_pipeline.setIcon(FluentIcon.PLAY)
         action_row2.addWidget(self.btn_run_pipeline)
 
@@ -1422,19 +1431,7 @@ class AutoPipelineInterface(QWidget):
             return
         dlg = VideoQueueDialog(self.video_queue, parent=self)
         if dlg.exec():
-            self.video_queue = dlg.video_queue
-            if self.video_queue:
-                self._select_video_file_by_path(self.video_queue[0])
-                if len(self.video_queue) == 1:
-                    self.lbl_video_status.setText(f"Đã nạp Video: {os.path.basename(self.video_queue[0])}")
-                else:
-                    self.lbl_video_status.setText(f"Hàng đợi ({len(self.video_queue)} video)")
-                self.btn_view_queue.setEnabled(True)
-            else:
-                self.current_video_path = None
-                self.lbl_video_status.setText("Đã nạp: Chưa chọn video nào")
-                self.lbl_video_status.setStyleSheet("color: #666666; font-style: italic;")
-                self.btn_view_queue.setEnabled(False)
+            self._set_video_queue(dlg.video_queue)
 
     def _jump_to_translate_tab(self):
         main_win = self.window()
@@ -1484,21 +1481,16 @@ class AutoPipelineInterface(QWidget):
         if engine_idx == 0:
             engine_type = "google"
         else:
-            engine_type = api_config.get("engine_type", "")
-            if not engine_type:
-                provider_idx = api_config.get("provider_index", 0)
-                provider_keys = list(PROVIDERS_INFO.keys())
-                p_name = api_config.get("provider_name") or (
-                    provider_keys[provider_idx] if 0 <= provider_idx < len(provider_keys) else ""
-                )
-                if p_name == "GGUF Model":
-                    engine_type = "gguf"
-                elif p_name == "MarianMT":
-                    engine_type = "marian"
-                elif api_config.get("api_key"):
-                    engine_type = "llm"
-                else:
-                    engine_type = "google"
+            provider_idx = api_config.get("provider_index", 0)
+            provider_keys = list(PROVIDERS_INFO)
+            p_name = api_config.get("provider_name") or (
+                provider_keys[provider_idx] if isinstance(provider_idx, int) and 0 <= provider_idx < len(provider_keys) else ""
+            )
+            engine_type = api_config.get("engine_type") or {
+                "GGUF Model": "gguf", "MarianMT": "marian",
+            }.get(p_name, "llm")
+            if engine_type == "llm" and not api_config.get("base_url"):
+                api_config["base_url"] = PROVIDERS_INFO.get(p_name, {}).get("base_url", "")
 
         return api_config, ocr_lang, target_lang, engine_type, src_label, tgt_label
 
@@ -1582,64 +1574,46 @@ class AutoPipelineInterface(QWidget):
             category="video",
         )
         if filepath:
-            self.video_queue = [filepath]
-            self._select_video_file_by_path(filepath)
-            self.btn_view_queue.setEnabled(True)
-            self.lbl_video_status.setText(f"Đã nạp Video: {os.path.basename(filepath)}")
-            self.lbl_video_status.setStyleSheet("color: #107c41; font-weight: bold;")
-            InfoBar.success("Đã nạp Video", f"Tệp: {os.path.basename(filepath)}", parent=self, duration=2500)
+            self._set_video_queue([filepath])
 
     def _select_video_folder(self):
-        folder = FolderMemoryDialog.getExistingDirectory(self, "Chọn thư mục chứa Video", category="video")
-        if folder:
-            files = sorted(
-                f for f in os.listdir(folder)
-                if f.lower().endswith((".mp4", ".mkv", ".avi", ".mov", ".flv", ".webm"))
-            )
-            if files:
-                self.video_queue = [os.path.join(folder, f) for f in files]
-                first_video = self.video_queue[0]
-                self._select_video_file_by_path(first_video)
-                self.btn_view_queue.setEnabled(True)
-                self.lbl_video_status.setText(f"Hàng đợi thư mục ({len(self.video_queue)} video): {os.path.basename(folder)}")
-                self.lbl_video_status.setStyleSheet("color: #107c41; font-weight: bold;")
-                InfoBar.success(
-                    "Đã nạp thư mục hàng loạt",
-                    f"Đã xếp hàng đợi {len(self.video_queue)} video để xử lý tuần tự!",
-                    parent=self,
-                    duration=3000,
-                )
-            else:
-                self.video_queue = []
-                self.current_video_path = None
-                self.btn_view_queue.setEnabled(False)
-                self.lbl_video_status.setText("Đã nạp: Chưa chọn video nào")
-                self.lbl_video_status.setStyleSheet("color: #666666; font-style: italic;")
-                InfoBar.warning("Thư mục trống", "Không tìm thấy tệp video hợp lệ trong thư mục đã chọn.", parent=self, duration=3000)
+        folder = FolderMemoryDialog.getExistingDirectory(self, "Chọn thư mục chứa video", category="video")
+        if not folder:
+            return
+        try:
+            with os.scandir(folder) as entries:
+                files = sorted(entry.path for entry in entries if entry.is_file()
+                               and entry.name.lower().endswith((".mp4", ".mkv", ".avi", ".mov", ".flv", ".webm")))
+        except OSError as exc:
+            InfoBar.error("Không thể mở thư mục", str(exc), parent=self, duration=3500)
+            return
+        self._set_video_queue(files)
+        if not files:
+            InfoBar.warning("Thư mục trống", "Không tìm thấy video trong thư mục đã chọn.", parent=self, duration=3000)
+
+    def _set_video_queue(self, files):
+        self.video_queue = list(dict.fromkeys(files))
+        first = self.video_queue[0] if self.video_queue else ""
+        if first != self.current_video_path or not first or not os.path.isfile(first):
+            self._select_video_file_by_path(first)
+        if not self.current_video_path:
+            self.video_display.video_display.setText("Kéo thả video vào đây hoặc bấm Chọn video")
+        self._set_pipeline_busy(False)
+        self.stepper_widget.set_current_step(0)
+        self.progress_bar.setValue(0)
+        self.status_label.setText("Sẵn sàng xử lý" if self.current_video_path else "Chờ video nguồn")
+        self.lbl_video_status.setToolTip(first)
+        if not first:
+            text = "Chọn hoặc kéo thả video vào đây"
+        elif not self.current_video_path:
+            text = f"Không đọc được {os.path.basename(first)}. Hãy chọn lại hoặc bỏ tệp khỏi hàng đợi."
+            InfoBar.warning("Không thể mở video", text, parent=self, duration=4000)
+        else:
+            text = f"{len(self.video_queue)} video · {os.path.basename(first)}"
+        self.lbl_video_status.setText(text)
 
     def _select_video_file_by_path(self, filepath: str):
-        if os.path.exists(filepath):
-            self.current_video_path = filepath
-            self.video_display.set_video_path(filepath)
-            cap = cv2.VideoCapture(filepath)
-            try:
-                if cap.isOpened():
-                    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-                    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-                    fc = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-                    self.video_display.set_video_parameters(w, h, fps=fps)
-                    if hasattr(self.video_display, "video_slider"):
-                        self.video_display.video_slider.blockSignals(True)
-                        self.video_display.video_slider.setRange(1, max(1, fc))
-                        self.video_display.video_slider.setValue(1)
-                        self.video_display.video_slider.blockSignals(False)
-                    self.video_display.set_controls_enabled(True)
-                    ret, frame = cap.read()
-                    if ret:
-                        self.video_display.update_video_display(frame)
-            finally:
-                cap.release()
+        self.current_video_path = filepath if self.video_display.load_video_preview(filepath) else None
 
     def _cancel_pipeline(self):
         if self.pipeline_worker and self.pipeline_worker.isRunning():
@@ -1712,8 +1686,9 @@ class AutoPipelineInterface(QWidget):
 
         self.log_console.clear()
         self.progress_bar.setValue(0)
-        self.btn_run_pipeline.setEnabled(False)
-        self.btn_cancel_pipeline.setEnabled(True)
+        self.stepper_widget.set_current_step(1)
+        self.video_display.stop_playback()
+        self._set_pipeline_busy(True)
 
         worker = AutoPipelineWorker(
             video_path=resolved_queue[0],
@@ -1744,8 +1719,7 @@ class AutoPipelineInterface(QWidget):
 
     def _on_worker_terminated(self):
         self.pipeline_worker = None
-        self.btn_run_pipeline.setEnabled(True)
-        self.btn_cancel_pipeline.setEnabled(False)
+        self._set_pipeline_busy(False)
 
     def _on_review_requested(self, blocks, evt):
         dialog = SubtitleReviewDialog(blocks, parent=self)
@@ -1767,7 +1741,6 @@ class AutoPipelineInterface(QWidget):
 
     @Slot(bool, str, str)
     def _on_finished(self, success: bool, output_file: str, message: str):
-        self.btn_run_pipeline.setEnabled(True)
         self.btn_cancel_pipeline.setEnabled(False)
 
         is_partial = message.startswith("[PARTIAL] ")
@@ -1779,6 +1752,7 @@ class AutoPipelineInterface(QWidget):
         )
 
         if is_cancelled:
+            self.stepper_widget.set_current_step(0)
             self.progress_bar.setValue(0)
             self.status_label.setText("Đã hủy tác vụ.")
             InfoBar.warning("Đã Hủy Luồng Tự Động", clean_msg, parent=self, duration=3500)
@@ -1850,13 +1824,13 @@ class AutoPipelineInterface(QWidget):
         super().closeEvent(event)
 
     def retranslateUi(self):
-        self.btn_select_video.setText("Chọn Video Nguồn")
-        self.btn_select_folder.setText("Chọn Thư Mục Video")
-        self.btn_view_queue.setText("Danh Sách Hàng Đợi")
-        self.btn_nav_ytdlp.setText("Tải Video")
+        self.btn_select_video.setText("Chọn video")
+        self.btn_select_folder.setText("Chọn thư mục")
+        self.btn_view_queue.setText("Hàng đợi")
+        self.btn_nav_ytdlp.setText("Tải video")
         self.btn_nav_translate.setText("Chỉnh sửa chi tiết")
         self.btn_nav_remover.setText("Chỉnh sửa chi tiết")
-        self.pause_review_checkbox.setText("Dừng duyệt và sửa phụ đề trước khi ghép video")
-        self.btn_cancel_pipeline.setText("Hủy Tác Vụ")
-        self.btn_run_pipeline.setText("Bắt Đầu Luồng Tự Động")
+        self.pause_review_checkbox.setText("Duyệt phụ đề trước khi ghép")
+        self.btn_cancel_pipeline.setText("Hủy tác vụ")
+        self.btn_run_pipeline.setText("Bắt đầu xử lý")
         self._update_settings_summary()

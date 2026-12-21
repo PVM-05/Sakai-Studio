@@ -12,7 +12,7 @@ try:
 except ImportError:
     torch = None
 from PySide6.QtWidgets import QApplication, QWidget
-from PySide6.QtCore import Qt, QUrl, QMimeData, QPointF
+from PySide6.QtCore import Qt, QUrl, QMimeData, QPointF, QTimer, QEvent
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 
 # Đảm bảo QApplication tồn tại
@@ -62,11 +62,17 @@ def _create_drop_event(file_paths):
 
 class TestUIDragDropAndFeatures(unittest.TestCase):
     def setUp(self):
-        self.temp_dir = tempfile.mkdtemp()
+        self._temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.temp_dir = self._temp.name
+        self.addCleanup(self._temp.cleanup)
 
-    def tearDown(self):
-        import shutil
-        shutil.rmtree(self.temp_dir, ignore_errors=True)
+    @staticmethod
+    def _dispose(widget):
+        for timer in widget.findChildren(QTimer):
+            timer.stop()
+        widget.close()
+        widget.deleteLater()
+        QApplication.sendPostedEvents(widget, QEvent.DeferredDelete)
 
     def test_setting_interface_instantiation_without_parent(self):
         """Xác minh SettingInterface có thể khởi tạo và cập nhật ngôn ngữ an toàn với parent=None."""
@@ -78,7 +84,7 @@ class TestUIDragDropAndFeatures(unittest.TestCase):
         setting_layout.mask_type_combo.setCurrentIndex(-1)
         setting_layout.retranslateUi()
         self.assertGreaterEqual(setting_layout.mask_type_combo.currentIndex(), 0)
-        host.close()
+        self._dispose(host)
 
     def test_main_window_language_file_path(self):
         """Xác minh translation_file trong main.py trỏ đúng vào thư mục src/core/interface/."""
@@ -102,13 +108,14 @@ class TestUIDragDropAndFeatures(unittest.TestCase):
             # Kiểm tra gọi change_language không gặp exception
             main_win.change_language("vi")
         finally:
-            main_win.close()
+            self._dispose(main_win)
 
     def test_home_interface_drag_and_drop_video(self):
         """Xác minh kéo thả video vào HomeInterface sẽ tự động nạp video và thêm vào danh sách tác vụ."""
         from src.desktop.ui.home_interface import HomeInterface
 
         home = HomeInterface()
+        self.addCleanup(self._dispose, home)
         dummy_vid = os.path.join(self.temp_dir, "drag_test_vid.mp4")
         _create_dummy_video(dummy_vid, num_frames=5)
 
@@ -126,6 +133,7 @@ class TestUIDragDropAndFeatures(unittest.TestCase):
         from src.desktop.ui.component.task_list_component import TaskListComponent
 
         task_list = TaskListComponent()
+        self.addCleanup(self._dispose, task_list)
         dummy_vid = os.path.join(self.temp_dir, "tasklist_drag.mp4")
         _create_dummy_file(dummy_vid, "dummy")
 
@@ -142,6 +150,7 @@ class TestUIDragDropAndFeatures(unittest.TestCase):
         from src.desktop.ui.extractor_interface import ExtractorInterface
 
         extractor = ExtractorInterface()
+        self.addCleanup(self._dispose, extractor)
         dummy_vid = os.path.join(self.temp_dir, "extractor_drag.mp4")
         _create_dummy_file(dummy_vid, "dummy")
 
@@ -158,6 +167,7 @@ class TestUIDragDropAndFeatures(unittest.TestCase):
         from src.desktop.ui.translation_interface import TranslationInterface
 
         translator = TranslationInterface()
+        self.addCleanup(self._dispose, translator)
         dummy_srt = os.path.join(self.temp_dir, "drag_sub.srt")
         _create_dummy_file(dummy_srt, "1\n00:00:01,000 --> 00:00:03,000\nXin chào\n\n")
 
@@ -174,6 +184,7 @@ class TestUIDragDropAndFeatures(unittest.TestCase):
         from src.desktop.ui.auto_pipeline_interface import AutoPipelineInterface
 
         pipeline = AutoPipelineInterface()
+        self.addCleanup(self._dispose, pipeline)
         dummy_vid = os.path.join(self.temp_dir, "pipeline_drag.mp4")
         _create_dummy_file(dummy_vid, "dummy")
 
@@ -190,6 +201,7 @@ class TestUIDragDropAndFeatures(unittest.TestCase):
         from src.desktop.ui.omnivoice_interface import OmniVoiceInterface
 
         omni = OmniVoiceInterface()
+        self.addCleanup(self._dispose, omni)
         dummy_srt = os.path.join(self.temp_dir, "omni_drag.srt")
         _create_dummy_file(dummy_srt, "1\n00:00:01,000 --> 00:00:02,000\nXin chào\n\n")
         dummy_vid = os.path.join(self.temp_dir, "omni_drag.mp4")

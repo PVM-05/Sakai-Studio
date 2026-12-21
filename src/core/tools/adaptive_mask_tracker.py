@@ -26,13 +26,18 @@ class StyleSegmenter:
         crop = frame[y1:y2, x1:x2]
         lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).astype(np.float32)
 
-        # Lấy nền mẫu từ viền ngoài vùng chọn hoặc trung vị toàn vùng
+        # Lấy nền mẫu từ vành viền ngoài (loại trừ phần hộp bên trong)
         pad = 12
         oy1, oy2 = max(0, y1 - pad), min(h, y2 + pad)
         ox1, ox2 = max(0, x1 - pad), min(w, x2 + pad)
         outer = frame[oy1:oy2, ox1:ox2]
         outer_lab = cv2.cvtColor(outer, cv2.COLOR_BGR2LAB).astype(np.float32)
-        bg_med = np.median(outer_lab.reshape(-1, 3), axis=0)
+        ring_mask = np.ones((oy2 - oy1, ox2 - ox1), dtype=bool)
+        ring_mask[(y1 - oy1):(y2 - oy1), (x1 - ox1):(x2 - ox1)] = False
+        ring_pixels = outer_lab[ring_mask]
+        if ring_pixels.size == 0:
+            ring_pixels = outer_lab.reshape(-1, 3)
+        bg_med = np.median(ring_pixels, axis=0)
 
         dist = np.linalg.norm(lab - bg_med[None, None, :], axis=2)
         u8_dist = np.clip(dist, 0, 255).astype(np.uint8)
@@ -261,7 +266,12 @@ class AdaptiveMaskTracker:
         """Sinh tuần tự (frame_no_1indexed, mask_uint8, status) để tiết kiệm tối đa bộ nhớ RAM."""
         cap = None
         if isinstance(video_source, str):
-            cap = cv2.VideoCapture(video_source)
+            try:
+                from src.core.tools.common_tools import get_readable_path
+                src_path = get_readable_path(video_source)
+            except Exception:
+                src_path = video_source
+            cap = cv2.VideoCapture(src_path)
             if start_frame > 0:
                 cap.set(cv2.CAP_PROP_POS_FRAMES, int(start_frame))
 
@@ -305,12 +315,14 @@ class AdaptiveMaskTracker:
                     continue
 
                 need_reanchor = (offset % self.reanchor_interval == 0)
-                warped_mask, ratio = self.propagator.propagate(prev_gray, cur_gray, prev_mask)
+                warped_mask, ratio = self.propagator.propagate(prev_gray, cur_gray, prev_mask) if prev_mask is not None else (None, 0.0)
 
                 if need_reanchor or warped_mask is None:
                     ocr_box = self._pick_ocr_box(frame, cur_box)
                     if ocr_box is not None:
                         cur_box = ocr_box
+                        anchor_w = max(1, cur_box[1] - cur_box[0])
+                        anchor_h = max(1, cur_box[3] - cur_box[2])
                         self.segmenter.fit(frame, cur_box)
                         seg_m = self.segmenter.segment(frame, cur_box)
                         if not np.any(seg_m > 0):
@@ -348,6 +360,7 @@ class AdaptiveMaskTracker:
                     yield frame_no, self._apply_dilation(seg_m), "style_fallback"
                 else:
                     prev_gray = cur_gray
+                    prev_mask = None
                     empty_m = np.zeros((h, w), dtype=np.uint8)
                     yield frame_no, empty_m, "lost"
         finally:

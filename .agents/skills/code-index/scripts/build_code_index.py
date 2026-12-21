@@ -62,20 +62,24 @@ def build_index(min_lines: int = 400) -> str:
     return content
 
 
-def query_symbols(q: str) -> None:
+def query_symbols(q: str, source=None, limit=20) -> None:
     q_low = q.lower()
     hits = 0
-    for p in sorted(SRC_DIR.rglob("*.py")):
+    for p in ([source] if source else sorted(SRC_DIR.rglob("*.py"))):
         rel = p.relative_to(ROOT).as_posix()
         _, symbols = extract_file_symbols(p)
         for kind, name, s_line, e_line, methods in symbols:
             if q_low in name.lower():
                 print(f"{rel}:{s_line}-{e_line}  {kind} {name}")
                 hits += 1
+                if hits >= limit:
+                    return
             for m_name, ms, me in methods:
                 if q_low in m_name.lower() or q_low in f"{name}.{m_name}".lower():
                     print(f"{rel}:{ms}-{me}  {name}.{m_name}")
                     hits += 1
+                    if hits >= limit:
+                        return
     if hits == 0:
         print("no matching symbols found")
 
@@ -84,9 +88,17 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--query", "-q", type=str, default="", help="Query symbol substring")
     parser.add_argument("--min-lines", type=int, default=400)
+    parser.add_argument("--file", type=pathlib.Path, help="Restrict query to one Python file under src")
+    parser.add_argument("--limit", type=int, default=20, help="Maximum query results")
     args = parser.parse_args()
+    if args.limit < 1:
+        parser.error("--limit must be positive")
+    if args.file:
+        args.file = (ROOT / args.file).resolve()
+        if not args.query or not args.file.is_relative_to(SRC_DIR) or not args.file.is_file() or args.file.suffix != ".py":
+            parser.error("--file requires --query and a Python source under src")
     if args.query:
-        query_symbols(args.query)
+        query_symbols(args.query, args.file, args.limit)
     else:
         content = build_index(min_lines=args.min_lines)
         print(f"Wrote {INDEX_OUT.as_posix()} ({len(content):,} bytes)")

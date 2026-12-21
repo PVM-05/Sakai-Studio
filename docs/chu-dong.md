@@ -1,0 +1,54 @@
+# Xóa phụ đề và Việt hóa chữ động
+
+Mở **Công cụ → Xóa phụ đề**. Chọn **Xóa theo vùng** để khoanh vùng và xử lý hàng đợi. Chọn **Bám chữ và Việt hóa** để chỉnh chữ theo chuyển động. Hai chế độ dùng chung video và vị trí xem. Vùng bảo vệ từ chế độ xóa theo vùng được áp dụng suốt video khi xem kết quả và xuất. Khi lưu nháp, vùng bảo vệ được lưu thành mốc độc lập. Hãy lưu nháp trước khi đổi video.
+
+Có thể chọn **Mở video** ngay trong chế độ bám chữ. Nếu tác vụ đã xuất video, hãy quét chữ trên bản gốc hoặc mở nháp rồi chọn **Dùng kết quả xóa** để chèn chữ lên bản đã xử lý. Kiểm tra cảnh và thời gian khi tác vụ có cảnh báo. **Dùng nền đã xóa** cho phép chọn tệp khác. Tính năng này dùng tệp video trên máy. Bình luận chạy ngang của trình phát Bilibili thường nằm ngoài hình ảnh video. Hãy xem tệp gốc trước khi quyết định vùng cần xóa.
+
+## Dịch và chèn chữ Việt theo chuyển động
+
+- **Video còn chữ Trung**. Lưu cấu hình ở **Dịch phụ đề**, mở video rồi bấm **Việt hóa tự động**. Khi chưa có danh sách, ứng dụng quét chữ, chọn kiểu hiển thị theo hình dạng và vị trí, dịch, phục hồi nền bằng LaMa tiết kiệm rồi chèn chữ Việt.
+- **Đã có bản nháp**. Mở video gắn với nháp rồi bấm **Mở nháp**. Nút **Việt hóa tự động** dùng các vùng Xóa và Việt hóa đã có, bỏ qua các vùng Giữ và chỉ dịch phần còn thiếu. Với vùng tự khoanh, hãy nhập nội dung tiếng Việt. Nếu đã đủ bản dịch thì không cần cấu hình dịch.
+- **Đã có video sạch**. Mở video gốc cùng nháp, sau đó chọn **Dùng nền đã xóa** và chọn video sạch có cùng kích thước, số khung, tốc độ và cùng thứ tự cảnh. Chế độ **Chỉ chèn chữ** giữ nguyên nền. Lưu nháp từ bước này sẽ liên kết nháp với video sạch. Khi mở lại, hãy mở video sạch trước.
+- **Chỉnh kiểu chữ**. Chọn một dòng, sửa tiếng Việt, chọn Chữ thường, Hiện dần, Mờ dần, Hiện rồi mờ, Giữ vật tối phía trước, Chữ thu nhỏ hoặc Xoay dọc. Mọi kiểu chỉ chèn chữ và viền trên nền cảnh, kể cả khi mở nháp cũ. Nhập `Giá sốc | 100.000 mác` để chia hai dòng. Dùng **Xem kết quả** để kiểm tra, sau đó **Xuất MP4** để xuất đúng các thao tác đang đặt.
+
+Nếu có dòng dịch lỗi hoặc còn chữ Hán trong kết quả dịch máy, ứng dụng giữ lại nháp và dừng trước khi ghi video đích. Mở nháp để sửa các dòng còn thiếu. Nội dung OCR được gửi đến dịch vụ đã chọn khi xác nhận dịch trực tuyến.
+
+## Xóa chữ Trung trên toàn video
+
+Mở video rồi bấm **Chỉ xóa** và chọn nơi lưu MP4. Không cần quét thủ công trước. Tắt **Bỏ qua góc trên trái** nếu video có chữ cần xóa ở đó. Tùy chọn này chỉ lọc vị trí OCR, không phải mặt nạ bảo vệ logo.
+
+Ứng dụng quét mỗi 6 khung, đọc bổ sung mỗi 30 khung và theo dõi chuyển động hai chiều. Chế độ tự động luôn dùng **LaMa tiết kiệm**. Các mục chọn tốc độ quét và mô hình trên thanh công cụ dùng cho quy trình thủ công. Bộ lọc tìm dòng chứa chữ Hán, bỏ qua số đứng riêng. Nút **Chữ Trung** bỏ qua ký tự đơn dễ nhầm với vật thể. Bạn vẫn có thể chọn thủ công. OCR có thể bỏ sót chữ nhỏ, chữ cách điệu hoặc nhận nhầm chi tiết nền.
+
+Nếu đã chỉnh các mốc, mở bản nháp trước khi chạy. Vùng **Xóa** và **Việt hóa** được dùng để xóa theo mốc đã chỉnh. Nội dung dịch được lưu trong nháp nhưng không in lên video. Vùng **Giữ** loại trừ các phát hiện trùng. Nếu đã quét thủ công, hãy đặt các dòng cần xử lý thành **Xóa** trước vì mặc định chúng đang ở **Giữ**.
+
+Sau mỗi đoạn quét tối đa 600 khung, ứng dụng cập nhật một bản nháp mới cạnh video đích. Bấm **Dừng** sẽ giữ lại phần đã quét và giữ nguyên tệp đích. Để rà soát hoặc quét bổ sung, mở video gốc rồi bấm **Mở nháp**. Quét bổ sung vẫn đọc lại video từ đầu. Để xuất từ các mốc đã có mà không quét lại, dùng **Xuất MP4**.
+
+## Quét và chọn
+
+1. Bấm **Quét chữ**. Chế độ mặc định **Bám hai chiều** đọc ảnh rộng tối đa 832 pixel mỗi 6 khung và khi phát hiện chuyển cảnh. Ứng dụng dò chuyển động cả tới và lui giữa các lần đọc để tìm lại phần đầu của chữ vừa xuất hiện. Chữ nhỏ hoặc xuất hiện ngắn hơn khoảng quét có thể bị bỏ sót. Khi đó hãy chọn **Quét từng khung**.
+2. Bấm **Chữ Trung** để chọn các dòng chứa chữ Hán. Nút này bỏ qua cụm nằm sát góc trên trái khi bắt đầu để hạn chế chọn nhầm logo. Kiểm tra lại bảng vì logo ở vị trí khác vẫn có thể được chọn. Bấm cột thời gian để tới đầu đoạn. Giữ Ctrl hoặc Shift để điều chỉnh vùng chọn.
+3. **Giữ** là mặc định. **Xóa** chỉ phục hồi nền. **Việt hóa** phục hồi nền rồi chèn bản dịch. Khi có dòng Việt hóa chưa có nội dung, nút xuất bị khóa. Để bỏ qua dòng đó, chọn **Giữ**.
+4. Có thể sửa phần OCR. Tự nhập tiếng Việt sẽ chuyển dòng sang Việt hóa. Với dịch tự động, lưu cấu hình ở **Dịch phụ đề**, chọn dòng rồi bấm **Dịch dòng đã chọn sang tiếng Việt**. Hộp xác nhận cho biết dịch vụ sẽ dùng. Chỉ các dòng được chọn chưa có bản dịch và có chữ gốc được gửi dịch. Văn bản trùng nhau trong cùng lần dịch chỉ được dịch một lần. Kiểm tra lại số, tên riêng và ngữ cảnh.
+
+## Chỉnh thời gian và hình dạng
+
+- Kéo thanh thời gian, dùng hai nút mũi tên để đi từng khung. Kéo trong vùng chữ để di chuyển hoặc kéo góc để chỉnh phối cảnh. Thao tác tạo một mốc hiệu chỉnh. Ứng dụng nội suy độ lệch giữa các mốc trên quỹ đạo gốc. **Bỏ mốc** xóa điều chỉnh tại khung đang xem.
+- **Khoanh thêm** tạo vùng thủ công ở khung hiện tại. Đi đến khung cuối và bấm **Đặt cuối**. Sau đó quay lại các vị trí chữ đổi hướng, kéo chỉnh từng mốc. Có thể dùng **Đặt đầu** hoặc **Đặt cuối** để cắt các đoạn bị nhận nhầm. Vùng thủ công mặc định chỉ có hiệu lực một khung.
+- Nếu vùng chữ trên biển hiệu nghiêng hoặc bị che khuất, kiểm tra riêng lúc bắt đầu, đổi hướng và biến mất. Hãy tách đoạn thủ công khi chữ biến mất hẳn rồi hiện lại. Khung chữ ôm cả phần nền phía trong và có lề 2 pixel. Hai vùng giao nhau vẫn có thể ảnh hưởng nhau, lựa chọn Giữ không tạo vùng bảo vệ tuyệt đối.
+- Bản dịch giữ nguyên số dòng khi vùng chữ co giãn. Dùng dấu ` | ` có khoảng trắng hai bên để ngắt dòng chủ động. Nếu chữ quá nhỏ, chọn phông Arial hẹp, rút gọn câu hoặc mở rộng khung.
+- Khi quét mới bằng **Việt hóa tự động**, ứng dụng ước lượng màu từ nhiều mẫu rồi giữ một màu cho cả cụm. Chọn **Lấy màu** để lấy lại màu ở khung rõ nhất hoặc **Màu** để tự chọn. Nếu đang dùng nền sạch, hãy chọn video gốc khi được hỏi. Có thể chọn phông và bật tắt **Viền**. Khi có đủ mẫu cho chữ thường, ứng dụng so sánh độ tương phản ở hai đầu đoạn để ước lượng hiệu ứng hiện và mờ. Nếu cảnh đổi sáng làm nhận sai, chọn **Chữ thường** để tắt hiệu ứng. Các góc khung điều khiển vị trí, độ nghiêng và tỉ lệ chữ. Phông gốc không được nhận dạng chính xác từ ảnh.
+
+## Sửa cảnh chớp chữ hoặc mất vật thể
+
+1. Tua tới chỗ bị chớp, bấm **Rà chữ sót**. Công cụ đọc từng khung trong khoảng một giây trước và sau vị trí này. Các vùng mới nằm đầu danh sách và được đặt **Giữ** để bạn duyệt. Lượt tự động cũng mặc định giữ các nhận diện chỉ có một ký tự vì chúng dễ trùng với họa tiết.
+2. Nếu nền còn chữ Trung và đã có bản dịch, chọn **Xóa** cho vùng mới trên nền sạch. Tùy chọn **Xóa sót** dùng OpenCV để dặm nền trước khi chèn chữ. Nếu thiếu cả bản dịch, nhập tiếng Việt vào vùng mới. Nếu OCR bỏ qua chữ, chọn **Khoanh thêm** và đặt thời gian thủ công.
+3. Khi một vật thể bị nhận nhầm, chuyển dòng tương ứng sang **Giữ**. Nếu vùng xóa khác chồng lên nó, khoanh riêng vật thể, đặt thời gian và chọn **Bảo vệ**. Vùng này luôn lấy điểm ảnh từ video đầu vào, kể cả khi chữ Việt che lên. Để khôi phục vật thể đã mất từ lượt xuất trước, cần dùng đầu vào còn vật thể đó.
+4. Dùng **Xem kết quả** kiểm tra hai đầu và giữa đoạn, rồi **Lưu nháp** và **Xuất MP4**. Lượt quét tự động có thể nối tối đa hai khung trống khi nội dung và vị trí khớp, trừ khi có cảnh cắt hoặc một nội dung khác tại đó.
+
+## Kiểm tra và xuất
+
+**Nhanh · OpenCV** phù hợp với nền đơn giản. **Chi tiết · LaMa** cần trọng số Big-LaMa, có thể chậm hơn và dùng nhiều bộ nhớ. **LaMa tiết kiệm** gom các vùng chữ gần nhau và giới hạn kích thước ảnh đưa vào mô hình. Cách này giữ độ phân giải video nhưng có thể làm mềm chi tiết trong vùng xóa. Cả ba chế độ phục hồi theo từng khung, có thể nhấp nháy trên nền phức tạp. **Xem kết quả** dựng một khung bằng phương pháp đang chọn. Bấm **Xem gốc** để chỉnh tiếp.
+
+Bấm **Lưu nháp** trước khi đóng. Để tiếp tục, mở cùng video rồi **Mở nháp**. Tệp JSON lưu văn bản, tọa độ, thời gian và lựa chọn của từng dòng. Bản nháp kiểm tra tên, dung lượng và thời điểm sửa video. Không chia sẻ bản nháp nếu nội dung riêng tư.
+
+**Xuất MP4** dùng H.264. Khi FFprobe xác nhận các luồng âm thanh đều là AAC, ứng dụng sao chép trực tiếp âm thanh. Các trường hợp khác dùng bộ mã hóa AAC. Ứng dụng ưu tiên tốc độ khung hình dạng phân số của nguồn nếu khớp với tốc độ OpenCV đọc được. Với video có tốc độ khung hình thay đổi, hãy kiểm tra đồng bộ tiếng sau xuất. Ứng dụng ghi vào thư mục tạm rồi mới thay tệp đích. Có thể bấm **Dừng** trong lúc xử lý. Một lượt suy luận đang chạy có thể cần hoàn thành trước khi dừng.

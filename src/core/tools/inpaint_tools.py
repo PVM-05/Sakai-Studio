@@ -73,6 +73,18 @@ def _build_box_uint8_mask(size: Tuple[int, int], coords_list, dilation: int = 8,
     if not coords_list:
         return mask
 
+    auto_dil = True
+    try:
+        if getattr(config, 'autoMaskDilation', None) is not None:
+            auto_dil = bool(config.autoMaskDilation.value)
+    except Exception:
+        auto_dil = True
+
+    def _box_pad(bh: int) -> int:
+        if not auto_dil:
+            return max(0, int(dilation))
+        return max(int(dilation), calc_adaptive_padding(bh))
+
     for coords in coords_list:
         if coords is None or isinstance(coords, dict):
             continue
@@ -82,7 +94,7 @@ def _build_box_uint8_mask(size: Tuple[int, int], coords_list, dilation: int = 8,
             ymin = int(np.min(coords[:, 1]))
             ymax = int(np.max(coords[:, 1]))
             box_height = abs(ymax - ymin)
-            pad = max(int(dilation), calc_adaptive_padding(box_height))
+            pad = _box_pad(box_height)
             x1 = max(0, xmin - pad)
             y1 = max(0, ymin - pad)
             x2 = min(w, xmax + pad)
@@ -94,7 +106,7 @@ def _build_box_uint8_mask(size: Tuple[int, int], coords_list, dilation: int = 8,
             xmin, xmax, ymin, ymax, sam2_data = coords
             binary_mask = _unpack_sam2_mask(sam2_data, h, w)
             box_height = abs(ymax - ymin)
-            pad = max(int(dilation), calc_adaptive_padding(box_height))
+            pad = _box_pad(box_height)
 
             if pad > 0:
                 kernel = np.ones((pad * 2 + 1, pad * 2 + 1), np.uint8)
@@ -106,7 +118,7 @@ def _build_box_uint8_mask(size: Tuple[int, int], coords_list, dilation: int = 8,
         elif len(coords) >= 4:
             xmin, xmax, ymin, ymax = [int(v) for v in coords[:4]]
             box_height = abs(ymax - ymin)
-            pad = max(int(dilation), calc_adaptive_padding(box_height))
+            pad = _box_pad(box_height)
 
             x1 = max(0, xmin - pad)
             y1 = max(0, ymin - pad)
@@ -159,10 +171,10 @@ def _build_box_uint8_mask(size: Tuple[int, int], coords_list, dilation: int = 8,
                 elif isinstance(c, (tuple, list)) and len(c) >= 4 and all(isinstance(v, (int, float, np.integer, np.floating)) for v in c[:4]):
                     valid_boxes.append(tuple(int(v) for v in c[:4]))
             if valid_boxes:
-                boxes = [[max(0, c[0] - max(int(dilation), calc_adaptive_padding(abs(c[3] - c[2])))),
-                          max(0, c[2] - max(int(dilation), calc_adaptive_padding(abs(c[3] - c[2])))),
-                          min(w, c[1] + max(int(dilation), calc_adaptive_padding(abs(c[3] - c[2])))),
-                          min(h, c[3] + max(int(dilation), calc_adaptive_padding(abs(c[3] - c[2]))))] for c in valid_boxes]
+                boxes = [[max(0, c[0] - _box_pad(abs(c[3] - c[2]))),
+                          max(0, c[2] - _box_pad(abs(c[3] - c[2]))),
+                          min(w, c[1] + _box_pad(abs(c[3] - c[2]))),
+                          min(h, c[3] + _box_pad(abs(c[3] - c[2])))] for c in valid_boxes]
                 mask = refine_mask_with_sam2(
                     frame,
                     boxes,
@@ -231,7 +243,9 @@ def _expand_translucent_bar_mask(crop: np.ndarray, crop_mask: np.ndarray) -> np.
         return crop_mask
 
     out_mask = crop_mask.copy()
-    bar_luma = float(np.median(gray_f[bar_rows]))
+    bar_bg_mask = bar_rows[:, np.newaxis] & (text_dilated == 0)
+    bar_bg_vals = gray_f[bar_bg_mask]
+    bar_luma = float(np.median(bar_bg_vals)) if bar_bg_vals.size > 0 else float(np.median(gray_f[bar_rows]))
     # Đánh dấu các điểm ảnh trên những hàng thuộc thanh nền có độ sáng khớp dải nền mờ
     tol = max(18.0, abs(bar_luma - outer_luma) * 0.65)
     for r in np.where(bar_rows)[0]:
@@ -241,8 +255,61 @@ def _expand_translucent_bar_mask(crop: np.ndarray, crop_mask: np.ndarray) -> np.
     return out_mask
 
 
+def _resolve_effective_dilation(box_h: int, crop: np.ndarray, base_dilation: int) -> int:
+    """Xác định độ giãn nở hiệu dụng: tôn trọng giá trị thủ công khi tắt Tự động giãn nở, tự co giãn theo cỡ chữ khi bật."""
+    auto_dil = True
+    try:
+        if getattr(config, 'autoMaskDilation', None) is not None:
+            auto_dil = bool(config.autoMaskDilation.value)
+    except Exception:
+        auto_dil = True
+
+    if not auto_dil:
+        return max(0, int(base_dilation))
+
+    h = max(8, int(box_h))
+    sw = 0.0
+    try:
+        from src.ai_engines.detection import measure_text_stroke_width
+        sw = float(measure_text_stroke_width(crop))
+    except Exception:
+        sw = 0.0
+    raw = max(sw * 0.75, h * 0.10) if sw > 0.0 else (h * 0.12)
+    max_cap = max(4, min(10, int(round(h * 0.18))))
+    return int(np.clip(int(round(raw)), 2, max_cap))
+
+
+def _edge_aware_dilate(crop_mask: np.ndarray, crop_gray: np.ndarray, eff_dilation: int) -> np.ndarray:
+    """Giãn nở mặt nạ từng bước nhưng dừng lại trước cạnh sắc nét của ảnh đại diện bên cạnh."""
+    if eff_dilation <= 0 or not np.any(crop_mask > 0):
+        return crop_mask
+    if crop_gray is None or crop_gray.size == 0:
+        k = cv2.getStructuringElement(cv2.MORPH_RECT, (eff_dilation * 2 + 1, eff_dilation * 2 + 1))
+        return cv2.dilate(crop_mask, k)
+
+    gx = cv2.Sobel(crop_gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(crop_gray, cv2.CV_32F, 0, 1, ksize=3)
+    # Chuẩn hóa biên độ Sobel 3x3 về thang 0..255 để không chặn nhầm viền chữ và dấu mũ
+    gmag = cv2.magnitude(gx, gy) / 4.0
+    seed_r = max(3, min(int(eff_dilation), 5))
+    seed_pad = cv2.dilate((crop_mask > 0).astype(np.uint8), np.ones((seed_r * 2 + 1, seed_r * 2 + 1), np.uint8), iterations=1)
+    # Chỉ dựng rào chắn tại các cạnh ngoại lai rất gắt nằm ngoài vùng viền/dấu của chữ
+    barrier = (gmag > 58.0) & (seed_pad == 0)
+    if not np.any(barrier):
+        k = cv2.getStructuringElement(cv2.MORPH_RECT, (eff_dilation * 2 + 1, eff_dilation * 2 + 1))
+        return cv2.dilate(crop_mask, k)
+
+    cur = crop_mask.copy()
+    k3 = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+    for _ in range(int(eff_dilation)):
+        nxt = cv2.dilate(cur, k3, iterations=1)
+        nxt[barrier] = 0
+        cur = nxt
+    return cur
+
+
 def _build_text_stroke_uint8_mask(frame: np.ndarray, size: Tuple[int, int], coords_list, dilation: int = 8) -> np.ndarray:
-    """Tạo mặt nạ nhị phân uint8 bám sát nét chữ (Canny + Otsu), hỗ trợ cả hộp 4 phần tử và 5 phần tử SAM2, có fallback an toàn về hộp nếu vùng chọn đồng màu."""
+    """Tạo mặt nạ nhị phân uint8 bám sát nét chữ (Canny + Otsu), chỉ tách nét bên trong hộp chữ và tự loại khối ảnh đặc."""
     h_frame, w_frame = (frame.shape[:2] if frame is not None else (int(size[0]), int(size[1])))
     mask = np.zeros((h_frame, w_frame), dtype=np.uint8)
     if not coords_list:
@@ -261,9 +328,12 @@ def _build_text_stroke_uint8_mask(frame: np.ndarray, size: Tuple[int, int], coor
         elif isinstance(coords, (tuple, list)) and len(coords) == 5 and coords[4] is not None:
             xmin, xmax, ymin, ymax, sam2_data = coords
             binary_mask = _unpack_sam2_mask(sam2_data, h_frame, w_frame)
-            pad = max(int(dilation), calc_adaptive_padding(abs(ymax - ymin)))
-            if pad > 0:
-                kernel = np.ones((pad * 2 + 1, pad * 2 + 1), np.uint8)
+            sx1, sx2 = max(0, min(w_frame, int(xmin))), max(0, min(w_frame, int(xmax)))
+            sy1, sy2 = max(0, min(h_frame, int(ymin))), max(0, min(h_frame, int(ymax)))
+            sam_crop = frame[sy1:sy2, sx1:sx2] if (sx2 > sx1 and sy2 > sy1) else frame
+            eff_pad = _resolve_effective_dilation(abs(ymax - ymin), sam_crop, dilation)
+            if eff_pad > 0:
+                kernel = np.ones((eff_pad * 2 + 1, eff_pad * 2 + 1), np.uint8)
                 dilated = cv2.dilate((binary_mask > 0).astype(np.uint8) * 255, kernel, iterations=1)
                 mask[dilated > 0] = 255
             else:
@@ -273,51 +343,96 @@ def _build_text_stroke_uint8_mask(frame: np.ndarray, size: Tuple[int, int], coor
             xmin, xmax, ymin, ymax = [int(v) for v in coords[:4]]
         else:
             continue
-        pad = max(int(dilation), calc_adaptive_padding(abs(ymax - ymin)))
-        x1 = max(0, xmin - pad)
-        y1 = max(0, ymin - pad)
-        x2 = min(w_frame, xmax + pad)
-        y2 = min(h_frame, ymax + pad)
-        if x2 <= x1 or y2 <= y1:
+
+        xmin_c = max(0, min(w_frame, xmin))
+        xmax_c = max(0, min(w_frame, xmax))
+        ymin_c = max(0, min(h_frame, ymin))
+        ymax_c = max(0, min(h_frame, ymax))
+        if xmax_c <= xmin_c or ymax_c <= ymin_c:
             continue
 
+        box_h = ymax_c - ymin_c
+        box_w = xmax_c - xmin_c
+        inner_crop = frame[ymin_c:ymax_c, xmin_c:xmax_c]
+        if inner_crop.size == 0:
+            continue
 
+        eff_dilation = _resolve_effective_dilation(box_h, inner_crop, dilation)
+        outline_r = max(3, min(7, int(round(box_h * 0.14))))
+        pad = max(eff_dilation, outline_r)
+        x1 = max(0, xmin_c - pad)
+        y1 = max(0, ymin_c - pad)
+        x2 = min(w_frame, xmax_c + pad)
+        y2 = min(h_frame, ymax_c + pad)
         crop = frame[y1:y2, x1:x2]
-        if crop.size == 0:
-            continue
+        gray_full = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+        crop_mask = np.zeros_like(gray_full)
 
-        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
-        crop_mask = np.zeros_like(gray)
+        # Chỉ chạy phân tách nét chữ bên trong đúng hộp chữ [xmin_c:xmax_c, ymin_c:ymax_c] để không hút ảnh bên ngoài
+        bx1 = xmin_c - x1
+        by1 = ymin_c - y1
+        bx2 = bx1 + box_w
+        by2 = by1 + box_h
+        gray_in = gray_full[by1:by2, bx1:bx2]
+        inner_mask = np.zeros_like(gray_in)
 
-        # Chỉ phân tách Canny + Otsu + LAB khi vùng chọn có độ biến thiên sáng tối hoặc màu sắc thực sự
-        lab_dist_std = 0.0
+        # Lấy vòng nền ngoài quanh hộp chữ để xác định đúng cực chữ/nền ngay cả khi chữ đậm chiếm >50% diện tích
+        ring_mask = np.ones(gray_full.shape, dtype=bool)
+        ring_mask[by1:by2, bx1:bx2] = False
+        has_outer_ring = int(np.count_nonzero(ring_mask)) >= 16
+        if has_outer_ring:
+            bg_gray_med = float(np.median(gray_full[ring_mask]))
+        elif box_h >= 6 and box_w >= 6:
+            border_vals = np.concatenate([
+                gray_in[:2, :].ravel(), gray_in[-2:, :].ravel(),
+                gray_in[:, :2].ravel(), gray_in[:, -2:].ravel(),
+            ])
+            bg_gray_med = float(np.median(border_vals))
+        else:
+            bg_gray_med = float(np.median(gray_in))
+
         lab_otsu = None
-        if crop.ndim == 3 and crop.shape[2] >= 3:
+        if inner_crop.ndim == 3 and inner_crop.shape[2] >= 3:
             try:
-                lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).astype(np.float32)
-                med_l = float(np.median(lab[:, :, 0]))
-                med_a = float(np.median(lab[:, :, 1]))
-                med_b = float(np.median(lab[:, :, 2]))
+                lab = cv2.cvtColor(inner_crop, cv2.COLOR_BGR2LAB).astype(np.float32)
+                if has_outer_ring and crop.ndim == 3 and crop.shape[2] >= 3:
+                    lab_crop = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).astype(np.float32)
+                    ring_lab = lab_crop[ring_mask]
+                    med_l = float(np.median(ring_lab[:, 0]))
+                    med_a = float(np.median(ring_lab[:, 1]))
+                    med_b = float(np.median(ring_lab[:, 2]))
+                else:
+                    med_l = float(np.median(lab[:, :, 0]))
+                    med_a = float(np.median(lab[:, :, 1]))
+                    med_b = float(np.median(lab[:, :, 2]))
                 lab_dist = np.sqrt(
                     (lab[:, :, 0] - med_l) ** 2
                     + 1.5 * (lab[:, :, 1] - med_a) ** 2
                     + 1.5 * (lab[:, :, 2] - med_b) ** 2
                 )
-                lab_dist_std = float(lab_dist.std())
-                if lab_dist_std >= 6.0:
+                if float(lab_dist.std()) >= 6.0:
                     lab_u8 = np.clip(lab_dist, 0, 255).astype(np.uint8)
                     _, candidate_lab = cv2.threshold(lab_u8, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
                     fill_ratio = float(np.count_nonzero(candidate_lab)) / float(max(1, candidate_lab.size))
-                    if 0.005 <= fill_ratio <= 0.75:
+                    if 0.005 <= fill_ratio <= 0.85:
                         lab_otsu = candidate_lab
             except Exception:
                 lab_otsu = None
 
-        if float(gray.std()) >= 2.0 or lab_otsu is not None:
-            blurred = cv2.GaussianBlur(gray, (3, 3), 0)
+        if float(gray_in.std()) >= 2.0 or lab_otsu is not None:
+            blurred = cv2.GaussianBlur(gray_in, (3, 3), 0)
             edges = cv2.Canny(blurred, 30, 120)
             _, otsu = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-            if np.mean(otsu) > 127:
+            fg_vals = blurred[otsu == 255]
+            bg_vals = blurred[otsu == 0]
+            if fg_vals.size > 0 and bg_vals.size > 0:
+                dist_white = abs(float(np.mean(fg_vals)) - bg_gray_med)
+                dist_black = abs(float(np.mean(bg_vals)) - bg_gray_med)
+                if dist_black > dist_white + 5.0:
+                    otsu = cv2.bitwise_not(otsu)
+                elif dist_white <= dist_black + 5.0 and np.mean(otsu) > 127:
+                    otsu = cv2.bitwise_not(otsu)
+            elif np.mean(otsu) > 127:
                 otsu = cv2.bitwise_not(otsu)
             combined = cv2.bitwise_or(edges, otsu)
             if lab_otsu is not None:
@@ -325,44 +440,84 @@ def _build_text_stroke_uint8_mask(frame: np.ndarray, size: Tuple[int, int], coor
             kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
             closed = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, kernel)
             contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            small_text_cnts = sum(
+                1 for c in contours
+                if 3 <= cv2.contourArea(c) < max(60.0, float(box_h * box_h) * 0.45)
+            )
             for cnt in contours:
                 area = cv2.contourArea(cnt)
                 cx, cy, cw, ch = cv2.boundingRect(cnt)
-                if area < 3 and (cw < 2 or ch < 2):
+                fg_px = int(np.count_nonzero(closed[cy:cy + ch, cx:cx + cw]))
+                if area < 3 and fg_px < 2:
                     continue
-                cv2.drawContours(crop_mask, [cnt], -1, 255, thickness=-1)
+                # Lọc bỏ khối ảnh đại diện / biểu tượng vuông đặc ruột ít nét cạnh bên trong (giữ nguyên chữ Hán vuông nhiều nét)
+                aspect_c = float(cw) / float(max(1, ch))
+                actual_fill = float(fg_px) / float(max(1, cw * ch))
+                is_large_square_graphic = False
+                if (
+                    (small_text_cnts >= 3 or box_w > box_h * 2.5)
+                    and cw >= max(24, int(box_h * 0.72))
+                    and ch >= max(24, int(box_h * 0.72))
+                    and actual_fill >= 0.76
+                    and 0.55 <= aspect_c <= 1.85
+                ):
+                    if cw > 10 and ch > 10:
+                        inner_edges = edges[cy + 3:cy + ch - 3, cx + 3:cx + cw - 3]
+                        inner_edge_density = float(np.count_nonzero(inner_edges)) / float(max(1, inner_edges.size))
+                        if inner_edge_density < 0.14:
+                            is_large_square_graphic = True
+                    else:
+                        is_large_square_graphic = True
+                if is_large_square_graphic:
+                    continue
+                cv2.drawContours(inner_mask, [cnt], -1, 255, thickness=-1)
 
-        # Fallback an toàn: nếu không bắt được contour nào trên vùng chọn hợp lệ, tô kín hộp vùng chọn
-        if not np.any(crop_mask > 0):
-            bx1 = max(0, xmin - x1)
-            by1 = max(0, ymin - y1)
-            bx2 = min(x2 - x1, xmax - x1)
-            by2 = min(y2 - y1, ymax - y1)
-            if bx2 > bx1 and by2 > by1:
-                crop_mask[by1:by2, bx1:bx2] = 255
-            else:
-                crop_mask[:, :] = 255
+        if not np.any(inner_mask > 0):
+            inner_mask[:, :] = 255
 
-        # Ôm trọn bóng đổ bất đối xứng nhẹ ở phía dưới và bên phải chữ
-        if np.any(crop_mask > 0) and crop_mask.shape[0] > 4 and crop_mask.shape[1] > 4:
+        crop_mask[by1:by2, bx1:bx2] = inner_mask
+
+        # Bắt trọn viền đen / viền sáng / bóng đổ gắn liền trực tiếp vào nét chữ
+        if np.any(crop_mask > 0) and gray_full.size > 0:
+            core_bin = (crop_mask > 0).astype(np.uint8)
+            outer_excl = cv2.dilate(core_bin, np.ones((13, 13), np.uint8), iterations=1)
+            bg_vals = gray_full[outer_excl == 0]
+            if bg_vals.size < 16:
+                bg_vals = gray_full[core_bin == 0]
+            if bg_vals.size > 0:
+                bg_luma = float(np.median(bg_vals))
+                core_luma = float(np.mean(gray_full[core_bin > 0]))
+                halo_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (outline_r * 2 + 1, outline_r * 2 + 1))
+                halo_ring = (cv2.dilate(core_bin, halo_k, iterations=1) > 0) & (core_bin == 0)
+                if core_luma > bg_luma + 16.0:
+                    cand_outline = halo_ring & ((gray_full < bg_luma - 18.0) | ((bg_luma > 50.0) & (gray_full < 44.0)))
+                elif core_luma < bg_luma - 16.0:
+                    cand_outline = halo_ring & (gray_full > bg_luma + 18.0)
+                else:
+                    cand_outline = np.zeros_like(halo_ring, dtype=bool)
+                if np.any(cand_outline):
+                    seed_touch = cv2.dilate(core_bin, np.ones((3, 3), np.uint8), iterations=1) > 0
+                    num_c, labels_c = cv2.connectedComponents(cand_outline.astype(np.uint8), connectivity=8)
+                    if num_c > 1:
+                        touch_labels = set(np.unique(labels_c[seed_touch & cand_outline]).tolist())
+                        touch_labels.discard(0)
+                        if touch_labels:
+                            valid_outline = np.isin(labels_c, list(touch_labels))
+                            crop_mask[valid_outline] = 255
+                            if eff_dilation == 0:
+                                k_cross = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+                                crop_mask = cv2.dilate(crop_mask, k_cross, iterations=1)
+
+        # Ôm trọn bóng đổ bất đối xứng nhẹ chỉ khi có giãn nở (> 0)
+        if eff_dilation > 0 and np.any(crop_mask > 0) and crop_mask.shape[0] > 4 and crop_mask.shape[1] > 4:
             shadow_shift = np.zeros_like(crop_mask)
             shadow_shift[2:, 2:] = crop_mask[:-2, :-2]
             crop_mask = cv2.bitwise_or(crop_mask, shadow_shift)
 
-        # Mở rộng ôm trọn thanh nền bán trong suốt nếu chữ nằm trên dải mờ đồng nhất
-        crop_mask = _expand_translucent_bar_mask(crop, crop_mask)
-
-        # Tính độ giãn nở thích ứng theo độ dày nét chữ đo được
-        eff_dilation = dilation
-        try:
-            from src.ai_engines.detection import calculate_adaptive_stroke_dilation
-            eff_dilation = calculate_adaptive_stroke_dilation(crop, base_dilation=dilation)
-        except Exception:
-            eff_dilation = dilation
-
+        # Mở rộng ôm trọn thanh nền bán trong suốt nếu có giãn nở và chữ nằm trên dải mờ đồng nhất
         if eff_dilation > 0:
-            kernel_dilate = cv2.getStructuringElement(cv2.MORPH_RECT, (eff_dilation * 2 + 1, eff_dilation * 2 + 1))
-            crop_mask = cv2.dilate(crop_mask, kernel_dilate)
+            crop_mask = _expand_translucent_bar_mask(crop, crop_mask)
+            crop_mask = _edge_aware_dilate(crop_mask, gray_full, eff_dilation)
 
         mask[y1:y2, x1:x2] = np.maximum(mask[y1:y2, x1:x2], crop_mask)
 
@@ -397,15 +552,20 @@ def _apply_freehand_strokes_uint8(mask: np.ndarray, strokes_list, dilation: int 
         thickness = base_thick if is_eraser else (base_thick + max(0, int(dilation)))
         stroke_layer = np.zeros((h, w), dtype=np.uint8)
 
+        is_norm_pts = all(
+            isinstance(p[0], (float, np.floating)) and isinstance(p[1], (float, np.floating))
+            and 0.0 <= float(p[0]) <= 1.0 and 0.0 <= float(p[1]) <= 1.0
+            for p in pts
+        )
         if len(pts) == 1:
-            px = int(pts[0][0] * w) if pts[0][0] <= 1.0 else int(pts[0][0])
-            py = int(pts[0][1] * h) if pts[0][1] <= 1.0 else int(pts[0][1])
+            px = int(pts[0][0] * w) if is_norm_pts else int(pts[0][0])
+            py = int(pts[0][1] * h) if is_norm_pts else int(pts[0][1])
             cv2.circle(stroke_layer, (px, py), max(1, thickness // 2), 255, thickness=-1)
         else:
             int_pts = []
             for p in pts:
-                px = int(p[0] * w) if p[0] <= 1.0 else int(p[0])
-                py = int(p[1] * h) if p[1] <= 1.0 else int(p[1])
+                px = int(p[0] * w) if is_norm_pts else int(p[0])
+                py = int(p[1] * h) if is_norm_pts else int(p[1])
                 int_pts.append([px, py])
             int_pts_arr = np.array(int_pts, dtype=np.int32)
             cv2.polylines(stroke_layer, [int_pts_arr], isClosed=False, color=255, thickness=thickness, lineType=cv2.LINE_AA)
@@ -420,13 +580,57 @@ def _apply_freehand_strokes_uint8(mask: np.ndarray, strokes_list, dilation: int 
     return mask
 
 
+def _compute_net_erased_mask(h: int, w: int, strokes_list) -> np.ndarray:
+    """Tính vùng tẩy ròng theo đúng thứ tự thời gian (nét cọ vẽ sau ghi đè xóa trạng thái tẩy trước đó)."""
+    erased = np.zeros((h, w), dtype=np.uint8)
+    for stroke in strokes_list:
+        if not isinstance(stroke, dict):
+            continue
+        pts = stroke.get('points', [])
+        if not pts:
+            continue
+        is_eraser = bool(stroke.get('is_eraser', False))
+        r_val = stroke.get('radius', 20)
+        if isinstance(r_val, (int, float)) and 0 < r_val <= 1.0:
+            thickness = max(4, int(r_val * w * 2))
+        else:
+            thickness = max(4, int(r_val))
+        layer = np.zeros((h, w), dtype=np.uint8)
+        is_norm = all(
+            isinstance(p[0], (float, np.floating)) and isinstance(p[1], (float, np.floating))
+            and 0.0 <= float(p[0]) <= 1.0 and 0.0 <= float(p[1]) <= 1.0
+            for p in pts
+        )
+        if len(pts) == 1:
+            px = int(pts[0][0] * w) if is_norm else int(pts[0][0])
+            py = int(pts[0][1] * h) if is_norm else int(pts[0][1])
+            cv2.circle(layer, (px, py), max(1, thickness // 2), 255, thickness=-1)
+        else:
+            arr = np.array(
+                [[int(p[0] * w) if is_norm else int(p[0]), int(p[1] * h) if is_norm else int(p[1])] for p in pts],
+                dtype=np.int32,
+            )
+            cv2.polylines(layer, [arr], isClosed=False, color=255, thickness=thickness, lineType=cv2.LINE_AA)
+            for pt in arr:
+                cv2.circle(layer, (int(pt[0]), int(pt[1])), max(1, thickness // 2), 255, thickness=-1)
+        if is_eraser:
+            erased[layer > 0] = 255
+        else:
+            erased[layer > 0] = 0
+    return erased
+
+
 def _finalize_float_mask(mask: np.ndarray, feather_pixels: int = 8) -> np.ndarray:
-    """Làm mềm biên Gaussian ra phía ngoài, giữ nguyên lõi chữ bằng 1.0."""
-    if feather_pixels > 0 and np.any(mask > 0):
-        ksize = 2 * int(feather_pixels) + 1
-        blurred = cv2.GaussianBlur(mask, (ksize, ksize), 0)
-        return np.maximum(blurred.astype(np.float32) / 255.0, (mask > 0).astype(np.float32))
-    return (mask > 0).astype(np.float32)
+    """Làm mềm biên mượt liên tục ra phía ngoài bằng hàm khoảng cách, giữ nguyên lõi chữ bằng 1.0."""
+    core = (mask > 0)
+    if feather_pixels > 0 and np.any(core) and not np.all(core):
+        inv = (~core).astype(np.uint8)
+        dist = cv2.distanceTransform(inv, cv2.DIST_L2, 3)
+        t = np.clip(1.0 - dist / float(max(1, int(feather_pixels))), 0.0, 1.0)
+        alpha = t * t * (3.0 - 2.0 * t)
+        alpha[core] = 1.0
+        return alpha.astype(np.float32)
+    return core.astype(np.float32)
 
 
 def create_mask(size, coords_list, dilation=8, feather_pixels=8, frame=None):
@@ -460,12 +664,21 @@ def create_stroke_mask(frame, size, coords_or_strokes, dilation=8, feather_pixel
     return create_text_stroke_mask(frame, size, coords_or_strokes, dilation=dilation, feather_pixels=feather_pixels)
 
 
-def create_combined_mask(size, coords_list=None, strokes_list=None, dilation=8, feather_pixels=8, frame=None, mask_type=None):
+def create_combined_mask(
+    size,
+    coords_list=None,
+    strokes_list=None,
+    dilation=8,
+    feather_pixels=8,
+    frame=None,
+    mask_type=None,
+    protected_areas=None,
+):
     """
     Tạo mặt nạ tổng hợp thống nhất cho cả Xem Trước và Xuất Video:
-    1. Tạo lớp nền từ coords_list theo mask_type ('stroke', 'box' hoặc 'polygon', hỗ trợ cả đa giác điểm, 4-tuple và 5-tuple SAM2)
+    1. Tạo lớp nền từ coords_list theo mask_type ('stroke', 'box' hoặc 'polygon')
     2. Áp dụng tuần tự strokes_list (nét cọ cộng vào mặt nạ, cục tẩy xóa khỏi mặt nạ)
-    3. Làm mềm biên Gaussian và trả về float32 [0.0, 1.0]
+    3. Làm mềm biên Gaussian, sau đó khóa tuyệt đối về 0.0 cho vùng đã tẩy và vùng bảo vệ
     """
     h, w = int(size[0]), int(size[1])
     if mask_type is None:
@@ -476,8 +689,25 @@ def create_combined_mask(size, coords_list=None, strokes_list=None, dilation=8, 
             strokes_list = coords_list
             mask = np.zeros((h, w), dtype=np.uint8)
         elif str(mask_type).lower() == "polygon":
-            poly_float = create_polygon_mask((h, w), coords_list, dilation=dilation, feather_pixels=0)
-            mask = (poly_float * 255).astype(np.uint8)
+            auto_dil = bool(getattr(getattr(config, 'autoMaskDilation', None), 'value', False))
+            if auto_dil:
+                mask = np.zeros((h, w), dtype=np.uint8)
+                for item in coords_list:
+                    poly_float = create_polygon_mask((h, w), [item], dilation=0, feather_pixels=0)
+                    poly_u8 = (poly_float * 255).astype(np.uint8)
+                    ys, xs = np.nonzero(poly_u8)
+                    if ys.size > 0:
+                        py1, py2 = int(ys.min()), int(ys.max()) + 1
+                        px1, px2 = int(xs.min()), int(xs.max()) + 1
+                        poly_crop = frame[py1:py2, px1:px2] if frame is not None else None
+                        eff_d = _resolve_effective_dilation(py2 - py1, poly_crop, dilation)
+                        if eff_d > 0:
+                            k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (eff_d * 2 + 1, eff_d * 2 + 1))
+                            poly_u8 = cv2.dilate(poly_u8, k, iterations=1)
+                    mask = cv2.bitwise_or(mask, poly_u8)
+            else:
+                poly_float = create_polygon_mask((h, w), coords_list, dilation=dilation, feather_pixels=0)
+                mask = (poly_float * 255).astype(np.uint8)
         elif str(mask_type).lower() == "stroke" and frame is not None:
             mask = _build_text_stroke_uint8_mask(frame, (h, w), coords_list, dilation=dilation)
         else:
@@ -488,7 +718,25 @@ def create_combined_mask(size, coords_list=None, strokes_list=None, dilation=8, 
     if strokes_list:
         mask = _apply_freehand_strokes_uint8(mask, strokes_list, dilation=dilation)
 
-    return _finalize_float_mask(mask, feather_pixels=feather_pixels)
+    float_mask = _finalize_float_mask(mask, feather_pixels=feather_pixels)
+
+    # Khóa cứng vùng nét tẩy ròng sau bước làm mềm biên (tôn trọng nét cọ vẽ đè sau khi tẩy)
+    if strokes_list and any(isinstance(s, dict) and s.get('is_eraser', False) for s in strokes_list):
+        net_erased = _compute_net_erased_mask(h, w, strokes_list)
+        float_mask[net_erased > 0] = 0.0
+
+    # Khóa cứng toàn bộ vùng bảo vệ (xanh lá) về 0.0 tuyệt đối
+    if protected_areas:
+        for p_area in protected_areas:
+            if not isinstance(p_area, (tuple, list)) or len(p_area) < 4:
+                continue
+            py1, py2, px1, px2 = [int(v) for v in p_area[:4]]
+            py1, py2 = max(0, min(h, py1)), max(0, min(h, py2))
+            px1, px2 = max(0, min(w, px1)), max(0, min(w, px2))
+            if py2 > py1 and px2 > px1:
+                float_mask[py1:py2, px1:px2] = 0.0
+
+    return float_mask
 
 def get_inpaint_area_by_mask(W, H, h, mask, multiple=1, padding=32):
     """
@@ -564,12 +812,14 @@ def get_inpaint_area_by_mask(W, H, h, mask, multiple=1, padding=32):
         new_min_y = min(min_y, top_y)
         new_max_y = max(max_y, bottom_y)
         
-        # 检查是否有mask连接当前组和新孤岛
+        # 检查是否有mask连接当前组和新孤岛，或 khoảng cách dòng phụ đề xếp chồng đủ gần
         has_connection = False
         if max_y < top_y:  # 只有当前组在新孤岛上方时才需要检查连接
             # 检查两个区域之间是否有mask像素
             middle_region = binary_mask[max_y:top_y, :]
             if np.any(middle_region > 0):
+                has_connection = True
+            elif (top_y - max_y) <= max(24, int(h * 0.25)):
                 has_connection = True
         else:  # 重叠或相邻
             has_connection = True
@@ -703,7 +953,21 @@ def get_inpaint_area_by_mask(W, H, h, mask, multiple=1, padding=32):
         area = (int(ymin), int(ymax), int(xmin), int(xmax))
         if area not in inpaint_area:
             inpaint_area.append(area)
-    
+
+    if len(inpaint_area) > 1:
+        inpaint_area.sort(key=lambda a: (a[0], a[2]))
+        consolidated = [inpaint_area[0]]
+        for cur in inpaint_area[1:]:
+            prev = consolidated[-1]
+            u_ymin = min(prev[0], cur[0])
+            u_ymax = max(prev[1], cur[1])
+            overlaps_y = cur[0] < prev[1]
+            if overlaps_y and (u_ymax - u_ymin) <= max(h, prev[1] - prev[0], cur[1] - cur[0]):
+                consolidated[-1] = (u_ymin, u_ymax, min(prev[2], cur[2]), max(prev[3], cur[3]))
+            else:
+                consolidated.append(cur)
+        inpaint_area = consolidated
+
     return inpaint_area  # 返回绘画区域列表，格式为[(ymin, ymax, xmin, xmax), ...]
     
 def expand_frame_ranges(frame_ranges, backward_frame_count, forward_frame_count):
@@ -834,8 +1098,8 @@ def _local_color_match(
     if h < 4 or w < 4 or not np.any(core_mask_u8 > 0):
         return inpainted_crop
 
-    inner_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
-    outer_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (25, 25))
+    inner_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (13, 13))
+    outer_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (33, 33))
     inner_ring = cv2.dilate(core_mask_u8, inner_kernel)
     outer_ring = cv2.dilate(core_mask_u8, outer_kernel)
     border_mask = cv2.subtract(outer_ring, inner_ring)
@@ -882,19 +1146,17 @@ def blend_inpaint(original_crop: np.ndarray, inpainted_crop: np.ndarray, mask_cr
     if mask_crop.max() == 0:
         return original_crop.copy()
 
-    if mask_crop.dtype != np.float32:
-        mask_float = mask_crop.astype(np.float32)
-        if mask_float.max() > 1.0:
-            mask_float /= 255.0
-    else:
-        mask_float = mask_crop.copy()
+    mask_float = mask_crop.astype(np.float32)
+    if mask_float.max() > 1.0:
+        mask_float /= 255.0
     mask_float = np.clip(mask_float, 0.0, 1.0)
 
     core_mask = (mask_float >= 0.5).astype(np.uint8)
     if not np.any(core_mask > 0):
         core_mask = (mask_float > 0).astype(np.uint8)
 
-    inpainted_crop = _local_color_match(original_crop, inpainted_crop, core_mask)
+    if method != 'poisson':
+        inpainted_crop = _local_color_match(original_crop, inpainted_crop, core_mask)
 
     if method == 'poisson':
         bin_mask = core_mask * 255
@@ -903,17 +1165,42 @@ def blend_inpaint(original_crop: np.ndarray, inpainted_crop: np.ndarray, mask_cr
         x, y, w_mask, h_mask = cv2.boundingRect(bin_mask)
         if w_mask == 0 or h_mask == 0:
             return original_crop.copy()
-        center = (x + w_mask // 2, y + h_mask // 2)
-        try:
-            return cv2.seamlessClone(
-                inpainted_crop,
-                original_crop,
-                bin_mask,
-                center,
-                cv2.NORMAL_CLONE
-            )
-        except Exception:
-            pass
+
+        # Chỉ dùng seamlessClone khi mặt nạ là khối liền lớn và biên không dính viền chữ sáng/tối
+        use_seamless = True
+        # Đo trước khi giãn: các chữ sát nhau có thể dính thành một khối giả.
+        num_labels, _ = cv2.connectedComponents(core_mask)
+        _, _, core_w, core_h = cv2.boundingRect(core_mask)
+        fill_ratio = cv2.countNonZero(core_mask) / max(1, core_w * core_h)
+        if num_labels > 2 or fill_ratio < 0.75 or min(core_w, core_h) < 8:
+            use_seamless = False
+        else:
+            orig_gray = cv2.cvtColor(original_crop, cv2.COLOR_BGR2GRAY).astype(np.float32) if original_crop.ndim == 3 else original_crop.astype(np.float32)
+            edge_ring = cv2.subtract(cv2.dilate(bin_mask, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))), bin_mask) > 0
+            clean_ring = cv2.subtract(
+                cv2.dilate(bin_mask, cv2.getStructuringElement(cv2.MORPH_RECT, (25, 25))),
+                cv2.dilate(bin_mask, cv2.getStructuringElement(cv2.MORPH_RECT, (11, 11))),
+            ) > 0
+            if np.any(edge_ring) and np.any(clean_ring):
+                e_vals = orig_gray[edge_ring]
+                c_vals = orig_gray[clean_ring]
+                if abs(float(np.mean(e_vals)) - float(np.mean(c_vals))) > 12.0 or float(np.std(e_vals)) > float(np.std(c_vals)) * 1.4 + 10.0:
+                    use_seamless = False
+
+        if use_seamless:
+            center = (x + w_mask // 2, y + h_mask // 2)
+            try:
+                cloned = cv2.seamlessClone(
+                    inpainted_crop, original_crop, bin_mask, center, cv2.NORMAL_CLONE
+                )
+                # Không để phép ghép tạo lại nét chữ hoặc ghi đè nền thật vừa phục hồi.
+                delta = cv2.absdiff(cloned, inpainted_crop)
+                if max(cv2.mean(delta, mask=core_mask)[:3]) <= 10:
+                    cloned[mask_float == 0] = original_crop[mask_float == 0]
+                    return cloned
+            except cv2.error:
+                pass
+        inpainted_crop = _local_color_match(original_crop, inpainted_crop, core_mask)
 
     already_feathered = bool(np.any((mask_float > 0.05) & (mask_float < 0.95)))
     if already_feathered:
@@ -933,92 +1220,66 @@ def blend_inpaint(original_crop: np.ndarray, inpainted_crop: np.ndarray, mask_cr
     if soft.ndim == 2:
         soft = soft[..., np.newaxis]
 
-    out = inpainted_crop.astype(np.float32) * soft + original_crop.astype(np.float32) * (1.0 - soft)
-    return np.clip(out, 0, 255).astype(np.uint8)
+    # Làm tròn trước khi đổi kiểu để nền đều không sinh đường viền giả.
+    out = original_crop.astype(np.float32)
+    out += (inpainted_crop.astype(np.float32) - out) * soft
+    np.clip(out, 0, 255, out=out)
+    return np.rint(out, out=out).astype(np.uint8)
 
-def apply_temporal_smoothing(original_frames: List[np.ndarray], inpainted_frames: List[np.ndarray], 
-                             mask: np.ndarray, radius: int = 2, motion_threshold: float = 8.0) -> List[np.ndarray]:
-    """
-    Áp dụng bộ lọc làm mịn thời gian thích ứng (motion-adaptive temporal smoothing) 
-    trên các vùng đã xóa (inpaint) để khử nhấp nháy (flickering).
-    """
-    if len(inpainted_frames) <= 1 or radius <= 0:
+def apply_temporal_smoothing(original_frames: List[np.ndarray], inpainted_frames: List[np.ndarray],
+                             mask: np.ndarray | list | tuple, radius: int = 2,
+                             motion_threshold: float = 8.0) -> List[np.ndarray]:
+    """Giảm nhấp nháy ở vùng vừa phục hồi, giữ nguyên khung sạch và chi tiết chuyển động."""
+    n = len(inpainted_frames)
+    if n <= 1 or radius <= 0 or mask is None:
         return inpainted_frames
-        
-    # Lấy kênh đơn của mask
-    if mask.ndim == 3:
-        mask_2d = mask[:, :, 0]
-    else:
-        mask_2d = mask
-        
-    if mask_2d.max() == 0:
+    masks = mask if isinstance(mask, (tuple, list)) else [mask]
+    if not len(masks):
         return inpainted_frames
-        
-    # Xác định tọa độ bounding box của mask để crop tối ưu hiệu năng
-    ys, xs = np.where(mask_2d > 0)[:2]
-    if len(ys) == 0 or len(xs) == 0:
+
+    planes = [m[..., 0] if m.ndim == 3 else m for m in masks]
+    union = np.zeros(planes[0].shape, np.uint8)
+    for plane in planes:
+        union |= (plane > 0).astype(np.uint8)
+    x, y, w, h = cv2.boundingRect(union)
+    if not w or not h:
         return inpainted_frames
-        
-    y1, y2 = ys.min(), ys.max() + 1
-    x1, x2 = xs.min(), xs.max() + 1
-    
-    # Mở rộng nhẹ biên crop để tính toán chuyển động xung quanh chính xác hơn
-    h, w = mask_2d.shape[:2]
-    pad = 8
-    y1_pad = max(0, y1 - pad)
-    y2_pad = min(h, y2 + pad)
-    x1_pad = max(0, x1 - pad)
-    x2_pad = min(w, x2 + pad)
-    
-    N = len(inpainted_frames)
-    smoothed_frames = [f.copy() for f in inpainted_frames]
-    
-    # Trích xuất các vùng crop gốc và inpaint để xử lý cho nhanh
-    orig_crops = [f[y1_pad:y2_pad, x1_pad:x2_pad].astype(np.float32) for f in original_frames]
-    inpaint_crops = [f[y1_pad:y2_pad, x1_pad:x2_pad].astype(np.float32) for f in inpainted_frames]
-    raw_mask_crop = mask_2d[y1_pad:y2_pad, x1_pad:x2_pad].astype(np.float32)[..., np.newaxis]
-    if raw_mask_crop.max() > 1.0:
-        mask_crop = np.clip(raw_mask_crop / 255.0, 0.0, 1.0)
-    else:
-        mask_crop = np.clip(raw_mask_crop, 0.0, 1.0)
-    bg_mask = mask_crop[:, :, 0] < 0.1
-    has_bg = bool(np.any(bg_mask))
-    
-    for t in range(N):
-        current_orig = orig_crops[t]
-        
-        weighted_sum = np.zeros_like(inpaint_crops[t])
-        total_weight = 0.0
-        
-        # Duyệt qua các frame lân cận trong bán kính
-        for d in range(-radius, radius + 1):
-            neighbor_idx = t + d
-            if neighbor_idx < 0 or neighbor_idx >= N:
+    roi = np.s_[max(0, y-8):y+h+8, max(0, x-8):x+w+8]
+    ring = 1 - union[roi]
+    if not cv2.countNonZero(ring):
+        return inpainted_frames
+
+    output = list(inpainted_frames)
+    for t, frame in enumerate(inpainted_frames):
+        alpha = planes[min(t, len(planes)-1)][roi].astype(np.float32)
+        if not alpha.any():
+            continue
+        if alpha.max() > 1:
+            alpha /= 255.0
+        current = frame[roi]
+        weights = np.ones(alpha.shape, np.float32)
+        total = current.astype(np.float32)
+        for j in range(max(0, t-radius), min(n, t+radius+1)):
+            if t == j:
                 continue
-                
-            # Chỉ đo sai lệch chuyển động trên vành nền sạch (loại trừ chữ bên trong mặt nạ)
-            if has_bg:
-                motion_err = float(np.mean(np.abs(current_orig[bg_mask] - orig_crops[neighbor_idx][bg_mask])))
-            else:
-                motion_err = float(np.mean(np.abs(current_orig - orig_crops[neighbor_idx])))
-            
-            # Nếu sai lệch nhỏ hơn ngưỡng, chấp nhận hòa trộn vùng inpaint
-            if motion_err < motion_threshold:
-                # Trọng số phụ thuộc vào độ tương đồng (Gaussian weight) và khoảng cách thời gian
-                weight = np.exp(-(motion_err ** 2) / 32.0)
-                # Giảm nhẹ trọng số của các frame ở xa theo thời gian
-                weight *= np.exp(-(d ** 2) / (2.0 * (radius ** 2)))
-                
-                weighted_sum += inpaint_crops[neighbor_idx] * weight
-                total_weight += weight
-                
-        if total_weight > 0:
-            smoothed_crop = weighted_sum / total_weight
-            # Chỉ thay thế các pixel nằm trong vùng mask
-            blended_crop = smoothed_crop * mask_crop + inpaint_crops[t] * (1.0 - mask_crop)
-            smoothed_frames[t][y1_pad:y2_pad, x1_pad:x2_pad] = np.clip(blended_crop, 0, 255).astype(np.uint8)
-            
-    return smoothed_frames
+            diff = cv2.absdiff(original_frames[t][roi], original_frames[j][roi])
+            motion = sum(cv2.mean(diff, mask=ring)[:3]) / 3
+            if motion >= motion_threshold:
+                continue
+            neighbor = inpainted_frames[j][roi]
+            # Loại vật chuyển động bên trong vùng chữ ngay cả khi nền bao quanh đứng yên.
+            delta = cv2.absdiff(current, neighbor).max(axis=2)
+            confidence = np.clip((48.0 - delta.astype(np.float32)) / 24.0, 0, 1)
+            confidence *= np.exp(-motion**2 / 32.0 - (j-t)**2 / (2.0 * radius**2))
+            total += neighbor * confidence[..., None]
+            weights += confidence
+        if not np.any(weights > 1):
+            continue
+        averaged = total / weights[..., None]
+        blended = current + (averaged - current) * np.clip(alpha, 0, 1)[..., None]
+        output[t] = frame.copy()
+        output[t][roi] = np.rint(blended).clip(0, 255).astype(np.uint8)
+    return output
 
 
 def apply_temporal_mask_padding(masks: List[np.ndarray], pad_frames: int) -> List[np.ndarray]:

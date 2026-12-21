@@ -127,6 +127,15 @@ def _rapidocr_openvino_params(rapid_module, device: str) -> Optional[Dict[str, A
 
 
 def _build_rapidocr(rapid_cls, device: str, rapid_module=None):
+    mod_name = getattr(rapid_module, "__name__", "") if rapid_module is not None else getattr(rapid_cls, "__module__", "")
+    is_legacy_onnxruntime = "rapidocr_onnxruntime" in str(mod_name)
+    if is_legacy_onnxruntime:
+        use_cuda = "cuda" in str(device).lower() or "gpu" in str(device).lower()
+        try:
+            return rapid_cls(det_use_cuda=use_cuda, use_cls=False, use_rec=False), ("CUDA" if use_cuda else "CPU")
+        except Exception:
+            return rapid_cls(use_cls=False, use_rec=False), "CPU"
+
     openvino_params = (
         _rapidocr_openvino_params(rapid_module, device)
         if rapid_module is not None else None
@@ -430,12 +439,10 @@ class SubtitleDetector:
         Nhận diện chữ và trả về danh sách các đa giác (polygon) thực tế kèm độ tin cậy.
         Mỗi phần tử là tuple (pts_array, conf) với pts_array có dạng (N, 2) tọa độ nguyên.
         """
-        if self._rapid_model is not None:
+        if self._rapid_model is not None and not self.vertical:
             try:
                 output = self._rapid_model(frame)
-                polys = self._rapid_output_to_polygons_conf(output, threshold)
-                if polys:
-                    return polys
+                return self._rapid_output_to_polygons_conf(output, threshold)
             except Exception as e:
                 logger.error(f"RapidOCR polygon detection error: {e}")
 
@@ -471,27 +478,43 @@ class SubtitleDetector:
                             polys_out.append((pts, conf))
                     except Exception:
                         pass
-            if polys_out:
-                return polys_out
+            return polys_out
+
+        if not isinstance(results, (list, tuple)):
+            return polys_out
 
         for entry in results:
-            parsed = cls._rapid_entry_to_box(entry, threshold)
-            if parsed is not None:
-                x1, y1, x2, y2 = parsed
-                poly = np.array([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], dtype=np.int32)
-                conf = 1.0
-                if isinstance(entry, dict):
-                    c = cls._rapid_field(entry, "score", "confidence", "conf", "rec_score")
-                    if c is not None:
-                        try:
-                            conf = float(c)
-                        except (TypeError, ValueError):
-                            pass
-                elif hasattr(entry, "__len__") and len(entry) >= 3:
+            conf = 1.0
+            raw_poly = None
+            if isinstance(entry, dict):
+                raw_poly = cls._rapid_field(entry, "poly", "box", "points", "dt_poly", "dt_box")
+                c = cls._rapid_field(entry, "score", "confidence", "conf", "rec_score")
+                if c is not None:
+                    try:
+                        conf = float(c)
+                    except (TypeError, ValueError):
+                        pass
+            elif isinstance(entry, (list, tuple)) and len(entry) >= 1:
+                raw_poly = entry[0]
+                if len(entry) >= 3:
                     try:
                         conf = float(entry[2])
                     except (TypeError, ValueError):
                         pass
+
+            if raw_poly is not None and conf >= threshold:
+                try:
+                    pts = np.asarray(raw_poly, dtype=np.int32)
+                    if pts.ndim == 2 and pts.shape[0] >= 3 and pts.shape[1] >= 2:
+                        polys_out.append((pts[:, :2], conf))
+                        continue
+                except Exception:
+                    pass
+
+            parsed = cls._rapid_entry_to_box(entry, threshold)
+            if parsed is not None:
+                x1, y1, x2, y2 = parsed
+                poly = np.array([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], dtype=np.int32)
                 polys_out.append((poly, conf))
         return polys_out
 
@@ -752,10 +775,11 @@ def _classify_script(text: str) -> str:
         if 0x4E00 <= cp <= 0x9FFF or 0x3400 <= cp <= 0x4DBF:
             counts["cjk"] += 1
         elif 0x3040 <= cp <= 0x30FF or 0x31F0 <= cp <= 0x31FF:
-            counts["cjk"] += 1
+            counts.setdefault("japanese", 0)
+            counts["japanese"] += 1
         elif 0xAC00 <= cp <= 0xD7AF or 0x1100 <= cp <= 0x11FF:
             counts["hangul"] += 1
-        elif 0x0041 <= cp <= 0x024F:
+        elif 0x0041 <= cp <= 0x024F or 0x1E00 <= cp <= 0x1EFF:
             counts["latin"] += 1
         elif 0x0400 <= cp <= 0x04FF:
             counts["cyrillic"] += 1
@@ -776,6 +800,7 @@ def _classify_script(text: str) -> str:
 _SCRIPT_TO_LANG = {
     "latin": "en",
     "cjk": "ch",
+    "japanese": "ja",
     "hangul": "ko",
     "cyrillic": "ru",
     "arabic": "ar",

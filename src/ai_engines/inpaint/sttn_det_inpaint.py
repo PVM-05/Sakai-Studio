@@ -125,7 +125,11 @@ class STTNDetInpaint:
                 masks_scaled[k].append(mask_resize)
 
         for k in range(len(inpaint_area)):
-            comps[k] = self._inpaint_with_scene_and_oom(frames_scaled[k], masks_scaled[k])
+            has_k_mask = any(np.any(m > 0.05) for m in masks_scaled[k])
+            if not has_k_mask:
+                comps[k] = [f.copy() for f in frames_scaled[k]]
+            else:
+                comps[k] = self._inpaint_with_scene_and_oom(frames_scaled[k], masks_scaled[k])
 
         if inpaint_area:
             feather_px = getattr(config.maskFeather, 'value', 4) if hasattr(config, 'maskFeather') else 4
@@ -193,8 +197,21 @@ class STTNDetInpaint:
         # Tích lũy trung bình trọng số chuẩn hóa theo khoảng cách tới tâm cửa sổ
         accum_frames = [None] * frame_length
         accum_weights = [0.0] * frame_length
+        is_cuda = (getattr(self.device, 'type', '') == 'cuda') or ('cuda' in str(self.device).lower())
+        amp_dtype = None
+        if is_cuda and torch.cuda.is_available():
+            try:
+                dev_idx = self.device.index if getattr(self.device, 'index', None) is not None else torch.cuda.current_device()
+                cc_major, _ = torch.cuda.get_device_capability(dev_idx)
+                if cc_major >= 8 and torch.cuda.is_bf16_supported():
+                    amp_dtype = torch.bfloat16
+                elif cc_major >= 7:
+                    amp_dtype = torch.float16
+            except Exception:
+                amp_dtype = None
+        ctx_amp = torch.amp.autocast('cuda', dtype=amp_dtype) if amp_dtype is not None else torch.inference_mode()
         # 统一关闭梯度计算，用于推理阶段节省内存并加速
-        with torch.no_grad():
+        with torch.no_grad(), ctx_amp:
             # 将处理好的帧通过编码器，产生特征表示
             feats = self.model.encoder((feats*(1-masks_tensor).float()).view(frame_length, 3, self.model_input_height, self.model_input_width))
             # 获取特征维度信息
@@ -217,12 +234,13 @@ class STTNDetInpaint:
                 # 将结果张量重新缩放到0到255的范围内（图像像素值）
                 pred_img = (pred_img + 1) / 2
                 # 将张量移动回CPU并转为NumPy数组
-                pred_img = pred_img.cpu().permute(0, 2, 3, 1).numpy() * 255
+                pred_img = pred_img.float().cpu().permute(0, 2, 3, 1).numpy() * 255
                 # Cộng dồn theo trọng số tam giác theo khoảng cách tới tâm f
                 for i in range(len(neighbor_ids)):
                     idx = neighbor_ids[i]
                     w = max(0.25, 1.0 - 0.5 * abs(idx - f) / float(stride_denom))
-                    pred_bgr = cv2.cvtColor(pred_img[i].astype(np.uint8), cv2.COLOR_RGB2BGR).astype(np.float32)
+                    safe_pred = np.clip(np.nan_to_num(pred_img[i], nan=0.0, posinf=255.0, neginf=0.0), 0, 255).astype(np.uint8)
+                    pred_bgr = cv2.cvtColor(safe_pred, cv2.COLOR_RGB2BGR).astype(np.float32)
                     if accum_frames[idx] is None:
                         accum_frames[idx] = pred_bgr * w
                     else:

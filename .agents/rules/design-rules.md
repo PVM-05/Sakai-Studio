@@ -14,7 +14,7 @@ Tài liệu này quy định các tiêu chuẩn bắt buộc về thiết kế g
 
 ## 2. Quy tắc Kiến trúc và Phân chia Chức năng
 - Mỗi thẻ giao diện chỉ đảm nhận một nhóm nhiệm vụ chuyên biệt, tuyệt đối không chèn trùng lặp tính năng giữa các thẻ:
-  - Thẻ Xóa phụ đề video: Chỉ thực hiện nhiệm vụ quét vùng chữ và phục hồi nền video.
+  - Thẻ Xóa phụ đề video: Quét vùng chữ, phục hồi nền và chèn bản dịch theo chuyển động trong cùng một thẻ.
   - Thẻ Trích xuất phụ đề: Chỉ thực hiện nhiệm vụ nhận diện chữ hình ảnh và chuyển giọng nói thành tệp phụ đề.
   - Thẻ Dịch phụ đề: Chỉ thực hiện nhiệm vụ chuyển ngữ và biên dịch tệp phụ đề.
   - Thẻ Tải video: Chỉ thực hiện nhiệm vụ tải video và âm thanh từ nguồn trực tuyến.

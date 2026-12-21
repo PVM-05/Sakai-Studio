@@ -1,0 +1,314 @@
+"""Video I/O and translation jobs for the moving text editor."""
+from __future__ import annotations
+
+import os
+import json
+import re
+from fractions import Fraction
+import subprocess
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from src.core import dynamic_text as dt
+from src.core.tools.common_tools import open_capture_no_hwaccel
+
+
+@contextmanager
+def video(path):
+    cap = open_capture_no_hwaccel(str(path))
+    try:
+        if not cap.isOpened():
+            raise ValueError("Không mở được video.")
+        yield cap
+    finally:
+        cap.release()
+
+
+def read_frame(path, index):
+    with video(path) as cap:
+        if index:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, index)
+        ok, frame = cap.read()
+        if not ok:
+            raise ValueError(f"Không đọc được khung {index+1}.")
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        if not 0 < fps < 1000 or count <= 0:
+            raise ValueError("Video thiếu thông tin thời lượng hoặc tốc độ khung hình.")
+        return frame, fps, count
+
+
+def frames(cap, stop):
+    while True:
+        dt.check_stop(stop)
+        ok, frame = cap.read()
+        if not ok:
+            break
+        yield frame
+
+
+def scan(path, step, stop, progress, bidirectional=False):
+    with video(path) as cap:
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        def update(n, found):
+            if n == 1 or n % 5 == 0 or n == total:
+                progress(n, f"Đang quét {n}/{total} · {found} cụm chữ")
+        if bidirectional:
+            detect = dt.read_ocr(max_width=832)
+            return dt.scan_motion(frames(cap, stop), lambda _, f: detect(f), step, stop, update, total)
+        return dt.track_frames(frames(cap, stop), dt.read_ocr(), step, stop, update, total)
+
+
+def translate(texts, settings, stop, progress):
+    from src.ai_engines.translator import SubtitleBlock, SubtitleTranslator, get_available_gguf_models
+    engine = settings.get("engine_type")
+    model = settings.get("model_name")
+    if engine not in ("google", "llm", "marian", "local_nmt", "gguf"):
+        raise ValueError("Hãy lưu cấu hình tại thẻ Dịch phụ đề trước.")
+    if engine == "llm" and not settings.get("base_url"):
+        raise ValueError("Thiếu địa chỉ dịch vụ. Hãy lưu lại cấu hình dịch.")
+    if engine in ("marian", "local_nmt") and "zh-vi" not in (model or ""):
+        raise ValueError("Hãy chọn mô hình MarianMT Trung – Việt trong thẻ Dịch phụ đề.")
+    if engine == "gguf":
+        match = next((p for p in get_available_gguf_models() if p.name == model or str(p) == model), None)
+        if not match:
+            raise ValueError("Không tìm thấy tệp GGUF đã chọn.")
+        model = str(match)
+    blocks = [SubtitleBlock(index=i, text=text) for i, text in enumerate(dict.fromkeys(texts), 1)]
+    dt.check_stop(stop)
+    service = SubtitleTranslator(engine=engine, api_key=settings.get("api_key") or "",
+                                 api_base=settings.get("base_url"), model=model or "").translator
+    try:
+        if settings.get("custom_prompt") and hasattr(service, "custom_prompt"):
+            service.custom_prompt = settings["custom_prompt"] + "\nReturn only a JSON array of translated strings."
+        service.translate_blocks(blocks, source_lang="zh", target_lang="vi",
+                                 cancel_callback=stop.is_set,
+                                 progress_callback=lambda p, msg: progress(int(p*100), msg))
+        dt.check_stop(stop)
+        return {b.text: b.translated_text for b in blocks}
+    finally:
+        if hasattr(service, "unload"):
+            service.unload()
+
+
+class CompactLama:
+    """Run the same network at a bounded working size, compositing only inside the source mask."""
+
+    group_gap = 25
+
+    def __init__(self, engine):
+        self.engine = engine
+
+    def inpaint(self, image, mask):
+        h,w = mask.shape
+        # Two stable FFT shapes avoid allocating a new GPU plan for each moving crop.
+        shape = (512,128) if w >= 2.7*h else (320,224)
+        if h > w:
+            shape = shape[::-1]
+        small = cv2.resize(image,shape,interpolation=cv2.INTER_AREA)
+        holes = cv2.resize(mask,shape,interpolation=cv2.INTER_AREA)
+        holes = cv2.dilate(np.where(holes>0,255,0).astype(np.uint8),np.ones((3,3),np.uint8))
+        clean = self.engine.inpaint(small,holes)
+        return cv2.resize(clean,(w,h),interpolation=cv2.INTER_CUBIC)
+
+
+@contextmanager
+def model(use_lama):
+    if not use_lama or use_lama=="overlay":
+        yield None
+        return
+    import gc
+    import torch
+    from src.ai_engines.inpaint.lama_inpaint import LamaInpaint
+    from src.core.tools.model_config import ModelConfig
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    engine = LamaInpaint(device, str(Path(ModelConfig().LAMA_MODEL_DIR)/"big-lama.pt"))
+    try:
+        yield CompactLama(engine) if use_lama == "compact" else engine
+    finally:
+        del engine.model
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+
+
+def preview(frame, tracks, index, use_lama, stop):
+    dt.check_stop(stop)
+    with model(use_lama) as engine:
+        return dt.render(frame, tracks, index, engine,overlay_only=use_lama=="overlay")
+
+
+def _media_options(cli, source, fps):
+    rate = str(fps)
+    audio = ["-c:a", "aac", "-b:a", "192k"]
+    if cli.ffprobe_path:
+        try:
+            probe = subprocess.run([cli.ffprobe_path, "-v","error","-show_entries",
+                                    "stream=codec_type,codec_name,r_frame_rate","-of","json",str(source)],
+                                   capture_output=True,timeout=10,check=True,
+                                   creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+            streams = json.loads(probe.stdout)["streams"]
+            codecs = [s.get("codec_name") for s in streams if s.get("codec_type")=="audio"]
+            if codecs and all(c=="aac" for c in codecs):
+                audio = ["-c:a","copy"]
+            for s in streams:
+                if s.get("codec_type")=="video":
+                    exact = Fraction(s["r_frame_rate"])
+                    if abs(float(exact)-fps)<0.0001:
+                        rate = str(exact)
+                    break
+        except (OSError,subprocess.SubprocessError,KeyError,ValueError,ZeroDivisionError):
+            pass
+    return rate,audio
+
+
+def export(source, destination, tracks, use_lama, stop, progress, *, batches=None):
+    """Optional chronological (exclusive end, tracks) batches support long scans in progress."""
+    from src.core.tools.ffmpeg_cli import FFmpegCLI
+    from src.core.tools.process_manager import ProcessManager
+    path = Path(destination)
+    if path.resolve() == Path(source).resolve() or (path.exists() and path.samefile(source)):
+        raise ValueError("Hãy chọn tệp khác video gốc.")
+    active = [t for t in tracks if t.action != "keep" and (use_lama!="overlay" or t.action in ("protect","replace") or t.touchup)]
+    if not any(t.action!="protect" for t in active) and batches is None:
+        raise ValueError("Chưa chọn cụm chữ để xử lý.")
+    if active and batches is not None:
+        raise ValueError("Chỉ dùng một nguồn dữ liệu chữ.")
+    if any(t.action == "replace" and not t.vi.strip() for t in active):
+        raise ValueError("Còn cụm chữ cần Việt hóa chưa có bản dịch.")
+    dt.check_stop(stop)
+    first, fps, total = read_frame(source, 0)
+    h,w = first.shape[:2]
+    manager = ProcessManager.instance()
+    cli = FFmpegCLI.instance()
+    rate,audio = _media_options(cli,source,fps)
+    dt.check_stop(stop)
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".sakai-") as tmp:
+        target = Path(tmp)/"result.mp4"
+        cmd = [cli.ffmpeg_path, "-v", "error", "-nostdin",
+               "-f", "rawvideo", "-pixel_format", "bgr24", "-video_size", f"{w}x{h}",
+               "-framerate", rate, "-i", "pipe:0", "-i", str(source),
+               "-map", "0:v:0", "-map", "1:a?", "-c:v", "libx264", "-preset",
+               "veryfast" if use_lama in ("compact","overlay") else "fast",
+               "-crf", "17", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p",
+               *audio, "-movflags", "+faststart", str(target)]
+        with video(source) as cap, model(use_lama) as engine, tempfile.TemporaryFile() as errors:
+            dt.check_stop(stop)
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            key = manager.add_process(proc)
+            written = 0
+            try:
+                starts = sorted(active, key=lambda t: t.start, reverse=True)
+                last_required = max((t.end for t in active), default=-1)
+                boundary = 0
+                current = []
+                for i, frame in enumerate(frames(cap, stop)):
+                    if batches is not None and i == boundary:
+                        boundary, group = next(batches, (i, []))
+                        starts = sorted((t for t in group if t.action != "keep"),
+                                        key=lambda t: t.start, reverse=True)
+                        if boundary <= i or any(t.start < i or t.end >= boundary for t in starts):
+                            raise ValueError("Thiếu dữ liệu theo dõi hoặc sai phạm vi đoạn video.")
+                        if starts:
+                            last_required = max(t.end for t in starts)
+                        dt.check_stop(stop)
+                    while starts and starts[-1].start <= i:
+                        current.append(starts.pop())
+                    current = [t for t in current if t.end >= i]
+                    if frame.shape != first.shape:
+                        raise ValueError("Kích thước khung hình thay đổi trong video.")
+                    processed = dt.render(frame, current, i, engine,overlay_only=use_lama=="overlay")
+                    dt.check_stop(stop)
+                    proc.stdin.write(processed.tobytes())
+                    written += 1
+                    if i % 5 == 0:
+                        progress(written, f"Đang xuất {written}/{total}")
+                proc.stdin.close()
+                while proc.poll() is None:
+                    dt.check_stop(stop)
+                    stop.wait(0.1)
+                if proc.returncode:
+                    raise BrokenPipeError()
+            except BrokenPipeError as exc:
+                errors.seek(0)
+                raise RuntimeError("Không thể mã hóa video. " + errors.read().decode(errors="replace")[-350:]) from exc
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                manager.remove_process(key)
+                if not proc.stdin.closed:
+                    proc.stdin.close()
+        if not written or written < total-1 or written <= last_required or (
+                batches is not None and (written != boundary or last_required < 0)):
+            raise ValueError("Không đọc đủ khung hình. Đã giữ nguyên tệp đích.")
+        dt.check_stop(stop)
+        os.replace(target, path)
+    return str(path)
+
+
+def _identity(source):
+    source = Path(source)
+    stat = source.stat()
+    return [source.name, stat.st_size, stat.st_mtime_ns]
+
+
+def save_draft(path, source, tracks, *, mode=None):
+    """Store only text, geometry and video identity. Never copy translation settings."""
+    from PySide6.QtCore import QSaveFile, QIODevice
+    if Path(path).resolve() == Path(source).resolve() or (Path(path).exists() and Path(path).samefile(source)):
+        raise ValueError("Không ghi bản nháp vào video gốc.")
+    data = {"version":1, "video":_identity(source), "tracks":[
+        {"text":t.text, "vi":t.vi, "action":t.action, "style":t.style, "light":t.light, "start":t.start, "end":t.end,
+         "fade_in":t.fade_in,"fade_out":t.fade_out,"touchup":t.touchup,"face":t.face,"ink":t.ink,"outline":t.outline,
+         "samples":{i:q.tolist() for i,q in t.samples.items()},
+         "corrections":{i:q.tolist() for i,q in t.corrections.items()}} for t in tracks]}
+    if mode is not None:
+        data["mode"] = mode
+    buf = json.dumps(data,ensure_ascii=False,separators=(",",":")).encode()
+    file = QSaveFile(str(path))
+    if not file.open(QIODevice.WriteOnly) or file.write(buf)!=len(buf) or not file.commit():
+        raise OSError(file.errorString())
+
+
+def load_draft(path, source, total, *, with_mode=False):
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if data.get("version") != 1 or data.get("video") != _identity(source):
+        raise ValueError("Bản nháp không khớp với video đang mở.")
+
+    def points(mapping):
+        result = {}
+        for k,v in mapping.items():
+            q = np.asarray(v,np.float32)
+            if not 0 <= int(k) < total or q.shape != (4,2) or not np.isfinite(q).all() or np.abs(q).max()>65536:
+                raise ValueError("Tọa độ bản nháp không hợp lệ.")
+            result[int(k)] = q
+        return result
+
+    tracks = []
+    for row in data["tracks"]:
+        t = dt.Track(str(row["text"]),points(row["samples"]),str(row["vi"]),row["action"],
+                     bool(row["light"]),points(row["corrections"]),row.get("style","plain"),
+                     row.get("touchup") is True,row.get("face","bold"),row.get("ink",""),
+                     row.get("outline",True) is True)
+        for key in ("fade_in","fade_out"):
+            value = row.get(key,0)
+            if type(value) is not int or not 0<=value<=10000:
+                raise ValueError("Thời lượng hiệu ứng không hợp lệ.")
+            setattr(t,key,value)
+        # Older drafts stored opaque backplates as styles. Preserve the ink only.
+        if t.style in ("paper","navy","teal","red","chat"):
+            t.style = "plain"
+        if t.face not in dt.FACES or (t.ink and not re.fullmatch("#[a-fA-F0-9]{6}",t.ink)):
+            raise ValueError("Phông chữ hoặc màu trong bản nháp không hợp lệ.")
+        start,end = int(row["start"]),int(row["end"])
+        if t.action not in ("keep","erase","replace","protect") or not t.start <= start <= end <= t.end:
+            raise ValueError("Thời gian hoặc thao tác trong bản nháp không hợp lệ.")
+        t.start,t.end = start,end
+        tracks.append(t)
+    return (tracks,data.get("mode")) if with_mode else tracks

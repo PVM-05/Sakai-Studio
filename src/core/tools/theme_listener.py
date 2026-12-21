@@ -1,48 +1,38 @@
-# -*- coding: utf-8 -*-
-import threading
-from PySide6 import QtCore
+"""Đồng bộ giao diện bằng tín hiệu Qt, không giữ luồng nền sau khi đóng cửa sổ."""
+from PySide6 import QtCore, QtGui
 from qfluentwidgets import setTheme, qconfig, Theme
-import darkdetect
 
 
 class SystemThemeListener(QtCore.QObject):
-    """Bộ lắng nghe thay đổi giao diện sáng/tối của hệ điều hành an toàn luồng."""
-
     systemThemeChanged = QtCore.Signal()
-    _themeDetected = QtCore.Signal(str)
 
     def __init__(self, parent=None):
-        super().__init__(parent=parent)
-        self._thread: threading.Thread | None = None
-        self._themeDetected.connect(self._applyThemeOnMainThread)
+        super().__init__(parent)
+        self._connection = None
 
     def start(self):
-        if self._thread is not None and self._thread.is_alive():
-            return
-        self._thread = threading.Thread(
-            target=self._listenLoop,
-            name="SystemThemeListenerDaemon",
-            daemon=True,
-        )
-        self._thread.start()
+        if self._connection is None:
+            hints = QtGui.QGuiApplication.styleHints()
+            self._connection = hints.colorSchemeChanged.connect(self._onColorSchemeChanged)
 
-    def _listenLoop(self):
-        try:
-            darkdetect.listener(self._onThemeChanged)
-        except Exception:
-            pass
+    def stop(self):
+        if self._connection is not None:
+            self.disconnect(self._connection)
+            self._connection = None
 
-    def _onThemeChanged(self, theme: str):
-        if theme:
-            self._themeDetected.emit(theme)
+    @QtCore.Slot(QtCore.Qt.ColorScheme)
+    def _onColorSchemeChanged(self, scheme):
+        if scheme in (QtCore.Qt.ColorScheme.Dark, QtCore.Qt.ColorScheme.Light):
+            self._applyThemeOnMainThread(scheme.name)
 
     @QtCore.Slot(str)
     def _applyThemeOnMainThread(self, theme_str: str):
-        theme = Theme.DARK if theme_str.lower() == "dark" else Theme.LIGHT
-        setTheme(theme)
-        if qconfig.themeMode.value != Theme.AUTO or theme == qconfig.theme:
+        if qconfig.themeMode.value != Theme.AUTO:
             return
-
-        qconfig.theme = Theme.AUTO
+        theme = Theme.DARK if theme_str.lower() == "dark" else Theme.LIGHT
+        if theme == qconfig.theme:
+            return
+        qconfig.theme = theme
         qconfig._cfg.themeChanged.emit(Theme.AUTO)
+        setTheme(Theme.AUTO, save=False)
         self.systemThemeChanged.emit()

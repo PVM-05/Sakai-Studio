@@ -81,7 +81,7 @@ class SubtitleExtractorGUI(FluentWindow):
 
     def _lazy_check_update(self):
         """Trì hoãn kiểm tra cập nhật phiên bản mới."""
-        if not config.checkUpdateOnStartup.value:
+        if os.environ.get("SAKAI_TESTING") == "1" or not config.checkUpdateOnStartup.value:
             return
         self.check_update_timer = QtCore.QTimer(self)
         self.check_update_timer.setSingleShot(True)
@@ -201,6 +201,9 @@ class SubtitleExtractorGUI(FluentWindow):
 
     def closeEvent(self, event):
         """Lưu vị trí cửa sổ và giải phóng tài nguyên luồng nền an toàn khi đóng ứng dụng"""
+        self.themeListener.stop()
+        if hasattr(self, "check_update_timer"):
+            self.check_update_timer.stop()
         self.save_window_position()
         ProcessManager.instance().terminate_all()
         if hasattr(self, "omnivoiceInterface") and self.omnivoiceInterface is not None:
@@ -213,13 +216,6 @@ class SubtitleExtractorGUI(FluentWindow):
                 self.toolsInterface.closeEvent(event)
             except Exception:
                 pass
-            for sub_name in ("home_interface", "extractor_interface", "translation_interface", "ytdlp_interface"):
-                sub_w = getattr(self.toolsInterface, sub_name, None)
-                if sub_w is not None and hasattr(sub_w, "closeEvent"):
-                    try:
-                        sub_w.closeEvent(event)
-                    except Exception:
-                        pass
         for thread in self.findChildren(QtCore.QThread):
             if thread.isRunning():
                 for stop_method in ("stop", "cancel", "request_cancel"):

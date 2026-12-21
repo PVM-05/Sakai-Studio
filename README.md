@@ -11,18 +11,25 @@ Hệ thống được thiết kế tối ưu hóa bộ nhớ đồ họa, vận 
 Hệ thống được tổ chức thành các phân hệ chuyên biệt theo đúng quy tắc kiến trúc và trải nghiệm người dùng:
 
 ### Thẻ Tự Động
-- Luồng xử lý liên hoàn khép kín: Tự động tải video từ liên kết trực tuyến, trích xuất phụ đề, dịch sang tiếng Việt, phân vai lồng tiếng và xóa sạch phụ đề gắn cứng cũ trên video.
-- Giám sát tiến độ từng bước trực quan, tự động mở khóa các công cụ tương ứng khi dữ liệu sẵn sàng.
-- Hỗ trợ chế độ xử lý hàng loạt nhiều video cùng lúc với cơ chế kiểm soát lỗi độc lập.
+- Chọn video trên máy, chọn thư mục hoặc kéo thả nhiều video. Với liên kết trực tuyến, dùng nút Tải video để mở công cụ tải trước khi chọn nguồn.
+- Ứng dụng nhận diện chữ, dịch và xóa phụ đề cũ song song, sau đó ghép phụ đề mới. Có thể dừng để duyệt bản dịch trước khi ghép. Bước lồng tiếng chạy khi đã bật tùy chọn trong Cấu hình MMO và có câu phụ đề.
+- Hàng đợi xử lý lần lượt từng video. Nếu không đọc được video đầu tiên, hãy mở Hàng đợi để bỏ tệp đó hoặc chọn nguồn khác.
 
 ### Thẻ Công Cụ
 Khu vực tích hợp bốn công cụ chuyên sâu thông qua thanh điều hướng tiện lợi:
 - **Tải Video:** Tải video và âm thanh độ phân giải cao từ hơn 1000 nền tảng trực tuyến như YouTube, Bilibili, TikTok, Facebook. Hỗ trợ tải trọn bộ danh sách phát và tự động chuyển đổi định dạng âm thanh.
-- **Trích Xuất Phụ Đề:** 
+- **Trích xuất phụ đề**
+  - Chọn một video trong hàng đợi để xem hoặc chỉnh vùng nhận diện riêng. Bấm chuột phải để áp dụng vùng này cho các video đang chờ.
+  - Nếu còn tác vụ chưa xong khi mở lại ứng dụng, bấm **Khôi phục hàng đợi trích xuất** trước khi thêm video mới. Thẻ Xóa phụ đề lưu hàng đợi riêng.
+  - Thẻ Trích xuất giữ nguyên tệp SRT đã có và thêm số vào tên bản mới, ví dụ `Bài học (1).srt`. Chọn video đã hoàn thành rồi bấm **Dịch SRT** để mở đúng bản vừa xuất.
   - Nhận diện chữ hình ảnh từ khung hình video bằng các mô hình OCR và mô hình thị giác ngôn ngữ lớn.
   - Chuyển đổi giọng nói thành văn bản chuẩn xác theo mốc thời gian phụ đề bằng mô hình Whisper nhận diện đa ngôn ngữ.
 - **Dịch Phụ Đề:** Dịch thuật tệp phụ đề giữ nguyên cấu trúc mốc thời gian. Hỗ trợ các mô hình trí tuệ nhân tạo chạy cục bộ ngoại tuyến thông qua Ollama, LM Studio, tệp mô hình GGUF và các dịch vụ trực tuyến như Google, Gemini, DeepSeek, OpenAI.
+  - **Giữ bản dịch đã có** được bật mặc định. Khi tiếp tục trong cùng phiên, ứng dụng chỉ dịch những câu còn trống. Bỏ chọn để dịch lại toàn bộ, kể cả các câu sửa tay.
+  - **Chỉ hiện câu trống** và ô tìm kiếm chỉ lọc bảng. Khi lưu SRT hoặc chuyển sang lồng tiếng, ứng dụng dùng toàn bộ danh sách. Câu chưa dịch được xuất bằng văn bản gốc.
+  - Nếu công cụ AI gặp lỗi, ứng dụng giữ các nhóm câu đã dịch xong và báo lỗi. Muốn dùng Google Dịch, hãy chọn trực tiếp trong danh sách mô hình. Lưu bản dịch trước khi mở tệp khác hoặc đóng ứng dụng.
 - **Xóa Phụ Đề Video:** Quét vùng chữ phụ đề, tự động theo dõi đối tượng chuyển động bằng mô hình SAM2, loại bỏ phụ đề gắn cứng và tái tạo khung hình video sắc nét bằng các thuật toán LaMa, STTN và ProPainter.
+- **Công cụ → Xóa phụ đề → Bám chữ và Việt hóa → Việt hóa tự động** quét chữ Trung, dịch và chèn tiếng Việt theo chuyển động. Nếu đã có video sạch và bản nháp vị trí, chọn **Dùng nền đã xóa** để chèn bản dịch mà không cần phục hồi nền lần nữa. [Hướng dẫn chỉnh mốc, kiểu chữ và xuất MP4](docs/chu-dong.md).
 
 ### Thẻ Lồng Tiếng
 Phân hệ lồng tiếng đa nhân vật OmniVoice chất lượng cao:

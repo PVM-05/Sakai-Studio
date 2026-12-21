@@ -233,6 +233,7 @@ class GUISubtitleRemover:
         self.lock = threading.RLock()
         # 用户指定的字幕区域位置
         self.sub_areas = []
+        self.protected_areas = []
         self.strokes = []
         self.tracked_sub_list = {}
         self.moving_tracking = None
@@ -251,35 +252,49 @@ class GUISubtitleRemover:
         # 视频路径
         self.video_path = vd_path
         self.source_has_audio = False if self.is_picture else has_audio_stream(self.video_path)
-        self.video_cap = cv2.VideoCapture(get_readable_path(vd_path))
+        self.video_cap = None
+        if self.is_picture:
+            img0 = read_image(get_readable_path(vd_path))
+            img_h, img_w = (img0.shape[0], img0.shape[1]) if img0 is not None else (0, 0)
+            self.frame_count = 1
+            self.fps = 25.0
+            self.size = (img_w, img_h)
+            self.mask_size = (img_h, img_w)
+            self.frame_height = img_h
+            self.frame_width = img_w
+            self.color_metadata = {}
+            self.video_temp_file = None
+            self.video_writer = None
+        else:
+            self.video_cap = cv2.VideoCapture(get_readable_path(vd_path))
+            # 视频帧总数
+            self.frame_count = int(self.video_cap.get(cv2.CAP_PROP_FRAME_COUNT) + 0.5)
+            # 视频帧率
+            self.fps = self.video_cap.get(cv2.CAP_PROP_FPS)
+            # 视频尺寸
+            self.size = (int(self.video_cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(self.video_cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+            self.mask_size = (int(self.video_cap.get(cv2.CAP_PROP_FRAME_HEIGHT)), int(self.video_cap.get(cv2.CAP_PROP_FRAME_WIDTH)))
+            self.frame_height = int(self.video_cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            self.frame_width = int(self.video_cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+            # Đọc thông số không gian màu gốc để bảo toàn khi xuất tệp
+            self.color_metadata = {}
+            if getattr(config, 'preserveColorMetadata', None) and config.preserveColorMetadata.value:
+                self.color_metadata = probe_video_color_metadata(get_readable_path(vd_path))
+            # 初始化临时文件，windows下delete=True会引起permission denied报错
+            self.video_temp_file = tempfile.NamedTemporaryFile(suffix='.mp4', delete=False)
+            self.video_temp_file.close() # Đóng ngay để giải phóng lock trên Windows, cho phép FFmpeg ghi vào
+            # 创建视频写对象（使用 FFmpeg libx264 编码，比 mp4v 质量更好、文件更小）
+            try:
+                self.video_writer = FFmpegVideoWriter(
+                    get_readable_path(self.video_temp_file.name),
+                    self.fps,
+                    self.size,
+                    color_metadata=self.color_metadata,
+                )
+            except Exception:
+                self.video_writer = cv2.VideoWriter(get_readable_path(self.video_temp_file.name), cv2.VideoWriter_fourcc(*'mp4v'), self.fps, self.size)
         # 通过视频路径获取视频名称
         self.vd_name = Path(self.video_path).stem
-        # 视频帧总数
-        self.frame_count = int(self.video_cap.get(cv2.CAP_PROP_FRAME_COUNT) + 0.5)
-        # 视频帧率
-        self.fps = self.video_cap.get(cv2.CAP_PROP_FPS)
-        # 视频尺寸
-        self.size = (int(self.video_cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(self.video_cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
-        self.mask_size = (int(self.video_cap.get(cv2.CAP_PROP_FRAME_HEIGHT)), int(self.video_cap.get(cv2.CAP_PROP_FRAME_WIDTH)))
-        self.frame_height = int(self.video_cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        self.frame_width = int(self.video_cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        # Đọc thông số không gian màu gốc để bảo toàn khi xuất tệp
-        self.color_metadata = {}
-        if not self.is_picture and getattr(config, 'preserveColorMetadata', None) and config.preserveColorMetadata.value:
-            self.color_metadata = probe_video_color_metadata(get_readable_path(vd_path))
-        # 初始化临时文件，windows下delete=True会引起permission denied报错
-        self.video_temp_file = tempfile.NamedTemporaryFile(suffix='.mp4', delete=False)
-        self.video_temp_file.close() # Đóng ngay để giải phóng lock trên Windows, cho phép FFmpeg ghi vào
-        # 创建视频写对象（使用 FFmpeg libx264 编码，比 mp4v 质量更好、文件更小）
-        try:
-            self.video_writer = FFmpegVideoWriter(
-                get_readable_path(self.video_temp_file.name),
-                self.fps,
-                self.size,
-                color_metadata=self.color_metadata,
-            )
-        except Exception:
-            self.video_writer = cv2.VideoWriter(get_readable_path(self.video_temp_file.name), cv2.VideoWriter_fourcc(*'mp4v'), self.fps, self.size)
         self.video_out_path = os.path.abspath(os.path.join(os.path.dirname(self.video_path), f'{self.vd_name}_no_sub.mp4'))
         self.ext = os.path.splitext(vd_path)[-1]
         if self.is_picture:
@@ -563,6 +578,9 @@ class GUISubtitleRemover:
         continuous_frame_no_list = sub_detector.filter_and_merge_intervals(
             continuous_frame_no_list, config.sttnReferenceLength.value
         )
+        continuous_frame_no_list = self._clamp_intervals_to_ab(
+            continuous_frame_no_list, getattr(self, 'ab_sections', None), self.frame_count
+        )
         scene_div_points = sub_detector.get_scene_div_frame_no(self.video_path)
         continuous_frame_no_list = sub_detector.split_range_by_scene(continuous_frame_no_list,
                                                                           scene_div_points)
@@ -608,6 +626,7 @@ class GUISubtitleRemover:
                             ModelCacheManager.evict("propainter")
                         inpainted_frame = self._inpaint_single_with_lama(single_frame, single_mask)
                         inpainted_frame = self.apply_sharpening_to_inpainted_frame(single_frame, inpainted_frame, single_mask)
+                        inpainted_frame = self._restore_protected_regions(single_frame, inpainted_frame)
                         propainter_inpaint = self.propainter_inpaint
                     else:
                         inpainted_frame = single_frame
@@ -640,8 +659,7 @@ class GUISubtitleRemover:
                         else:
                             inpainted_frames = self._execute_propainter_with_oom_recovery(propainter_inpaint, work_batch, work_mask)
                             if len(inpainted_frames) > 1 and config.temporalSmoothing.value:
-                                ref_m_b = self._merge_mask_batch(work_mask)
-                                inpainted_frames = apply_temporal_smoothing(work_batch, inpainted_frames, ref_m_b, radius=config.temporalSmoothingRadius.value)
+                                inpainted_frames = apply_temporal_smoothing(work_batch, inpainted_frames, work_mask, radius=config.temporalSmoothingRadius.value)
                         if not all_clean:
                             if self._is_low_vram_6gb():
                                 propainter_inpaint = None
@@ -655,9 +673,9 @@ class GUISubtitleRemover:
                             )
                             propainter_inpaint = self.propainter_inpaint
                         for i, inpainted_frame in enumerate(inpainted_frames):
-                            if not all_clean:
-                                cur_m = batch_mask[i] if isinstance(batch_mask, list) else batch_mask
-                                inpainted_frame = self.apply_sharpening_to_inpainted_frame(batch[i], inpainted_frame, cur_m)
+                            inpainted_frame = self._finish_restored_frame(
+                                batch, batch_mask, work_batch, work_mask, i, inpainted_frame, all_clean
+                            )
                             self.video_writer.write(inpainted_frame)
                             self.update_preview_with_comp(None, inpainted_frame)
                     else:
@@ -689,6 +707,13 @@ class GUISubtitleRemover:
                     out.append(area)
                 elif isinstance(area, (tuple, list)) and len(area) >= 4 and all(isinstance(v, (int, float, np.integer, np.floating)) for v in area[:4]):
                     xmin, xmax, ymin, ymax = [int(v) for v in area[:4]]
+                    if (ymax - ymin) - (xmax - xmin) > config.subtitleYXAxisDifferencePixel.value:
+                        continue
+                    out.append(area)
+                elif isinstance(area, (tuple, list)) and len(area) >= 3 and all(isinstance(pt, (tuple, list, np.ndarray)) and len(pt) >= 2 for pt in area):
+                    pts = np.asarray(area, dtype=np.float32)
+                    xmin, xmax = int(np.min(pts[:, 0])), int(np.max(pts[:, 0]))
+                    ymin, ymax = int(np.min(pts[:, 1])), int(np.max(pts[:, 1]))
                     if (ymax - ymin) - (xmax - xmin) > config.subtitleYXAxisDifferencePixel.value:
                         continue
                     out.append(area)
@@ -768,6 +793,9 @@ class GUISubtitleRemover:
         continuous_frame_no_list = sub_detector.filter_and_merge_intervals(
             continuous_frame_no_list, config.sttnReferenceLength.value
         )
+        continuous_frame_no_list = self._clamp_intervals_to_ab(
+            continuous_frame_no_list, getattr(self, 'ab_sections', None), self.frame_count
+        )
         scene_div_points = sub_detector.get_scene_div_frame_no(self.video_path)
         continuous_frame_no_list = sub_detector.split_range_by_scene(continuous_frame_no_list, scene_div_points)
         self.process_subtitle_translation(continuous_frame_no_list)
@@ -842,6 +870,13 @@ class GUISubtitleRemover:
                     batch_mask = seg_mask[batch_offset:batch_offset + b_len] if isinstance(seg_mask, list) else seg_mask
                     has_mask_px = any(np.any(m > 0) for m in batch_mask) if isinstance(batch_mask, list) else bool(np.any(batch_mask > 0))
                     if has_mask_px:
+                        if engine is None:
+                            if chosen_key == "propainter":
+                                engine = self.propainter_inpaint
+                            elif chosen_key == "sttn_det":
+                                engine = self.sttn_det_inpaint
+                            else:
+                                engine = self.lama_inpaint
                         work_batch, work_mask, all_clean = self._prepare_batch_with_temporal_restore(batch, batch_mask)
                         if all_clean:
                             inpainted_frames = work_batch
@@ -859,12 +894,12 @@ class GUISubtitleRemover:
                             inpainted_frames = engine(work_batch, work_mask)
                         if not all_clean:
                             if len(inpainted_frames) > 1 and config.temporalSmoothing.value:
-                                ref_m_b = self._merge_mask_batch(work_mask)
                                 inpainted_frames = apply_temporal_smoothing(
-                                    work_batch, inpainted_frames, ref_m_b, radius=config.temporalSmoothingRadius.value
+                                    work_batch, inpainted_frames, work_mask, radius=config.temporalSmoothingRadius.value
                                 )
-                            if self._is_low_vram_6gb():
+                            if self._is_low_vram_6gb() and chosen_key != "lama":
                                 engine = None
+                                ModelCacheManager.evict(chosen_key)
                             inpainted_frames = self.refine_until_clean(
                                 work_batch,
                                 inpainted_frames,
@@ -874,9 +909,9 @@ class GUISubtitleRemover:
                                 max_passes=2,
                             )
                         for i, inpainted_frame in enumerate(inpainted_frames):
-                            if not all_clean:
-                                cur_m = batch_mask[i] if isinstance(batch_mask, list) else batch_mask
-                                inpainted_frame = self.apply_sharpening_to_inpainted_frame(batch[i], inpainted_frame, cur_m)
+                            inpainted_frame = self._finish_restored_frame(
+                                batch, batch_mask, work_batch, work_mask, i, inpainted_frame, all_clean
+                            )
                             self.video_writer.write(inpainted_frame)
                             self.update_preview_with_comp(None, inpainted_frame)
                     else:
@@ -888,10 +923,40 @@ class GUISubtitleRemover:
         finally:
             reader.stop()
 
+    def _finish_restored_frame(self, batch, batch_mask, work_batch, work_mask, index, output, all_clean):
+        if not all_clean:
+            remaining = work_mask[index] if isinstance(work_mask, list) else work_mask
+            output = self.apply_sharpening_to_inpainted_frame(work_batch[index], output, remaining)
+            if work_batch[index] is not batch[index]:
+                from src.ai_engines.inpaint.temporal_bg_restore import preserve_recovered_pixels
+                initial = batch_mask[index] if isinstance(batch_mask, (tuple, list)) else batch_mask
+                preserve_recovered_pixels(output, work_batch[index], initial, remaining)
+        return self._restore_protected_regions(batch[index], output)
+
+    def _restore_protected_regions(self, orig_frame, inpainted_frame):
+        """Khôi phục nguyên vẹn pixel gốc bên trong các vùng bảo vệ (protected_areas)."""
+        prot_areas = getattr(self, 'protected_areas', None)
+        if not prot_areas or orig_frame is None or inpainted_frame is None:
+            return inpainted_frame
+        h, w = inpainted_frame.shape[:2]
+        out = inpainted_frame
+        copied = False
+        for pa in prot_areas:
+            if len(pa) < 4:
+                continue
+            y1, y2, x1, x2 = max(0, int(pa[0])), min(h, int(pa[1])), max(0, int(pa[2])), min(w, int(pa[3]))
+            if y1 < y2 and x1 < x2:
+                if not copied:
+                    out = inpainted_frame.copy()
+                    copied = True
+                out[y1:y2, x1:x2] = orig_frame[y1:y2, x1:x2]
+        return out
+
     def get_mask(self, ref_frame, coords):
         dilation = config.maskDilation.value
         feather = config.maskFeather.value
         strokes = getattr(self, 'strokes', None)
+        prot_areas = getattr(self, 'protected_areas', None)
         mask_type = getattr(config, 'maskType', None)
         mask_type_val = mask_type.value if hasattr(mask_type, 'value') else (str(mask_type) if mask_type else 'stroke')
         return create_combined_mask(
@@ -902,11 +967,12 @@ class GUISubtitleRemover:
             feather_pixels=feather,
             frame=ref_frame,
             mask_type=mask_type_val,
+            protected_areas=prot_areas,
         )
 
     def _prepare_batch_with_temporal_restore(self, batch, batch_mask):
         """Khôi phục trước các điểm ảnh nền thật từ khung sạch lân cận nếu mặt nạ có biến thiên."""
-        if not isinstance(batch_mask, list) or len(batch) <= 1:
+        if batch_mask is None or len(batch) <= 1:
             return batch, batch_mask, False
         try:
             from src.ai_engines.inpaint.temporal_bg_restore import expose_true_background
@@ -938,16 +1004,40 @@ class GUISubtitleRemover:
         return engine.inpaint(frame, mask)
 
     @staticmethod
-    def _merge_mask_batch(batch_mask):
-        """Hợp nhất danh sách mặt nạ thành một mặt nạ chung của lô để tránh dùng khung đầu rỗng."""
-        if not isinstance(batch_mask, list):
-            return batch_mask
-        valid = [m for m in batch_mask if m is not None]
-        if not valid:
-            return None
-        merged = valid[0].copy()
-        for m in valid[1:]:
-            merged = np.maximum(merged, m)
+    def _clamp_intervals_to_ab(intervals, ab_sections, frame_count: int):
+        """Kẹp các khoảng khung 1-indexed sau mở rộng biên vào đúng các phân đoạn A-B (0-indexed)."""
+        if not intervals or not ab_sections:
+            return intervals
+        max_f = max(1, int(frame_count)) if frame_count else None
+        allowed_ranges = []
+        for sec in ab_sections:
+            if isinstance(sec, range):
+                s_1 = int(sec.start) + 1
+                e_1 = int(sec.stop)
+            elif isinstance(sec, (tuple, list)) and len(sec) >= 2:
+                s_1 = int(sec[0]) + 1
+                e_1 = int(sec[1]) + 1
+            else:
+                continue
+            if max_f is not None:
+                e_1 = min(max_f, e_1)
+            if s_1 <= e_1:
+                allowed_ranges.append((max(1, s_1), e_1))
+        if not allowed_ranges:
+            return []
+        clamped = []
+        for s_i, e_i in intervals:
+            for a_s, a_e in allowed_ranges:
+                cs, ce = max(int(s_i), a_s), min(int(e_i), a_e)
+                if cs <= ce:
+                    clamped.append((cs, ce))
+        clamped.sort(key=lambda x: (x[0], x[1]))
+        merged = []
+        for cs, ce in clamped:
+            if merged and cs <= merged[-1][1] + 1:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], ce))
+            else:
+                merged.append((cs, ce))
         return merged
 
     def _ensure_stroke_frames_in_sub_list(self, sub_list: dict) -> dict:
@@ -958,8 +1048,9 @@ class GUISubtitleRemover:
         if getattr(self, 'ab_sections', None):
             for sec in self.ab_sections:
                 for f_no in sec:
-                    if 1 <= int(f_no) <= max(1, int(self.frame_count)):
-                        out.setdefault(int(f_no), [])
+                    f_no_1 = int(f_no) + 1
+                    if 1 <= f_no_1 <= max(1, int(self.frame_count)):
+                        out.setdefault(f_no_1, [])
         else:
             for f_no in range(1, max(1, int(self.frame_count)) + 1):
                 out.setdefault(f_no, [])
@@ -1062,8 +1153,9 @@ class GUISubtitleRemover:
                 if len(ys) == 0:
                     continue
                 h, w = refined[idx_t].shape[:2]
-                y1, y2 = max(0, int(ys.min()) - 8), min(h, int(ys.max()) + 9)
-                x1, x2 = max(0, int(xs.min()) - 8), min(w, int(xs.max()) + 9)
+                margin = max(24, int(feather_px) + 12)
+                y1, y2 = max(0, int(ys.min()) - margin), min(h, int(ys.max()) + margin + 1)
+                x1, x2 = max(0, int(xs.min()) - margin), min(w, int(xs.max()) + margin + 1)
                 # Chạy LaMa trên vùng cắt ROI có lề đệm 96 px để tiết kiệm VRAM ở 1080p/4K
                 ry1, ry2 = max(0, int(ys.min()) - 96), min(h, int(ys.max()) + 97)
                 rx1, rx2 = max(0, int(xs.min()) - 96), min(w, int(xs.max()) + 97)
@@ -1112,9 +1204,12 @@ class GUISubtitleRemover:
             return {}
 
         result_map = {}
+        sub_detector = None
         try:
+            sub_detector = SubtitleDetect(self.video_path, self.sub_areas)
+            ocr_fn = lambda frm: sub_detector.detect_subtitle(frm)
             for vbox in valid_boxes:
-                tracker = AdaptiveMaskTracker()
+                tracker = AdaptiveMaskTracker(ocr_detector=ocr_fn)
                 for frame_no, mask_u8, _status in tracker.run(self.video_path, init_box=vbox):
                     if mask_u8 is None:
                         continue
@@ -1130,6 +1225,10 @@ class GUISubtitleRemover:
                     ))
         except Exception:
             return {}
+        finally:
+            if sub_detector is not None:
+                del sub_detector
+                self._release_detect_cache()
         return result_map
 
     def _refine_residual_frames(self, orig_batch, inpainted_batch, batch_mask):
@@ -1281,6 +1380,8 @@ class GUISubtitleRemover:
         self._release_detect_cache()
         
         if len(sub_list) == 0:
+            del sub_detector
+            self._release_detect_cache()
             self.run_status = "no_target_found"
             self.append_output("Không tìm thấy phụ đề nào trong video. Tiến hành sao chép trực tiếp video gốc...")
             reader = FramePrefetcher(self.video_cap)
@@ -1296,11 +1397,44 @@ class GUISubtitleRemover:
                 reader.stop()
             return
 
+        continuous_frame_no_list = SubtitleDetect.get_continuous_frame_no_list(sub_list)
+        continuous_frame_no_list = expand_frame_ranges(
+            continuous_frame_no_list,
+            config.subtitleTimelineBackwardFrameCount.value,
+            config.subtitleTimelineForwardFrameCount.value,
+        )
+        continuous_frame_no_list = SubtitleDetect.filter_and_merge_intervals(
+            continuous_frame_no_list,
+            expand_step=config.subtitleTimelineBackwardFrameCount.value + config.subtitleTimelineForwardFrameCount.value,
+        )
+        max_f_no = max(1, int(self.frame_count))
+        non_empty_f = sorted([f for f, coords in sub_list.items() if coords])
+        if continuous_frame_no_list and non_empty_f:
+            for s_f, e_f in continuous_frame_no_list:
+                for f_no in range(max(1, int(s_f)), min(max_f_no, int(e_f)) + 1):
+                    if getattr(self, 'ab_sections', None) and not is_frame_number_in_ab_sections(int(f_no) - 1, self.ab_sections):
+                        continue
+                    if not sub_list.get(f_no):
+                        nearest = min(non_empty_f, key=lambda nf: abs(nf - f_no))
+                        sub_list[f_no] = list(sub_list[nearest])
+        if getattr(self, 'ab_sections', None):
+            sub_list = {
+                f_no: coords for f_no, coords in sub_list.items()
+                if is_frame_number_in_ab_sections(int(f_no) - 1, self.ab_sections)
+            }
+
+        # Giải phóng bộ nhớ các mô hình AI khác trước khi nạp STTN tự động trên GPU 6 GB
+        if self._is_low_vram_6gb():
+            ModelCacheManager.evict("propainter")
+            ModelCacheManager.evict("lama")
+            ModelCacheManager.evict("sttn_det")
+
         # 2. Truyền trực tiếp danh sách toạ độ vùng phụ đề cho STTNAutoInpaint
         # để tự động sinh mask nét chữ/mask động theo từng frame khi đọc video
         sttn_video_inpaint = STTNAutoInpaint(self.hardware_accelerator.device, self.model_config.STTN_AUTO_MODEL_PATH, self.video_path)
         tbar.reset(total=int(self.frame_count))  # Đặt lại bộ đếm thời gian để không bị sai lệch tốc độ (s/frame)
         sttn_video_inpaint(input_mask=sub_list, input_sub_remover=self, tbar=tbar)
+        self.process_subtitle_translation(continuous_frame_no_list)
 
     def video_inpaint(self, tbar, model):
         is_moving_tracking = self._is_moving_tracking_enabled()
@@ -1346,6 +1480,8 @@ class GUISubtitleRemover:
 
         sub_list = self._ensure_stroke_frames_in_sub_list(sub_list)
         if len(sub_list) == 0:
+            del sub_detector
+            self._release_detect_cache()
             self.run_status = "no_target_found"
             self.append_output("Không tìm thấy phụ đề nào trong video. Tiến hành sao chép trực tiếp video gốc...")
             reader = FramePrefetcher(self.video_cap)
@@ -1369,7 +1505,11 @@ class GUISubtitleRemover:
         continuous_frame_no_list = expand_frame_ranges(continuous_frame_no_list, config.subtitleTimelineBackwardFrameCount.value, config.subtitleTimelineForwardFrameCount.value)
         tbar.write(f"Subtitle timeline expand ({config.subtitleTimelineBackwardFrameCount.value} <- -> {config.subtitleTimelineForwardFrameCount.value}): {continuous_frame_no_list}")
         continuous_frame_no_list = sub_detector.filter_and_merge_intervals(continuous_frame_no_list, config.sttnReferenceLength.value)
+        continuous_frame_no_list = self._clamp_intervals_to_ab(
+            continuous_frame_no_list, getattr(self, 'ab_sections', None), self.frame_count
+        )
         tbar.write(f'Subtitle filter_and_merge_intervals: {continuous_frame_no_list}')
+        self.process_subtitle_translation(continuous_frame_no_list)
         del sub_detector
         self._release_detect_cache()
         gc.collect()
@@ -1426,7 +1566,10 @@ class GUISubtitleRemover:
                         mask = self._build_segment_masks(frames_need_inpaint, start_frame_index, end_frame_index, sub_list)
 
                     batch_offset = 0
-                    for batch in batch_generator(frames_need_inpaint, self.get_adaptive_sttn_max_load()):
+                    eff_max_load = self.get_adaptive_sttn_max_load()
+                    if getattr(model, '__class__', None).__name__ == 'LamaInpaint':
+                        eff_max_load = min(eff_max_load, 20)
+                    for batch in batch_generator(frames_need_inpaint, eff_max_load):
                         # 2. Gọi batch inpaint với mask tương ứng
                         batch_len = len(batch)
                         if batch_len >= 1:
@@ -1441,8 +1584,7 @@ class GUISubtitleRemover:
                             else:
                                 inpainted_frames = model(work_batch, work_mask)
                                 if not is_moving_tracking and len(work_batch) > 1 and config.temporalSmoothing.value:
-                                    ref_m = self._merge_mask_batch(work_mask)
-                                    inpainted_frames = apply_temporal_smoothing(work_batch, inpainted_frames, ref_m, radius=config.temporalSmoothingRadius.value)
+                                    inpainted_frames = apply_temporal_smoothing(work_batch, inpainted_frames, work_mask, radius=config.temporalSmoothingRadius.value)
                                 if not is_opencv_engine:
                                     inpainted_frames = self.refine_until_clean(
                                         work_batch,
@@ -1453,9 +1595,9 @@ class GUISubtitleRemover:
                                         max_passes=2,
                                     )
                             for i, inpainted_frame in enumerate(inpainted_frames):
-                                if not all_clean:
-                                    cur_m = batch_mask[i] if isinstance(batch_mask, list) else batch_mask
-                                    inpainted_frame = self.apply_sharpening_to_inpainted_frame(batch[i], inpainted_frame, cur_m)
+                                inpainted_frame = self._finish_restored_frame(
+                                    batch, batch_mask, work_batch, work_mask, i, inpainted_frame, all_clean
+                                )
                                 self.video_writer.write(inpainted_frame)
                                 inner_index += 1
                                 self.update_preview_with_comp(None, inpainted_frame)
@@ -1510,6 +1652,7 @@ class GUISubtitleRemover:
                     if np.any(mask > 0):
                         inpainted_frame = self._inpaint_single_with_lama(original_frame, mask)
                         inpainted_frame = self.apply_sharpening_to_inpainted_frame(original_frame, inpainted_frame, mask)
+                        inpainted_frame = self._restore_protected_regions(original_frame, inpainted_frame)
                         if hasattr(self, 'callback') and self.callback:
                             vis_m = mask[:, :, np.newaxis] if mask.ndim == 2 else mask
                             vis_scale = 76.5 if vis_m.max() <= 1.0 else 0.3
@@ -1524,7 +1667,10 @@ class GUISubtitleRemover:
                     inpainted_frame = original_frame
                     if hasattr(self, 'callback') and self.callback:
                         self.callback.update_preview(original_frame, inpainted_frame)
-                cv2.imencode(self.ext, inpainted_frame)[1].tofile(self.video_out_path)
+                ok_enc, enc_buf = cv2.imencode(self.ext, inpainted_frame)
+                if not ok_enc:
+                    raise RuntimeError(f"Không thể mã hóa ảnh đầu ra với phần mở rộng {self.ext}")
+                enc_buf.tofile(self.video_out_path)
                 tbar.update(1)
                 self.progress_total = 100
             else:
@@ -1959,7 +2105,15 @@ class GUISubtitleRemover:
                     f"Tự động chia nhỏ đợt ({len(b1)} và {len(b2)} khung hình) để thử lại..."
                 )
                 res1 = self._execute_propainter_with_oom_recovery(propainter_model, b1, m1)
-                res2 = self._execute_propainter_with_oom_recovery(propainter_model, b2, m2)
+                if getattr(self, 'vram_fallback_used', False):
+                    lama_engine = self.lama_inpaint
+                    res2 = []
+                    for idx_f, single_frame in enumerate(b2):
+                        single_m = m2[idx_f] if isinstance(m2, list) else m2
+                        res_f = lama_engine([single_frame], single_m)
+                        res2.append(res_f[0] if isinstance(res_f, list) else res_f)
+                else:
+                    res2 = self._execute_propainter_with_oom_recovery(propainter_model, b2, m2)
                 return res1 + res2
 
             # 3. Khi đã chia nhỏ mà vẫn tràn bộ nhớ: giải phóng ProPainter rồi chuyển sang LaMa từng khung hình
@@ -2046,7 +2200,10 @@ class GUISubtitleRemover:
 
     @property
     def propainter_inpaint(self):
-        max_load = self.get_adaptive_propainter_max_load()
+        max_load = self.get_adaptive_propainter_max_load(
+            frame_w=getattr(self, 'frame_width', 1280) or 1280,
+            frame_h=getattr(self, 'frame_height', 720) or 720,
+        )
         has_cuda = self.hardware_accelerator.has_cuda()
         use_fp16 = bool(has_cuda)
         def load():

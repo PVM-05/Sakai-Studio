@@ -29,6 +29,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
@@ -687,6 +688,40 @@ class _FrameSequenceCapture:
         return None
 
 
+def _start_stderr_drain(proc):
+    """Đọc stderr của tiến trình con theo luồng nền để tránh tắc nghẽn đường ống."""
+    chunks = deque(maxlen=16)
+
+    def _drain():
+        try:
+            if proc is None or proc.stderr is None:
+                return
+            while True:
+                chunk = proc.stderr.read(2048)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+        except Exception:
+            pass
+
+    thread = threading.Thread(target=_drain, daemon=True)
+    thread.start()
+    return chunks, thread
+
+
+def _collect_stderr(proc, chunks, thread, timeout: float = 2.0) -> str:
+    if thread is not None and thread.is_alive():
+        thread.join(timeout=timeout)
+    if proc is not None and getattr(proc, "stderr", None) is not None:
+        try:
+            proc.stderr.close()
+        except Exception:
+            pass
+    if not chunks:
+        return ""
+    return b"".join(chunks).decode("utf-8", errors="replace").strip()
+
+
 class _FfmpegBgr48Capture:
     """cv2.VideoCapture-shaped ffmpeg rawvideo reader for HDR surfaces.
 
@@ -776,6 +811,7 @@ class _FfmpegBgr48Capture:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
+        self._stderr_chunks, self._stderr_thread = _start_stderr_drain(self._proc)
         return True
 
     def read(self) -> Tuple[bool, Optional[np.ndarray]]:
@@ -803,12 +839,15 @@ class _FfmpegBgr48Capture:
                 proc.stdout.close()
         except Exception:
             pass
-        try:
-            if proc.stderr is not None:
-                proc.stderr.close()
-        except Exception:
-            pass
         _terminate_subprocess(proc, timeout=2.0)
+        _collect_stderr(
+            proc,
+            getattr(self, "_stderr_chunks", None),
+            getattr(self, "_stderr_thread", None),
+            timeout=1.0,
+        )
+        self._stderr_chunks = None
+        self._stderr_thread = None
 
 
 def _open_bgr48_capture(path: str, *, input_fps: float = 24.0):
@@ -1085,6 +1124,7 @@ class _LosslessIntermediateWriter:
                 cmd, stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
             )
+            self._stderr_chunks, self._stderr_thread = _start_stderr_drain(self._proc)
             self._opened = True
             self._lossless = True
             logger.info(
@@ -1145,13 +1185,12 @@ class _LosslessIntermediateWriter:
             try:
                 self._proc.stdin.write(frame.tobytes())
             except (BrokenPipeError, OSError) as exc:
-                stderr_excerpt = ""
-                if self._proc.stderr is not None:
-                    try:
-                        stderr_excerpt = self._proc.stderr.read().decode(
-                            "utf-8", errors="replace")[-400:]
-                    except Exception:
-                        pass
+                stderr_excerpt = _collect_stderr(
+                    self._proc,
+                    getattr(self, "_stderr_chunks", None),
+                    getattr(self, "_stderr_thread", None),
+                    timeout=1.0,
+                )[-400:]
                 logger.error(
                     f"FFV1 ffmpeg stdin broke after writing frames: {exc}"
                     + (f"\nffmpeg stderr: {stderr_excerpt}" if stderr_excerpt else "")
@@ -1162,25 +1201,34 @@ class _LosslessIntermediateWriter:
 
     def release(self) -> None:
         if self._proc is not None:
+            proc = self._proc
             try:
-                if self._proc.stdin is not None:
-                    self._proc.stdin.close()
+                if proc.stdin is not None:
+                    proc.stdin.close()
             except Exception:
                 pass
             try:
-                self._proc.wait(timeout=300)
+                proc.wait(timeout=300)
             except subprocess.TimeoutExpired:
                 logger.warning("FFV1 ffmpeg flush timeout; killing")
-                self._proc.kill()
+                proc.kill()
                 try:
-                    self._proc.wait(timeout=10)
+                    proc.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     pass
-            if self._proc.stderr is not None:
-                try:
-                    self._proc.stderr.close()
-                except Exception:
-                    pass
+            stderr_txt = _collect_stderr(
+                proc,
+                getattr(self, "_stderr_chunks", None),
+                getattr(self, "_stderr_thread", None),
+                timeout=2.0,
+            )
+            self._stderr_chunks = None
+            self._stderr_thread = None
+            if proc.returncode not in (0, None):
+                logger.warning(
+                    f"FFV1 ffmpeg exited with code {proc.returncode}"
+                    + (f": {stderr_txt[-400:]}" if stderr_txt else "")
+                )
             self._proc = None
         if self._fallback is not None:
             try:

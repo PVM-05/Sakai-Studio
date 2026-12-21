@@ -406,10 +406,9 @@ class ExternalDiarizationVerifier:
                         c["id"] for c in cues
                         if c["campp_speaker"] == spk_key or c["campp_speaker"] == getattr(prof, "speaker_id", "")
                     ]
-                    centroid = (
-                        getattr(prof, "embedding", None)
-                        or (getattr(prof, "prototypes", {}).get("normal") if hasattr(prof, "prototypes") else None)
-                    )
+                    centroid = getattr(prof, "embedding", None)
+                    if centroid is None and hasattr(prof, "prototypes"):
+                        centroid = getattr(prof, "prototypes", {}).get("normal")
                     campp_clusters[spk_key] = {
                         "cue_indices": c_indices,
                         "centroid": centroid,
@@ -425,6 +424,8 @@ class ExternalDiarizationVerifier:
                     return campp_speakers
 
                 # Gán nhãn phụ đề (bảo toàn các khối người dùng đã khóa phân vai)
+                for _prof in campp_speakers.values():
+                    _prof.utterance_count = 0
                 assigned_cues = assign_cues_with_coverage(cues, tracks, mapping)
                 for ac, blk in zip(assigned_cues, subtitle_blocks):
                     if getattr(blk, "is_speaker_locked", False):
@@ -1826,6 +1827,17 @@ class SpeakerDiarizationCoordinator:
                     if not getattr(blk, "voice_instruct", ""):
                         blk.voice_instruct = profile.voice_instruct
 
+            # Giải phóng phiên CAM++ ONNX khỏi VRAM trước khi nạp Pyannote 3.1 / VisualSpeakerVerifier
+            close_speaker_session(session)
+            session = None
+            try:
+                import gc, torch
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
+
             detected_profiles = ExternalDiarizationVerifier.verify_or_fallback(
                 video_path,
                 detected_profiles,
@@ -1868,7 +1880,8 @@ class SpeakerDiarizationCoordinator:
 
             return detected_profiles
         finally:
-            close_speaker_session(session)
+            if session is not None:
+                close_speaker_session(session)
 
 
 

@@ -1,7 +1,7 @@
 import os
 import cv2
 from PySide6.QtWidgets import QWidget, QVBoxLayout
-from PySide6.QtCore import Qt, Signal, QRect, QObject, QEvent, QUrl, QPoint
+from PySide6.QtCore import Qt, Signal, QRect, QObject, QEvent, QUrl, QPoint, QSignalBlocker
 from PySide6.QtGui import QShortcut, QCursor, QKeySequence
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QVideoSink
 from PySide6 import QtCore, QtWidgets, QtGui
@@ -64,7 +64,6 @@ class ClickableSlider(QtWidgets.QSlider):
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton and self.isSliderDown():
             self.setSliderDown(False)
-            self.sliderReleased.emit()
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -89,6 +88,7 @@ class VideoDisplayComponent(QWidget):
     
     # Định nghĩa tín hiệu
     selections_changed = Signal(list)  # Tín hiệu thay đổi vùng chọn
+    protected_areas_changed = Signal(list)  # Tín hiệu thay đổi vùng bảo vệ không xóa
     freehand_strokes_changed = Signal(list)  # Tín hiệu thay đổi nét cọ vẽ
     ab_sections_changed = Signal(list)  # Tín hiệu thay đổi AB section
     auto_detect_clicked = Signal()  # Tín hiệu tự động nhận diện chữ AI
@@ -102,8 +102,14 @@ class VideoDisplayComponent(QWidget):
         self.is_drawing = False
         self.selection_rect = (0, 0, 0, 0)  # 当前正在绘制或调整的选区 (ymin, ymax, xmin, xmax)
         self.selection_rects = []  # 存储多个选区，每个元素为 (ymin, ymax, xmin, xmax)
+        self.protected_rects = []  # Vùng bảo vệ không xóa (tỷ lệ chuẩn hóa 0..1)
         self.active_selection_index = -1  # 当前活动选区的索引
         self.selected_indices = set()  # Tập hợp các chỉ mục ô được chọn (Multi-Select)
+        self.active_protected_index = -1
+        self.selected_protected_indices = set()
+        self._drag_target_kind = None
+        self._drag_history_pushed = False
+        self._context_protected_index = -1
         self._selection_undo_stack = []
         self._selection_redo_stack = []
         self.drag_start_pos = None
@@ -465,6 +471,8 @@ class VideoDisplayComponent(QWidget):
             self.red_mask_btn.setEnabled(enabled)
         if hasattr(self, 'brush_mode_btn') and self.brush_mode_btn:
             self.brush_mode_btn.setEnabled(enabled)
+        if hasattr(self, 'protect_area_btn') and self.protect_area_btn:
+            self.protect_area_btn.setEnabled(enabled)
         if hasattr(self, 'clear_brush_btn') and self.clear_brush_btn:
             self.clear_brush_btn.setEnabled(enabled)
 
@@ -480,6 +488,8 @@ class VideoDisplayComponent(QWidget):
                 self.red_mask_btn.setVisible(True)
             if hasattr(self, 'brush_mode_btn') and self.brush_mode_btn:
                 self.brush_mode_btn.setVisible(True)
+            if hasattr(self, 'protect_area_btn') and self.protect_area_btn:
+                self.protect_area_btn.setVisible(True)
             if hasattr(self, 'clear_brush_btn') and self.clear_brush_btn:
                 self.clear_brush_btn.setVisible(True)
             self.enable_mouse_events = True
@@ -488,21 +498,27 @@ class VideoDisplayComponent(QWidget):
                 self.red_mask_btn.setVisible(False)
             if hasattr(self, 'brush_mode_btn') and self.brush_mode_btn:
                 self.brush_mode_btn.setVisible(False)
+            if hasattr(self, 'protect_area_btn') and self.protect_area_btn:
+                self.protect_area_btn.setVisible(False)
             if hasattr(self, 'clear_brush_btn') and self.clear_brush_btn:
                 self.clear_brush_btn.setVisible(False)
 
             self.enable_mouse_events = True
             self.draw_mode = 'box'
+            self._sync_tool_mode_ui()
         else:
             if hasattr(self, 'red_mask_btn') and self.red_mask_btn:
                 self.red_mask_btn.setVisible(False)
             if hasattr(self, 'brush_mode_btn') and self.brush_mode_btn:
                 self.brush_mode_btn.setVisible(False)
+            if hasattr(self, 'protect_area_btn') and self.protect_area_btn:
+                self.protect_area_btn.setVisible(False)
             if hasattr(self, 'clear_brush_btn') and self.clear_brush_btn:
                 self.clear_brush_btn.setVisible(False)
 
             self.enable_mouse_events = False
             self.draw_mode = 'box'
+            self._sync_tool_mode_ui()
 
     def toggle_mute(self):
         """Bật / Tắt tiếng preview video"""
@@ -535,6 +551,52 @@ class VideoDisplayComponent(QWidget):
         """Nhận dữ liệu theo dõi từ AI và cập nhật hiển thị"""
         self.tracked_dict = tracked_dict if tracked_dict else {}
         self.update_preview_with_rect()
+
+    def load_video_preview(self, path: str) -> bool:
+        """Chỉ bật công cụ sau khi giải mã được khung hình đầu tiên."""
+        with QSignalBlocker(self.video_slider):
+            self.clear_display()
+        if not path or not os.path.isfile(path):
+            return False
+        cap = cv2.VideoCapture(path)
+        try:
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                return False
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            count = max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0))
+        except (cv2.error, ValueError, OverflowError):
+            return False
+        finally:
+            cap.release()
+
+        self.set_video_path(path)
+        self.set_video_parameters(frame.shape[1], frame.shape[0], fps=fps)
+        self.video_slider.setRange(1, count)
+        if not getattr(self, "_preview_connected", False):
+            self.video_slider.valueChanged.connect(self._preview_paused_frame)
+            self.video_slider.sliderReleased.connect(self._preview_after_drag)
+            self._preview_connected = True
+        self.set_controls_enabled(True)
+        self.update_video_display(frame)
+        self.update_time_display()
+        return True
+
+    def _preview_after_drag(self):
+        self._preview_paused_frame(self.video_slider.value())
+
+    def _preview_paused_frame(self, frame_no: int):
+        if self.video_slider.isSliderDown() or self.is_playing or not self.video_source_path:
+            return
+        cap = cv2.VideoCapture(self.video_source_path)
+        try:
+            if cap.isOpened():
+                cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, frame_no - 1))
+                ok, frame = cap.read()
+                if ok:
+                    self.update_video_display(frame)
+        finally:
+            cap.release()
 
     def set_video_path(self, path: str):
         """Cài đặt đường dẫn tệp video nguồn để phát âm thanh đồng bộ"""
@@ -924,7 +986,14 @@ class VideoDisplayComponent(QWidget):
         self.current_pixmap = None
         self.frame_width = None
         self.frame_height = None
+        self.video_slider.setRange(1, 1)
+        self.clear_selection_history()
+        self.selection_rect = (0, 0, 0, 0)
+        self.is_drawing = False
+        self.brush_strokes = []
+        self.current_stroke = None
         self.selection_rects = []
+        self.protected_rects = []
         self.freehand_strokes = []
         self.tracked_dict = {}
         self.ab_sections = []
@@ -942,15 +1011,39 @@ class VideoDisplayComponent(QWidget):
             self.brush_mode_btn.blockSignals(True)
             self.brush_mode_btn.setChecked(self.draw_mode == 'brush')
             self.brush_mode_btn.blockSignals(False)
+        if hasattr(self, 'protect_area_btn') and self.protect_area_btn:
+            self.protect_area_btn.blockSignals(True)
+            self.protect_area_btn.setChecked(self.draw_mode == 'protect')
+            self.protect_area_btn.blockSignals(False)
         if hasattr(self, 'red_mask_btn') and self.red_mask_btn:
             self.red_mask_btn.blockSignals(True)
             self.red_mask_btn.setChecked(bool(self.show_red_mask))
             self.red_mask_btn.blockSignals(False)
         if hasattr(self, 'tool_mode_status_label') and self.tool_mode_status_label:
-            base_text = "Chế độ: Vẽ cọ tự do" if self.draw_mode == 'brush' else "Chế độ: Khoanh hộp vùng xóa"
+            if self.draw_mode == 'brush':
+                base_text = "Chế độ: Vẽ cọ tự do"
+            elif self.draw_mode == 'protect':
+                base_text = "Chế độ: Khoanh vùng bảo vệ không xóa"
+            else:
+                base_text = "Chế độ: Khoanh hộp vùng xóa"
             if self.show_red_mask:
                 base_text = f"{base_text} | Đang bật lớp phủ đỏ"
             self.tool_mode_status_label.setText(base_text)
+
+    def toggle_protect_mode(self):
+        """Chuyển đổi chế độ khoanh vùng bảo vệ không xóa (kéo chuột trái để thêm, chuột phải vào khung để xóa)."""
+        if self.draw_mode != 'protect':
+            self.draw_mode = 'protect'
+            if hasattr(self, 'protect_area_btn') and self.protect_area_btn:
+                self.protect_area_btn.setToolTip("Đang bật: Khoanh vùng bảo vệ (chuột phải vào khung xanh để xóa)")
+            self.video_display.setCursor(Qt.CrossCursor)
+        else:
+            self.draw_mode = 'box'
+            if hasattr(self, 'protect_area_btn') and self.protect_area_btn:
+                self.protect_area_btn.setToolTip("Khoanh vùng bảo vệ không xóa")
+            self.video_display.setCursor(Qt.ArrowCursor)
+        self._sync_tool_mode_ui()
+        self.update_preview_with_rect()
 
     def toggle_red_mask(self):
         """Bật / Tắt xem trước lớp phủ đỏ vùng mặt nạ"""
@@ -965,7 +1058,7 @@ class VideoDisplayComponent(QWidget):
 
     def toggle_draw_mode(self):
         """Chuyển đổi qua lại giữa chế độ khoanh hộp và vẽ cọ tự do"""
-        if self.draw_mode == 'box':
+        if self.draw_mode != 'brush':
             self.draw_mode = 'brush'
             if hasattr(self, 'brush_mode_btn') and self.brush_mode_btn:
                 self.brush_mode_btn.setToolTip("Chế độ: Vẽ cọ tự do — Chuột trái để vẽ, chuột phải để xóa")
@@ -980,7 +1073,10 @@ class VideoDisplayComponent(QWidget):
 
     def clear_freehand_strokes(self):
         """Xóa tất cả các nét cọ vẽ tự do"""
+        if getattr(self, 'freehand_strokes', None) or getattr(self, 'brush_strokes', None):
+            self._push_selection_history()
         self.freehand_strokes = []
+        self.brush_strokes = []
         self.current_stroke = None
         self.update_preview_with_rect()
         self.freehand_strokes_changed.emit([])
@@ -1032,60 +1128,75 @@ class VideoDisplayComponent(QWidget):
         pixmap_size = self.current_pixmap.size()
         pw, ph = pixmap_size.width(), pixmap_size.height()
 
-        # 1. VẼ RED MASK OVERLAY LÊN CÁC HỘP
-        if self.show_red_mask:
-            red_brush = QtGui.QBrush(QtGui.QColor(255, 0, 0, 110))
-            red_pen = QtGui.QPen(QtGui.QColor(255, 0, 0, 160), 2)
-            painter.setBrush(red_brush)
-            painter.setPen(red_pen)
-
-            for r in self.selection_rects:
-                ymin, ymax, xmin, xmax = r
-                pixel_rect = QRect(int(xmin * pw), int(ymin * ph), int((xmax - xmin) * pw), int((ymax - ymin) * ph))
-                painter.drawRect(pixel_rect)
-
-        # ️ 2. VẼ NÉT CỌ TỰ DO & TẨY (Lên một layer trong suốt riêng để Clear)
+        # 1 & 2. VẼ LỚP PHỦ ĐỎ VÙNG XÓA + NÉT CỌ TỰ DO VÀ ĐỤC LỖ THEO NÉT TẨY / VÙNG BẢO VỆ
         all_strokes = list(self.freehand_strokes)
         if getattr(self, 'current_stroke', None) and self.current_stroke.get('points'):
             all_strokes.append(self.current_stroke)
 
-        if len(all_strokes) > 0:
-            stroke_pix = QtGui.QPixmap(pw, ph)
-            stroke_pix.fill(QtCore.Qt.transparent)
-            spainter = QtGui.QPainter(stroke_pix)
-            spainter.setRenderHint(QtGui.QPainter.Antialiasing)
+        if self.show_red_mask or len(all_strokes) > 0:
+            mask_pix = QtGui.QPixmap(pw, ph)
+            mask_pix.fill(QtCore.Qt.transparent)
+            mpainter = QtGui.QPainter(mask_pix)
+            mpainter.setRenderHint(QtGui.QPainter.Antialiasing)
 
+            if self.show_red_mask:
+                mpainter.setCompositionMode(QtGui.QPainter.CompositionMode_SourceOver)
+                mpainter.setBrush(QtGui.QBrush(QtGui.QColor(255, 0, 0, 110)))
+                mpainter.setPen(QtGui.QPen(QtGui.QColor(255, 0, 0, 160), 2))
+                for r in self.selection_rects:
+                    ymin, ymax, xmin, xmax = r
+                    pixel_rect = QRect(int(xmin * pw), int(ymin * ph), int((xmax - xmin) * pw), int((ymax - ymin) * ph))
+                    mpainter.drawRect(pixel_rect)
+
+            b_left = float(getattr(self, 'border_left', 0.0) or 0.0)
+            b_top = float(getattr(self, 'border_top', 0.0) or 0.0)
+            w_scale = max(1e-4, 1.0 - 2.0 * b_left)
+            h_scale = max(1e-4, 1.0 - 2.0 * b_top)
             for stroke in all_strokes:
                 pts = stroke.get('points', [])
                 if not pts:
                     continue
                 r_val = stroke.get('radius', 20)
-                thick = max(6, int(r_val)) if r_val > 1 else max(6, int(r_val * pw * 2))
+                is_norm_r = isinstance(r_val, (int, float)) and 0 < r_val <= 1.0
+                thick = max(6, int(r_val * pw * w_scale * 2.0)) if is_norm_r else max(6, int(r_val))
                 is_eraser = stroke.get('is_eraser', False)
+                is_video_space = bool(stroke.get('video_space', False))
 
                 if is_eraser:
-                    spainter.setCompositionMode(QtGui.QPainter.CompositionMode_Clear)
+                    mpainter.setCompositionMode(QtGui.QPainter.CompositionMode_Clear)
                     stroke_pen = QtGui.QPen(QtCore.Qt.transparent, thick, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
                 else:
-                    spainter.setCompositionMode(QtGui.QPainter.CompositionMode_SourceOver)
+                    mpainter.setCompositionMode(QtGui.QPainter.CompositionMode_SourceOver)
                     if self.show_red_mask:
                         stroke_pen = QtGui.QPen(QtGui.QColor(255, 0, 0, 140), thick, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
                     else:
                         stroke_pen = QtGui.QPen(QtGui.QColor(0, 230, 255, 180), thick, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
 
-                spainter.setPen(stroke_pen)
+                mpainter.setPen(stroke_pen)
+                def _to_px_pt(pt_xy):
+                    rx, ry = float(pt_xy[0]), float(pt_xy[1])
+                    if is_video_space:
+                        rx = rx * w_scale + b_left
+                        ry = ry * h_scale + b_top
+                    return QPoint(int(rx * pw), int(ry * ph))
 
                 if len(pts) == 1:
-                    px, py = int(pts[0][0] * pw), int(pts[0][1] * ph)
-                    spainter.drawPoint(px, py)
+                    mpainter.drawPoint(_to_px_pt(pts[0]))
                 else:
                     for i in range(len(pts) - 1):
-                        p1 = QPoint(int(pts[i][0] * pw), int(pts[i][1] * ph))
-                        p2 = QPoint(int(pts[i + 1][0] * pw), int(pts[i + 1][1] * ph))
-                        spainter.drawLine(p1, p2)
-            
-            spainter.end()
-            painter.drawPixmap(0, 0, stroke_pix)
+                        mpainter.drawLine(_to_px_pt(pts[i]), _to_px_pt(pts[i + 1]))
+
+            if self.show_red_mask and getattr(self, 'protected_rects', None):
+                mpainter.setCompositionMode(QtGui.QPainter.CompositionMode_Clear)
+                mpainter.setPen(QtCore.Qt.NoPen)
+                mpainter.setBrush(QtGui.QBrush(QtCore.Qt.transparent))
+                for prect in self.protected_rects:
+                    pymin, pymax, pxmin, pxmax = prect
+                    p_rect = QRect(int(pxmin * pw), int(pymin * ph), int((pxmax - pxmin) * pw), int((pymax - pymin) * ph))
+                    mpainter.drawRect(p_rect)
+
+            mpainter.end()
+            painter.drawPixmap(0, 0, mask_pix)
 
         # 3. VẼ HỘP VÙNG TÌM KIẾM ROI VÀ KHUNG CHỌN ĐA VÙNG (NÉT ĐỨT PHÂN BIỆT RÕ VỚI MASK)
         if draw_selection:
@@ -1106,10 +1217,24 @@ class VideoDisplayComponent(QWidget):
                 pixel_rect = QRect(int(xmin * pw), int(ymin * ph), int((xmax - xmin) * pw), int((ymax - ymin) * ph))
                 painter.drawRect(pixel_rect)
             
+            for prect in getattr(self, 'protected_rects', []):
+                pymin, pymax, pxmin, pxmax = prect
+                p_rect = QRect(int(pxmin * pw), int(pymin * ph), int((pxmax - pxmin) * pw), int((pymax - pymin) * ph))
+                painter.setPen(QtGui.QPen(QtGui.QColor(34, 197, 94), 2, Qt.DashLine))
+                painter.setBrush(QtGui.QBrush(QtGui.QColor(34, 197, 94, 40)))
+                painter.drawRect(p_rect)
+                if p_rect.height() >= 16 and p_rect.width() >= 48:
+                    painter.setPen(QtGui.QPen(QtGui.QColor(187, 247, 208)))
+                    painter.drawText(p_rect.left() + 4, p_rect.top() + 14, "Bảo vệ")
+
             if self.is_drawing and any(self.selection_rect):
-                pen = QtGui.QPen(QtGui.QColor(99, 102, 241), 2, Qt.DashLine)
+                if getattr(self, 'draw_mode', 'box') == 'protect':
+                    pen = QtGui.QPen(QtGui.QColor(34, 197, 94), 2, Qt.DashLine)
+                    painter.setBrush(QtGui.QBrush(QtGui.QColor(34, 197, 94, 35)))
+                else:
+                    pen = QtGui.QPen(QtGui.QColor(99, 102, 241), 2, Qt.DashLine)
+                    painter.setBrush(QtGui.QBrush(QtGui.QColor(99, 102, 241, 25)))
                 painter.setPen(pen)
-                painter.setBrush(QtGui.QBrush(QtGui.QColor(99, 102, 241, 25)))
                 ymin, ymax, xmin, xmax = self.selection_rect
                 pixel_rect = QRect(int(xmin * pw), int(ymin * ph), int((xmax - xmin) * pw), int((ymax - ymin) * ph))
                 painter.drawRect(pixel_rect)
@@ -1223,21 +1348,76 @@ class VideoDisplayComponent(QWidget):
         x_ratio = max(0, min(1, pos.x() / video_display_width if video_display_width > 0 else 0))
 
         if getattr(self, 'draw_mode', 'box') == 'brush':
+            b_left = float(getattr(self, 'border_left', 0.0) or 0.0)
+            b_top = float(getattr(self, 'border_top', 0.0) or 0.0)
+            w_scale = max(1e-4, 1.0 - 2.0 * b_left)
+            h_scale = max(1e-4, 1.0 - 2.0 * b_top)
+            vx = max(0.0, min(1.0, (x_ratio - b_left) / w_scale))
+            vy = max(0.0, min(1.0, (y_ratio - b_top) / h_scale))
+            norm_r = float(getattr(self, 'brush_size', 20)) / max(1.0, float(video_display_width) * w_scale * 2.0) if video_display_width > 0 else float(getattr(self, 'brush_size', 20))
             if event.button() == Qt.RightButton:
                 self.is_drawing_stroke = True
                 self.current_stroke = {
-                    'radius': getattr(self, 'brush_size', 20),
-                    'points': [(x_ratio, y_ratio)],
-                    'is_eraser': True
+                    'radius': norm_r,
+                    'points': [(vx, vy)],
+                    'is_eraser': True,
+                    'video_space': True,
                 }
                 self.update_preview_with_rect()
             elif event.button() == Qt.LeftButton:
                 self.is_drawing_stroke = True
                 self.current_stroke = {
-                    'radius': getattr(self, 'brush_size', 20),
-                    'points': [(x_ratio, y_ratio)],
-                    'is_eraser': False
+                    'radius': norm_r,
+                    'points': [(vx, vy)],
+                    'is_eraser': False,
+                    'video_space': True,
                 }
+                self.update_preview_with_rect()
+            return
+
+        self._drag_history_pushed = False
+        self._drag_target_kind = None
+        self._context_protected_index = -1
+
+        if getattr(self, 'draw_mode', 'box') == 'protect':
+            for pi in range(len(self.protected_rects) - 1, -1, -1):
+                py1, py2, px1, px2 = self.protected_rects[pi]
+                p_rect = QRect(
+                    int(px1 * video_display_width),
+                    int(py1 * video_display_height),
+                    int((px2 - px1) * video_display_width),
+                    int((py2 - py1) * video_display_height),
+                )
+                if self.is_on_rect_edge(pos, p_rect) or p_rect.contains(pos):
+                    if event.button() == Qt.RightButton:
+                        self._push_selection_history()
+                        self.protected_rects.pop(pi)
+                        self.selected_protected_indices.clear()
+                        self.active_protected_index = len(self.protected_rects) - 1
+                        self.protected_areas_changed.emit(self.protected_rects)
+                        self.update_preview_with_rect()
+                        return
+                    if event.button() == Qt.LeftButton:
+                        self.selected_indices.clear()
+                        self.active_selection_index = -1
+                        self.selected_protected_indices = {pi}
+                        self.active_protected_index = pi
+                        self._drag_target_kind = 'protect'
+                        self.resize_edge = self.get_resize_edge(pos, p_rect) if self.is_on_rect_edge(pos, p_rect) else "move"
+                        self.drag_start_pos = (y_ratio, x_ratio)
+                        self.update_preview_with_rect()
+                        return
+            if event.button() == Qt.RightButton:
+                self._exec_context_menu(event.globalPosition().toPoint(), protected_index=-1)
+                return
+            if event.button() == Qt.LeftButton:
+                self.selected_protected_indices.clear()
+                self.active_protected_index = -1
+                self.is_drawing = True
+                self.selection_rect = (y_ratio, y_ratio, x_ratio, x_ratio)
+                self.drag_start_pos = (y_ratio, x_ratio)
+                self.resize_edge = None
+                self.active_selection_index = -1
                 self.update_preview_with_rect()
             return
 
@@ -1254,12 +1434,14 @@ class VideoDisplayComponent(QWidget):
 
             if self.is_on_rect_edge(pos, pixel_rect) or pixel_rect.contains(pos):
                 clicked_index = i
+                self.selected_protected_indices.clear()
+                self.active_protected_index = -1
                 if event.button() == Qt.RightButton:
                     if i not in self.selected_indices:
                         self.selected_indices = {i}
                         self.active_selection_index = i
                         self.update_preview_with_rect()
-                    self.context_menu.exec(event.globalPosition().toPoint())
+                    self._exec_context_menu(event.globalPosition().toPoint(), protected_index=-1)
                     return
                 elif event.button() != Qt.LeftButton:
                     return
@@ -1277,13 +1459,38 @@ class VideoDisplayComponent(QWidget):
                     if i not in self.selected_indices:
                         self.selected_indices = {i}
                     self.active_selection_index = i
+                    self._drag_target_kind = 'selection'
                     self.resize_edge = self.get_resize_edge(pos, pixel_rect) if self.is_on_rect_edge(pos, pixel_rect) else "move"
                     self.drag_start_pos = (y_ratio, x_ratio)
                     self.update_preview_with_rect()
                     return
 
+        for pi in range(len(self.protected_rects) - 1, -1, -1):
+            py1, py2, px1, px2 = self.protected_rects[pi]
+            p_rect = QRect(
+                int(px1 * video_display_width),
+                int(py1 * video_display_height),
+                int((px2 - px1) * video_display_width),
+                int((py2 - py1) * video_display_height),
+            )
+            if self.is_on_rect_edge(pos, p_rect) or p_rect.contains(pos):
+                self.selected_indices.clear()
+                self.active_selection_index = -1
+                self.selected_protected_indices = {pi}
+                self.active_protected_index = pi
+                if event.button() == Qt.RightButton:
+                    self.update_preview_with_rect()
+                    self._exec_context_menu(event.globalPosition().toPoint(), protected_index=pi)
+                    return
+                if event.button() == Qt.LeftButton:
+                    self._drag_target_kind = 'protect'
+                    self.resize_edge = self.get_resize_edge(pos, p_rect) if self.is_on_rect_edge(pos, p_rect) else "move"
+                    self.drag_start_pos = (y_ratio, x_ratio)
+                    self.update_preview_with_rect()
+                    return
+
         if event.button() == Qt.RightButton:
-            self.context_menu.exec(event.globalPosition().toPoint())
+            self._exec_context_menu(event.globalPosition().toPoint(), protected_index=-1)
             return
 
         if event.button() != Qt.LeftButton:
@@ -1376,7 +1583,16 @@ class VideoDisplayComponent(QWidget):
             return
 
         if getattr(self, 'is_drawing_stroke', False) and getattr(self, 'current_stroke', None):
-            self.current_stroke['points'].append((x_ratio, y_ratio))
+            if self.current_stroke.get('video_space', False):
+                b_left = float(getattr(self, 'border_left', 0.0) or 0.0)
+                b_top = float(getattr(self, 'border_top', 0.0) or 0.0)
+                w_scale = max(1e-4, 1.0 - 2.0 * b_left)
+                h_scale = max(1e-4, 1.0 - 2.0 * b_top)
+                vx = max(0.0, min(1.0, (x_ratio - b_left) / w_scale))
+                vy = max(0.0, min(1.0, (y_ratio - b_top) / h_scale))
+                self.current_stroke['points'].append((vx, vy))
+            else:
+                self.current_stroke['points'].append((x_ratio, y_ratio))
             self.update_preview_with_rect()
             return
 
@@ -1384,7 +1600,44 @@ class VideoDisplayComponent(QWidget):
             start_y, _, start_x, _ = self.selection_rect
             self.selection_rect = (start_y, y_ratio, start_x, x_ratio)
             self.update_preview_with_rect()
+        elif self.resize_edge and getattr(self, '_drag_target_kind', None) == 'protect' and 0 <= getattr(self, 'active_protected_index', -1) < len(self.protected_rects):
+            if not getattr(self, '_drag_history_pushed', False):
+                self._push_selection_history()
+                self._drag_history_pushed = True
+            ymin, ymax, xmin, xmax = self.protected_rects[self.active_protected_index]
+            start_y, start_x = self.drag_start_pos
+            if self.resize_edge == "move":
+                dy = y_ratio - start_y
+                dx = x_ratio - start_x
+                h_span = ymax - ymin
+                w_span = xmax - xmin
+                ny1 = max(0.0, min(1.0 - h_span, ymin + dy))
+                ny2 = min(1.0, ny1 + h_span)
+                nx1 = max(0.0, min(1.0 - w_span, xmin + dx))
+                nx2 = min(1.0, nx1 + w_span)
+                self.protected_rects[self.active_protected_index] = (ny1, ny2, nx1, nx2)
+                self.drag_start_pos = (y_ratio, x_ratio)
+            else:
+                if "left" in self.resize_edge:
+                    xmin = min(xmax - 0.01, x_ratio)
+                if "right" in self.resize_edge:
+                    xmax = max(xmin + 0.01, x_ratio)
+                if "top" in self.resize_edge:
+                    ymin = min(ymax - 0.01, y_ratio)
+                if "bottom" in self.resize_edge:
+                    ymax = max(ymin + 0.01, y_ratio)
+                xmin, xmax = max(0.0, min(xmin, 1.0)), max(0.0, min(xmax, 1.0))
+                ymin, ymax = max(0.0, min(ymin, 1.0)), max(0.0, min(ymax, 1.0))
+                if xmin > xmax:
+                    xmin, xmax = xmax, xmin
+                if ymin > ymax:
+                    ymin, ymax = ymax, ymin
+                self.protected_rects[self.active_protected_index] = (ymin, ymax, xmin, xmax)
+            self.update_preview_with_rect()
         elif self.resize_edge and 0 <= self.active_selection_index < len(self.selection_rects):
+            if not getattr(self, '_drag_history_pushed', False):
+                self._push_selection_history()
+                self._drag_history_pushed = True
             ymin, ymax, xmin, xmax = self.selection_rects[self.active_selection_index]
             start_y, start_x = self.drag_start_pos
 
@@ -1464,13 +1717,28 @@ class VideoDisplayComponent(QWidget):
 
             if pixel_width > 5 and pixel_height > 5:
                 self._push_selection_history()
-                self.selection_rects.append(self.selection_rect)
-                self.active_selection_index = len(self.selection_rects) - 1
-                self.selected_indices = {self.active_selection_index}
-                self.selections_changed.emit(self.selection_rects)
+                if getattr(self, 'draw_mode', 'box') == 'protect':
+                    self.protected_rects.append(self.selection_rect)
+                    self.protected_areas_changed.emit(self.protected_rects)
+                else:
+                    self.selection_rects.append(self.selection_rect)
+                    self.active_selection_index = len(self.selection_rects) - 1
+                    self.selected_indices = {self.active_selection_index}
+                    self.selections_changed.emit(self.selection_rects)
 
             self.is_drawing = False
             self.selection_rect = (0, 0, 0, 0)
+            self.update_preview_with_rect()
+        elif self.resize_edge and getattr(self, '_drag_target_kind', None) == 'protect' and 0 <= getattr(self, 'active_protected_index', -1) < len(self.protected_rects):
+            ymin, ymax, xmin, xmax = self.protected_rects[self.active_protected_index]
+            if ymin > ymax:
+                ymin, ymax = ymax, ymin
+            if xmin > xmax:
+                xmin, xmax = xmax, xmin
+            self.protected_rects[self.active_protected_index] = (ymin, ymax, xmin, xmax)
+            self.protected_areas_changed.emit(self.protected_rects)
+            self.resize_edge = None
+            self._drag_target_kind = None
             self.update_preview_with_rect()
         elif self.resize_edge and 0 <= self.active_selection_index < len(self.selection_rects):
             ymin, ymax, xmin, xmax = self.selection_rects[self.active_selection_index]
@@ -1481,6 +1749,7 @@ class VideoDisplayComponent(QWidget):
             self.selection_rects[self.active_selection_index] = (ymin, ymax, xmin, xmax)
             self.selections_changed.emit(self.selection_rects)
             self.resize_edge = None
+            self._drag_target_kind = None
             self.update_preview_with_rect()
 
     def update_cursor_shape(self, pos):
@@ -1498,8 +1767,8 @@ class VideoDisplayComponent(QWidget):
             self.video_display.setCursor(Qt.CrossCursor)
             return
 
-        if 0 <= self.active_selection_index < len(self.selection_rects):
-            ymin, ymax, xmin, xmax = self.selection_rects[self.active_selection_index]
+        def _cursor_for_rect(rect_tuple):
+            ymin, ymax, xmin, xmax = rect_tuple
             if xmin > xmax:
                 xmin, xmax = xmax, xmin
             if ymin > ymax:
@@ -1513,49 +1782,42 @@ class VideoDisplayComponent(QWidget):
             if self.is_on_rect_edge(pos, pixel_rect):
                 edge_type = self.get_resize_edge(pos, pixel_rect)
                 if edge_type in ("left", "right"):
-                    self.video_display.setCursor(Qt.SizeHorCursor)
-                    return
-                elif edge_type in ("top", "bottom"):
-                    self.video_display.setCursor(Qt.SizeVerCursor)
-                    return
-                elif edge_type in ("topleft", "bottomright"):
-                    self.video_display.setCursor(Qt.SizeFDiagCursor)
-                    return
-                elif edge_type in ("topright", "bottomleft"):
-                    self.video_display.setCursor(Qt.SizeBDiagCursor)
-                    return
+                    return Qt.SizeHorCursor
+                if edge_type in ("top", "bottom"):
+                    return Qt.SizeVerCursor
+                if edge_type in ("topleft", "bottomright"):
+                    return Qt.SizeFDiagCursor
+                if edge_type in ("topright", "bottomleft"):
+                    return Qt.SizeBDiagCursor
             elif pixel_rect.contains(pos):
-                self.video_display.setCursor(Qt.SizeAllCursor)
+                return Qt.SizeAllCursor
+            return None
+
+        if getattr(self, 'draw_mode', 'box') == 'protect':
+            for rect in reversed(self.protected_rects):
+                c = _cursor_for_rect(rect)
+                if c is not None:
+                    self.video_display.setCursor(c)
+                    return
+            self.video_display.setCursor(Qt.CrossCursor)
+            return
+
+        if 0 <= self.active_selection_index < len(self.selection_rects):
+            c = _cursor_for_rect(self.selection_rects[self.active_selection_index])
+            if c is not None:
+                self.video_display.setCursor(c)
                 return
 
         for rect in self.selection_rects:
-            ymin, ymax, xmin, xmax = rect
-            if xmin > xmax:
-                xmin, xmax = xmax, xmin
-            if ymin > ymax:
-                ymin, ymax = ymax, ymin
-            pixel_rect = QRect(
-                round(xmin * video_display_width),
-                round(ymin * video_display_height),
-                round((xmax - xmin) * video_display_width),
-                round((ymax - ymin) * video_display_height)
-            )
-            if self.is_on_rect_edge(pos, pixel_rect):
-                edge_type = self.get_resize_edge(pos, pixel_rect)
-                if edge_type in ("left", "right"):
-                    self.video_display.setCursor(Qt.SizeHorCursor)
-                    return
-                elif edge_type in ("top", "bottom"):
-                    self.video_display.setCursor(Qt.SizeVerCursor)
-                    return
-                elif edge_type in ("topleft", "bottomright"):
-                    self.video_display.setCursor(Qt.SizeFDiagCursor)
-                    return
-                elif edge_type in ("topright", "bottomleft"):
-                    self.video_display.setCursor(Qt.SizeBDiagCursor)
-                    return
-            elif pixel_rect.contains(pos):
-                self.video_display.setCursor(Qt.SizeAllCursor)
+            c = _cursor_for_rect(rect)
+            if c is not None:
+                self.video_display.setCursor(c)
+                return
+
+        for rect in self.protected_rects:
+            c = _cursor_for_rect(rect)
+            if c is not None:
+                self.video_display.setCursor(c)
                 return
 
         self.video_display.setCursor(Qt.ArrowCursor)
@@ -1619,12 +1881,7 @@ class VideoDisplayComponent(QWidget):
 
     def clear_brush_strokes(self):
         """Xóa tất cả các nét cọ vẽ"""
-        self.freehand_strokes = []
-        self.brush_strokes = []
-        self.current_stroke = None
-        self.update_preview_with_rect()
-        self.selections_changed.emit(self.selection_rects)
-        self.freehand_strokes_changed.emit([])
+        self.clear_freehand_strokes()
 
 
     def set_selection_rects(self, rects):
@@ -1802,62 +2059,60 @@ class VideoDisplayComponent(QWidget):
     def get_selection_rects(self):
         """获取所有选区"""
         return self.selection_rects
+
+    def set_protected_rects(self, rects):
+        """Đặt danh sách vùng bảo vệ không xóa (tỷ lệ chuẩn hóa 0..1)."""
+        self.protected_rects = list(rects) if rects else []
+        self.update_preview_with_rect()
+
+    def get_protected_rects(self):
+        """Lấy danh sách vùng bảo vệ không xóa (tỷ lệ chuẩn hóa 0..1)."""
+        return list(getattr(self, 'protected_rects', []))
     
+    def clear_selection_history(self):
+        """Xóa lịch sử hoàn tác/làm lại khi chuyển sang tác vụ khác."""
+        self._selection_undo_stack.clear()
+        self._selection_redo_stack.clear()
+
+    def _selection_snapshot(self):
+        from copy import deepcopy
+        return deepcopy((self.selection_rects, self.freehand_strokes, self.protected_rects))
+
     def _push_selection_history(self):
-        """Lưu trạng thái hiện tại vào ngăn xếp hoàn tác."""
-        import copy
-        snap = (
-            copy.deepcopy(list(self.selection_rects)),
-            copy.deepcopy(list(getattr(self, 'freehand_strokes', []))),
-        )
-        self._selection_undo_stack.append(snap)
+        self._selection_undo_stack.append(self._selection_snapshot())
         if len(self._selection_undo_stack) > 30:
             self._selection_undo_stack.pop(0)
         self._selection_redo_stack.clear()
 
-    def undo_selection(self) -> bool:
-        """Hoàn tác thao tác vùng chọn hoặc nét cọ gần nhất."""
-        if not self._selection_undo_stack:
+    def _restore_selection(self, source, destination) -> bool:
+        if not source:
             return False
-        import copy
-        self._selection_redo_stack.append((
-            copy.deepcopy(list(self.selection_rects)),
-            copy.deepcopy(list(getattr(self, 'freehand_strokes', []))),
-        ))
-        rects, strokes = self._selection_undo_stack.pop()
-        self.selection_rects = rects
-        self.freehand_strokes = strokes
+        destination.append(self._selection_snapshot())
+        self.selection_rects, self.freehand_strokes, self.protected_rects = source.pop()
+        self.selection_rect = (0, 0, 0, 0)
         self.selected_indices.clear()
+        self.selected_protected_indices.clear()
+        self.active_protected_index = -1
         self.active_selection_index = len(self.selection_rects) - 1
         self.update_preview_with_rect()
         self.selections_changed.emit(self.selection_rects)
+        self.protected_areas_changed.emit(self.protected_rects)
         self.freehand_strokes_changed.emit(self.freehand_strokes)
         return True
+
+    def undo_selection(self) -> bool:
+        return self._restore_selection(self._selection_undo_stack, self._selection_redo_stack)
 
     def redo_selection(self) -> bool:
-        """Làm lại thao tác vùng chọn hoặc nét cọ vừa hoàn tác."""
-        if not self._selection_redo_stack:
-            return False
-        import copy
-        self._selection_undo_stack.append((
-            copy.deepcopy(list(self.selection_rects)),
-            copy.deepcopy(list(getattr(self, 'freehand_strokes', []))),
-        ))
-        rects, strokes = self._selection_redo_stack.pop()
-        self.selection_rects = rects
-        self.freehand_strokes = strokes
-        self.selected_indices.clear()
-        self.active_selection_index = len(self.selection_rects) - 1
-        self.update_preview_with_rect()
-        self.selections_changed.emit(self.selection_rects)
-        self.freehand_strokes_changed.emit(self.freehand_strokes)
-        return True
+        return self._restore_selection(self._selection_redo_stack, self._selection_undo_stack)
 
     def clear_selections(self):
-        """Xóa toàn bộ vùng chọn và nét cọ vẽ tự do."""
-        if self.selection_rects or getattr(self, 'freehand_strokes', None):
+        """Xóa toàn bộ vùng chọn, vùng bảo vệ và nét cọ vẽ tự do."""
+        if self.selection_rects or getattr(self, 'freehand_strokes', None) or getattr(self, 'protected_rects', None):
             self._push_selection_history()
+        self.selection_rect = (0, 0, 0, 0)
         self.selection_rects = []
+        self.protected_rects = []
         self.freehand_strokes = []
         self.brush_strokes = []
         self.current_stroke = None
@@ -1866,6 +2121,7 @@ class VideoDisplayComponent(QWidget):
         self.tracked_dict = {}
         self.update_preview_with_rect()
         self.selections_changed.emit(self.selection_rects)
+        self.protected_areas_changed.emit(self.protected_rects)
         self.freehand_strokes_changed.emit(self.freehand_strokes)
 
     def select_all_selections(self):
@@ -1878,28 +2134,42 @@ class VideoDisplayComponent(QWidget):
     def __handle_delete_selection(self):
         """Xóa các vùng chọn đang được chọn (Hỗ trợ Multi-Select Delete)"""
         try:
-            # Nếu có danh sách các ô được chọn Multi-Select
             targets = set(self.selected_indices)
             if self.active_selection_index >= 0:
                 targets.add(self.active_selection_index)
-                
-            if targets and self.selection_rects:
+
+            prot_targets = set(getattr(self, 'selected_protected_indices', set()))
+            if getattr(self, 'active_protected_index', -1) >= 0:
+                prot_targets.add(self.active_protected_index)
+
+            deleted_any = False
+            if (targets and self.selection_rects) or (prot_targets and self.protected_rects):
                 self._push_selection_history()
-                # Xóa từ chỉ mục lớn đến nhỏ để không lệch index
-                for idx in sorted(targets, reverse=True):
-                    if 0 <= idx < len(self.selection_rects):
-                        self.selection_rects.pop(idx)
-                
-                self.selected_indices.clear()
-                if self.selection_rects:
-                    self.active_selection_index = len(self.selection_rects) - 1
-                    self.selected_indices.add(self.active_selection_index)
-                else:
-                    self.active_selection_index = -1
-                
-                self.update_preview_with_rect()
-                self.selections_changed.emit(self.selection_rects)
-                return True
+                if targets and self.selection_rects:
+                    for idx in sorted(targets, reverse=True):
+                        if 0 <= idx < len(self.selection_rects):
+                            self.selection_rects.pop(idx)
+                    self.selected_indices.clear()
+                    if self.selection_rects:
+                        self.active_selection_index = len(self.selection_rects) - 1
+                        self.selected_indices.add(self.active_selection_index)
+                    else:
+                        self.active_selection_index = -1
+                    self.selections_changed.emit(self.selection_rects)
+                    deleted_any = True
+
+                if prot_targets and self.protected_rects:
+                    for pi in sorted(prot_targets, reverse=True):
+                        if 0 <= pi < len(self.protected_rects):
+                            self.protected_rects.pop(pi)
+                    self.selected_protected_indices.clear()
+                    self.active_protected_index = len(self.protected_rects) - 1 if self.protected_rects else -1
+                    self.protected_areas_changed.emit(self.protected_rects)
+                    deleted_any = True
+
+                if deleted_any:
+                    self.update_preview_with_rect()
+                    return True
             return False
         finally:
             global_pos = QCursor.pos()
@@ -2026,6 +2296,11 @@ class VideoDisplayComponent(QWidget):
 
         self.context_menu.addSeparator()
 
+        self.action_delete_protected = Action(FluentIcon.DELETE, 'Xóa vùng bảo vệ này', self)
+        self.action_delete_protected.triggered.connect(self._delete_context_protected_rect)
+        self.action_delete_protected.setVisible(False)
+        self.context_menu.addAction(self.action_delete_protected)
+
         self.action_delete_selection = Action(FluentIcon.DELETE, tr['SubtitleExtractorGUI']['DeleteSelection'], self)
         self.action_delete_selection.triggered.connect(self.__handle_delete_selection)
         self.context_menu.addAction(self.action_delete_selection)
@@ -2033,6 +2308,23 @@ class VideoDisplayComponent(QWidget):
         self.action_clear_all_selections = Action(FluentIcon.CANCEL, tr['SubtitleExtractorGUI'].get('ClearAllSelections', 'Xóa tất cả vùng chọn'), self)
         self.action_clear_all_selections.triggered.connect(self.clear_selections)
         self.context_menu.addAction(self.action_clear_all_selections)
+
+    def _exec_context_menu(self, global_pos, protected_index: int = -1):
+        self._context_protected_index = protected_index
+        if hasattr(self, 'action_delete_protected'):
+            self.action_delete_protected.setVisible(0 <= protected_index < len(self.protected_rects))
+        self.context_menu.exec(global_pos)
+
+    def _delete_context_protected_rect(self):
+        pi = getattr(self, '_context_protected_index', -1)
+        if 0 <= pi < len(self.protected_rects):
+            self._push_selection_history()
+            self.protected_rects.pop(pi)
+            self.selected_protected_indices.clear()
+            self.active_protected_index = len(self.protected_rects) - 1 if self.protected_rects else -1
+            self.protected_areas_changed.emit(self.protected_rects)
+            self.update_preview_with_rect()
+        self._context_protected_index = -1
 
     def get_ab_sections(self):
         """Lấy danh sách phân đoạn A-B."""

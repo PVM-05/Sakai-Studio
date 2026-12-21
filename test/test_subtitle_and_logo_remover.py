@@ -576,17 +576,17 @@ def test_detect_subtitle_accepts_partially_overlapping_box():
     dummy_img = np.full((300, 500, 3), 128, dtype=np.uint8)
     dummy_img[100:150, 100:300] = 255
     
-    # PaddleOCR trả về tọa độ trên cropped_img; detector sẽ cộng lại xmin_crop, ymin_crop
-    # Ta mock _get_coordinates_from_paddle trả về hộp chữ tương ứng
+    # Tọa độ OCR tính từ góc vùng cắt, còn kết quả tính từ góc khung hình.
     def fake_paddle(crop):
-        return [(90, 310, 95, 155)]
-        
+        ys, xs = np.where(crop[:, :, 0] == 255)
+        return [(xs.min() - 10, xs.max() + 11, ys.min() - 5, ys.max() + 6)]
+
     detector._get_coordinates_from_paddle = MagicMock(side_effect=fake_paddle)
     
     results = detector.detect_subtitle(dummy_img)
     assert len(results) == 1
     # Hộp chữ tràn biên không bị loại bỏ
-    assert results[0][0] <= 100 and results[0][1] >= 300
+    assert results[0] == (90, 310, 95, 155)
 
 
 def test_detect_subtitle_retries_when_text_touches_crop_boundary():

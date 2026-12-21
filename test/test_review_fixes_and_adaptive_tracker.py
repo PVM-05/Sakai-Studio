@@ -172,3 +172,14 @@ def test_tts_engine_appends_slot_dur_and_omnivoice_no_dead_call():
 
     omni_text = Path(__file__).resolve().parents[1].joinpath("src", "desktop", "ui", "omnivoice_interface.py").read_text(encoding="utf-8")
     assert "set_character_profiles" not in omni_text
+
+def test_blend_preserves_identical_background():
+    """Hòa trộn hai nền giống nhau không được tạo viền lệch một mức sáng."""
+    from src.core.tools.inpaint_tools import blend_inpaint
+    background = np.full((120, 240, 3), 90, dtype=np.uint8)
+    mask = np.zeros((120, 240), dtype=np.float32)
+    mask[40:85, 35:195] = 1
+    mask = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+    for feather in (4, 8, 14, 30):
+        result = blend_inpaint(background, background.copy(), mask, feather_pixels=feather)
+        np.testing.assert_array_equal(result, background)

@@ -28,9 +28,9 @@ class StepperWidget(QWidget):
             
             label = BodyLabel(f"Bước {i}: {step_text}", item_widget)
             
+            label.setWordWrap(True)
             item_layout.addWidget(icon_widget)
-            item_layout.addWidget(label)
-            item_layout.addStretch(1)
+            item_layout.addWidget(label, 1)
             
             self.vBoxLayout.addWidget(item_widget)
             self.step_items.append({'icon': icon_widget, 'label': label})

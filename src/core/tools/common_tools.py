@@ -56,10 +56,13 @@ def merge_big_file_if_not_exists(dir, file, man_filename = None):
         fs.merge(input_dir=dir)
 
 def get_readable_path(path):
-    if sys.platform != 'win32':
+    if not path or sys.platform != 'win32':
         return path
+    path_str = str(path)
     buf = ctypes.create_unicode_buffer(4096)
-    ctypes.windll.kernel32.GetShortPathNameW(path, buf, 4096)
+    ret = ctypes.windll.kernel32.GetShortPathNameW(path_str, buf, 4096)
+    if ret == 0 or ret >= 4096 or not buf.value:
+        return path_str
     return buf.value
 
 def read_image(path):
@@ -67,7 +70,7 @@ def read_image(path):
         print(f"Image {path} is too large, skip")
         return None
     img = cv2.imdecode(np.fromfile(path, dtype=np.uint8), -1)
-    if img is not None and img.shape[-1] == 4:
+    if img is not None and img.ndim == 3 and img.shape[2] == 4:
         img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
     return img
 

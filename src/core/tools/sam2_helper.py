@@ -7,6 +7,7 @@ and temporal video mask propagation.
 from __future__ import annotations
 
 import logging
+import os
 import numpy as np
 import cv2
 from typing import List, Tuple, Optional, Union
@@ -16,6 +17,12 @@ logger = logging.getLogger(__name__)
 
 class SAM2Segmentor:
     def __init__(self, device: str = "cuda"):
+        try:
+            import torch
+            if device == "cuda" and not torch.cuda.is_available():
+                device = "cpu"
+        except Exception:
+            device = "cpu"
         self.device = device
         self.predictor = None
         self._init_predictor()
@@ -25,14 +32,44 @@ class SAM2Segmentor:
         try:
             from sam2.build_sam import build_sam2
             from sam2.sam2_image_predictor import SAM2ImagePredictor
-            checkpoint = "sam2_hiera_tiny.pt"
-            model_cfg = "sam2_hiera_t.yaml"
+            from src.core.tools.sam2_tracker import _resolve_sam2_checkpoint
+            checkpoint = _resolve_sam2_checkpoint()
+            if not checkpoint or not os.path.isfile(checkpoint):
+                self.predictor = None
+                return
+            wname = os.path.basename(checkpoint).lower()
+            if "small" in wname or "_s" in wname:
+                model_cfg = "sam2_hiera_s.yaml"
+            elif "base" in wname or "_b" in wname:
+                model_cfg = "sam2_hiera_b+.yaml"
+            elif "large" in wname or "_l" in wname:
+                model_cfg = "sam2_hiera_l.yaml"
+            else:
+                model_cfg = "sam2_hiera_t.yaml"
             sam2_model = build_sam2(model_cfg, checkpoint, device=self.device)
             self.predictor = SAM2ImagePredictor(sam2_model)
             logger.info("SAM 2 Predictor initialized successfully.")
         except Exception as e:
             logger.debug(f"SAM 2 package or weights not loaded: {e}. Fallback to thresholding segmentation.")
             self.predictor = None
+
+    def release(self):
+        """Giải phóng mô hình và bộ nhớ đệm đặc trưng SAM 2 khỏi VRAM."""
+        if self.predictor is not None:
+            try:
+                if hasattr(self.predictor, "reset_predictor"):
+                    self.predictor.reset_predictor()
+            except Exception:
+                pass
+        self.predictor = None
+        import gc
+        gc.collect()
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
 
     def segment_frame_with_box(self, image: np.ndarray, box: Tuple[int, int, int, int]) -> np.ndarray:
         """

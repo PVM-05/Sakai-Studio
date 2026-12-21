@@ -3,6 +3,7 @@ from PySide6.QtCore import Signal, QThread
 from src.ai_engines.translator import SubtitleBlock
 from src.ai_engines.ocr_engine import VideoOcrEngine
 from src.core.config import config
+from src.core.tools.common_tools import get_readable_path
 
 class VideoOcrThread(QThread):
     """Worker Thread chạy trích xuất OCR phụ đề từ tệp Video ngầm."""
@@ -14,13 +15,19 @@ class VideoOcrThread(QThread):
         self.video_path = video_path
         self.sub_areas = sub_areas
         self._is_stopped = False
+        self._engine = None
 
     def stop(self):
         self._is_stopped = True
+        if getattr(self, "_engine", None) is not None:
+            try:
+                self._engine.stop()
+            except Exception:
+                pass
 
     def run(self):
         blocks: list[SubtitleBlock] = []
-        cap = cv2.VideoCapture(self.video_path)
+        cap = cv2.VideoCapture(get_readable_path(self.video_path))
         if not cap.isOpened():
             self.finished_signal.emit(blocks)
             return
@@ -32,6 +39,7 @@ class VideoOcrThread(QThread):
             use_whisper_fallback=config.whisperFallback.value,
             use_voice_separation=config.voiceSeparation.value
         )
+        self._engine = engine
 
         def progress_callback(pct, msg):
             if self._is_stopped:
@@ -43,6 +51,8 @@ class VideoOcrThread(QThread):
         except Exception:
             self.finished_signal.emit(blocks)
             return
+        finally:
+            self._engine = None
             
         if self._is_stopped:
             self.finished_signal.emit([])

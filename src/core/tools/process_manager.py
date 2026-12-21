@@ -202,21 +202,35 @@ class ProcessManager:
                 except:
                     pass
             # 进程未能正常终止，尝试强制终止
-            if hasattr(process, 'is_alive') and process.is_alive() and hasattr(process, 'kill'):
+            still_running = False
+            if hasattr(process, 'is_alive'):
+                still_running = process.is_alive()
+            elif hasattr(process, 'poll'):
+                still_running = process.poll() is None
+
+            if still_running and hasattr(process, 'kill'):
                 process.kill()
-            elif hasattr(process, 'kill') and not hasattr(process, 'is_alive'):
-                process.kill()
-        except Exception as e:
-            # print(f"Error terminating process: {str(e)}")
+                if hasattr(process, 'wait'):
+                    try:
+                        process.wait(timeout=2)
+                    except Exception:
+                        pass
+            if hasattr(process, 'is_alive'):
+                still_running = process.is_alive()
+            elif hasattr(process, 'poll'):
+                still_running = process.poll() is None
+            if still_running and getattr(process, 'pid', None):
+                self.terminate_by_pid(process.pid)
+        except Exception:
             pass
-        self.terminate_by_pid(process.pid)
 
     def terminate_by_pid(self, pid):
         try:
             # 使用系统命令强制终止进程
             if platform.system() == 'Windows':
                 subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], 
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3)
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3,
+                    creationflags=0x08000000)
             else:
                 subprocess.run(['pkill', '-9', '-P', str(pid)], 
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=2)

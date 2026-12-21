@@ -1096,14 +1096,18 @@ class TTSEngine:
                 self._speaker_prompt_wav_cache.clear()
             if hasattr(self, "_speaker_anchor_files"):
                 self._speaker_anchor_files.clear()
-            # Dọn dẹp các tệp mẫu mỏ neo tạm thời trên đĩa nếu tồn tại
+            # Dọn dẹp các tệp mẫu mỏ neo tạm thời trên đĩa nếu tồn tại (giữ nguyên ref_audio_path đang dùng)
             cache_dir = getattr(self, "voice_prompt_cache_dir", None)
+            active_ref_abs = os.path.abspath(self.ref_audio_path) if getattr(self, "ref_audio_path", None) else ""
             if cache_dir and os.path.exists(cache_dir):
                 try:
                     for f_name in os.listdir(cache_dir):
-                        if any(f_name.startswith(pfx) for pfx in ("anchor_", "perline_voc_", "diarize_", "raw24k_", "ref_voice_")):
+                        if any(f_name.startswith(pfx) for pfx in ("anchor_", "perline_voc_", "diarize_", "raw24k_")):
+                            full_p = os.path.abspath(os.path.join(cache_dir, f_name))
+                            if active_ref_abs and full_p == active_ref_abs:
+                                continue
                             try:
-                                os.remove(os.path.join(cache_dir, f_name))
+                                os.remove(full_p)
                             except Exception:
                                 pass
                 except Exception:
@@ -1358,8 +1362,10 @@ class TTSEngine:
                 self.log(f"Cảnh báo: Âm thanh mẫu không đạt chuẩn nhưng được cưỡng bức sử dụng: {qc_report.rejection_reason}")
             norm_audio = normalize_reference_audio(raw_audio, source_sr=in_sr, target_sr=24000, target_lufs=-16.0)
             if len(norm_audio) > 0:
-                base_stem, _ = os.path.splitext(ref_audio_path)
-                norm_path = f"{base_stem}_norm24k.wav"
+                norm_dir = getattr(self, "voice_prompt_cache_dir", None) or tempfile.gettempdir()
+                os.makedirs(norm_dir, exist_ok=True)
+                stem_hash = hashlib.md5(os.path.abspath(ref_audio_path).encode("utf-8", errors="ignore")).hexdigest()[:12]
+                norm_path = os.path.join(norm_dir, f"raw24k_ref_{stem_hash}.wav")
                 sf.write(norm_path, norm_audio, 24000)
                 effective_audio_path = norm_path
         except Exception as exc:
@@ -1369,14 +1375,14 @@ class TTSEngine:
                 return False
             self.log("Tiếp tục nạp tệp âm thanh mẫu theo cờ cưỡng bức.")
 
+        resolved_ref_text = self.ref_text
+        if not resolved_ref_text:
+            resolved_ref_text = self._transcribe_ref_audio_fallback(ref_audio_path, use_global=True)
+
         self.load_model()
         self.log(f"Đang mã hóa đặc trưng giọng mẫu từ tệp: {os.path.basename(ref_audio_path)}...")
 
         try:
-            resolved_ref_text = self.ref_text
-            if not resolved_ref_text:
-                resolved_ref_text = self._transcribe_ref_audio_fallback(ref_audio_path, use_global=True)
-
             self.current_prompt = self.model.create_voice_clone_prompt(
                 ref_audio=effective_audio_path,
                 ref_text=resolved_ref_text if resolved_ref_text else None,
@@ -1387,6 +1393,12 @@ class TTSEngine:
         except Exception as e:
             self.log(f"Lỗi khi tạo mẫu nhân bản giọng nói: {str(e)}")
             return False
+        finally:
+            if getattr(self, "model", None) is not None and getattr(self.model, "_asr_pipe", None) is not None:
+                self.model._asr_pipe = None
+                gc.collect()
+                if torch is not None and torch.cuda.is_available():
+                    torch.cuda.empty_cache()
 
     def extract_reference_from_video(
         self,
@@ -1583,6 +1595,10 @@ class TTSEngine:
         if cache_key and cache_key in self._speaker_prompt_cache:
             return self._speaker_prompt_cache[cache_key]
 
+        resolved_text = ref_text
+        if not resolved_text and isinstance(audio_source, str) and os.path.exists(audio_source) and not audio_source.lower().endswith(".pt"):
+            resolved_text = self._transcribe_ref_audio_fallback(audio_source, use_global=False)
+
         self.load_model()
         try:
             if isinstance(audio_source, str) and audio_source.lower().endswith(".pt"):
@@ -1590,10 +1606,6 @@ class TTSEngine:
                 if cache_key:
                     self._speaker_prompt_cache[cache_key] = prompt
                 return prompt
-
-            resolved_text = ref_text
-            if not resolved_text and isinstance(audio_source, str) and os.path.exists(audio_source):
-                resolved_text = self._transcribe_ref_audio_fallback(audio_source, use_global=False)
 
             if self.model is None:
                 return None
@@ -1609,6 +1621,12 @@ class TTSEngine:
         except Exception as e:
             self.log(f"Không thể tạo mẫu giọng cho {cache_key}: {e}")
             return None
+        finally:
+            if getattr(self, "model", None) is not None and getattr(self.model, "_asr_pipe", None) is not None:
+                self.model._asr_pipe = None
+                gc.collect()
+                if torch is not None and torch.cuda.is_available():
+                    torch.cuda.empty_cache()
 
     def _get_anchor_sample_text(self, preset_name: Optional[str] = None) -> str:
         """Lấy câu thoại mẫu chuẩn hóa phù hợp với ngôn ngữ và preset được chọn."""
@@ -1688,6 +1706,8 @@ class TTSEngine:
         has_high_pitch = "high pitch" in lowered_ins or "very high pitch" in lowered_ins
 
         for t in range(tries):
+            if self._cancel_requested:
+                break
             seed = base + t * 7919
             if torch is not None:
                 try:
@@ -1849,6 +1869,8 @@ class TTSEngine:
 
         try:
             for spk in speaker_keys:
+                if self._cancel_requested:
+                    break
                 ins = (
                     ins_map.get(spk)
                     or self._speaker_instruct_cache.get(spk)
@@ -1861,6 +1883,8 @@ class TTSEngine:
                 best_emb = None
 
                 for attempt in range(tries_per_speaker):
+                    if self._cancel_requested:
+                        break
                     offset = attempt * 12345
                     p, w = self._build_anchor_prompt(
                         key=f"char_{spk}",
@@ -2512,6 +2536,7 @@ class TTSEngine:
             assigned_spk = ""
             assigned_instruct = ""
             assigned_desc = ""
+            marker_matched = False
 
             if has_valid_prefix:
                 if tag_key not in named_speaker_map:
@@ -2520,7 +2545,6 @@ class TTSEngine:
                     named_speaker_map[tag_key] = spk_id
                 assigned_spk = named_speaker_map[tag_key]
 
-                marker_matched = False
                 if any(w in tag_key for w in female_markers):
                     assigned_instruct = "female, young adult, moderate pitch"
                     assigned_desc = f"Giọng Nữ - {tag_name}" if tag_name else "Giọng Nữ"
@@ -2538,7 +2562,6 @@ class TTSEngine:
                     assigned_desc = f"Giọng Cao Tuổi - {tag_name}" if tag_name else "Giọng Cao Tuổi"
                     marker_matched = True
 
-            marker_matched = False if "marker_matched" not in locals() else marker_matched
             if not assigned_spk:
                 if not allow_multi_inference:
                     assigned_spk = "Người nói 1"
@@ -3086,6 +3109,8 @@ class TTSEngine:
                 self.log(f"Không thể khởi tạo mỏ neo phân biệt CAM++ cho các nhân vật: {e_dist}")
 
         for idx, spk in enumerate(sorted(speaker_keys)):
+            if self._cancel_requested:
+                break
             prof = self.speaker_profiles.get(spk, {})
             method = prof.get("method") or prof.get("assigned_strategy") or "clone"
             preset_name = prof.get("preset_name") or prof.get("voice_preset") or ""
@@ -3177,6 +3202,7 @@ class TTSEngine:
         total_duration: float,
         output_path: str,
         video_path: Optional[str] = None,
+        preserve_cancel: bool = False,
     ) -> DubbingReport:
         """
         Tổng hợp giọng nói cho toàn bộ danh sách khối phụ đề theo kiến trúc 5 giai đoạn:
@@ -3185,7 +3211,8 @@ class TTSEngine:
         - Giai đoạn 3: Tổng hợp trên GPU kèm khôi phục checkpoint, chia câu dài tiếng Việt, thử lại khi lỗi và xử lý thiếu VRAM.
         - Giai đoạn 4: Căn chỉnh chống chồng lấn, tự động mở rộng bộ đệm không cắt câu cuối và nghiệm thu tệp WAV đầu ra.
         """
-        self.reset_cancel()
+        if not preserve_cancel:
+            self.reset_cancel()
         report = DubbingReport(output_path=output_path, total_blocks=len(blocks))
         self.last_report = report
 
@@ -3671,6 +3698,8 @@ class TTSEngine:
                     clause_waves: List[np.ndarray] = []
                     pause_samples = np.zeros(int(0.06 * self.sample_rate), dtype=np.float32)
                     for c_idx, clause in enumerate(clauses):
+                        if self._cancel_requested:
+                            break
                         c_target = (
                             round(eff_target_dur * (len(clause) / total_chars), 2)
                             if eff_target_dur
@@ -3763,10 +3792,14 @@ class TTSEngine:
                 full_audio = self._overlay_audio_segment(full_audio, audio_arr, start_sample, self.sample_rate)
                 speech_cursor_sample = start_sample + len(audio_arr)
                 report.succeeded_count += 1
+                is_ephemeral_line = (self.multi_speaker_mode == "per_line_video_clone" and f"line_{i}" in self._speaker_prompt_cache)
+                if is_ephemeral_line:
+                    self._speaker_prompt_cache.pop(f"line_{i}", None)
                 generated_blocks_audio.append({
                     "index": i, "audio": audio_arr, "start_sample": start_sample, "spk_key": spk_key or spk_label,
                     "text": text_to_speak, "target_dur": target_dur, "slot_dur": avail_before_next or slot_duration,
-                    "mode": active_block_mode, "prompt": override_prompt, "ref": override_ref, "instruct": override_instruct,
+                    "mode": active_block_mode, "prompt": None if is_ephemeral_line else override_prompt,
+                    "ref": override_ref, "instruct": override_instruct,
                 })
 
             except Exception as e:
@@ -4011,6 +4044,7 @@ class TTSEngine:
         """Lấy độ dài thời gian của video bằng FFmpeg."""
         try:
             ffmpeg_bin = FFmpegCLI.instance().ffmpeg_path
+            creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
             cmd = [ffmpeg_bin, "-i", video_path]
             res = subprocess.run(
                 cmd,
@@ -4019,6 +4053,8 @@ class TTSEngine:
                 text=True,
                 encoding="utf-8",
                 errors="ignore",
+                timeout=30,
+                creationflags=creationflags,
             )
             match = re.search(r"Duration:\s*(\d+):(\d+):(\d+\.\d+)", res.stderr)
             if match:
@@ -4104,7 +4140,10 @@ class TTSEngine:
                 video_out,
             ]
             try:
-                res_sc = subprocess.run(cmd_sidechain, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=600, creationflags=creationflags)
+                res_sc = subprocess.run(
+                    cmd_sidechain, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, encoding="utf-8", errors="replace", timeout=600, creationflags=creationflags,
+                )
                 if res_sc.returncode == 0 and os.path.exists(video_out) and os.path.getsize(video_out) > 0:
                     return True
             except Exception:
@@ -4122,7 +4161,10 @@ class TTSEngine:
                     "-vn", "-ac", "1", "-ar", str(tts_sr),
                     temp_bg_wav,
                 ]
-                ext_res = subprocess.run(extract_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=600, creationflags=creationflags)
+                ext_res = subprocess.run(
+                    extract_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, encoding="utf-8", errors="replace", timeout=600, creationflags=creationflags,
+                )
                 if ext_res.returncode == 0 and os.path.exists(temp_bg_wav):
                     bg_data, _ = sf.read(temp_bg_wav, dtype="float32")
                     mixed_data = apply_dynamic_ducking(
@@ -4141,7 +4183,10 @@ class TTSEngine:
                         "-shortest",
                         video_out,
                     ]
-                    mux_res = subprocess.run(mux_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=600, creationflags=creationflags)
+                    mux_res = subprocess.run(
+                        mux_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        text=True, encoding="utf-8", errors="replace", timeout=600, creationflags=creationflags,
+                    )
                     if mux_res.returncode == 0 and os.path.exists(video_out) and os.path.getsize(video_out) > 0:
                         return True
             except Exception:
@@ -4166,7 +4211,10 @@ class TTSEngine:
             video_out,
         ]
         try:
-            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=600, creationflags=creationflags)
+            res = subprocess.run(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8", errors="replace", timeout=600, creationflags=creationflags,
+            )
         except Exception:
             res = None
         if res is None or res.returncode != 0:
@@ -4231,6 +4279,7 @@ class TTSEngine:
                 total_duration,
                 temp_audio_path,
                 video_path=video_path,
+                preserve_cancel=True,
             )
             if report.status in ("failed", "cancelled") or not report.valid_audio_file:
                 self.log(f"Không thể ghép video do bước tổng hợp âm thanh không đạt yêu cầu: {report.message}")

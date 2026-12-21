@@ -11,6 +11,8 @@ def _normalize_mask_list(
     frame_count: int,
 ) -> Tuple[List[np.ndarray], bool]:
     """Chuẩn hóa danh sách mặt nạ sang float32 [0.0, 1.0] và kiểm tra mặt nạ có thay đổi giữa các khung hay không."""
+    if isinstance(masks, (list, tuple)) and masks and all(m is masks[0] for m in masks):
+        masks = masks[0]
     if not isinstance(masks, (list, tuple)):
         m = np.asarray(masks, dtype=np.float32)
         if m.ndim == 3:
@@ -56,12 +58,22 @@ def _estimate_global_shift(
             if len(_HANNING_CACHE) > 8:
                 _HANNING_CACHE.clear()
             _HANNING_CACHE[(w, h)] = win
-        (dx, dy), response = cv2.phaseCorrelate(ref_gray, cand_gray, win)
+        (dx, dy), response = cv2.phaseCorrelate(ref_gray.copy(), cand_gray.copy(), win)
     except Exception:
         return 0.0, 0.0, 0.0
-    if abs(dx) > max_shift_px or abs(dy) > max_shift_px or response < 0.08:
+    if not np.isfinite([dx, dy, response]).all() or response < 0.08:
+        return 0.0, 0.0, 0.0
+    if abs(dx) > max_shift_px + 0.25 or abs(dy) > max_shift_px + 0.25:
         return 0.0, 0.0, 0.0
     return float(dx), float(dy), float(response)
+
+
+def preserve_recovered_pixels(output, background, initial_mask, residual_mask):
+    """Giữ nền thật sau bước làm mượt, làm nét và sửa chữ sót. Mặt nạ dư đã chuẩn hóa."""
+    plane = initial_mask[..., 0] if initial_mask.ndim == 3 else initial_mask
+    cutoff = 0.05 * (255 if plane.max() > 1 else 1)
+    filled = (plane > cutoff) & (residual_mask <= 0.05)
+    output[filled] = background[filled]
 
 
 def expose_true_background(
@@ -82,12 +94,12 @@ def expose_true_background(
         return list(frames), norm_list, 0.0
 
     norm_masks, varies = _normalize_mask_list(masks, n)
-    if not varies:
+    if not varies and (not enable_motion_align or n <= min_clean_samples):
         return list(frames), norm_masks, 0.0
 
     h, w = frames[0].shape[:2]
     union_bin = np.zeros((h, w), dtype=bool)
-    for m in norm_masks:
+    for m in (norm_masks if varies else norm_masks[:1]):
         union_bin |= (m > 0.05)
 
     ys, xs = np.where(union_bin)
@@ -101,35 +113,41 @@ def expose_true_background(
     x2 = min(w, int(xs.max()) + 1 + pad)
 
     crops = [f[y1:y2, x1:x2] for f in frames]
-    grays = [cv2.cvtColor(c, cv2.COLOR_BGR2GRAY).astype(np.float32) for c in crops]
     crop_masks = [m[y1:y2, x1:x2] for m in norm_masks]
-    crop_bins = [cm > 0.05 for cm in crop_masks]
+    crop_bins = ([cm > 0.05 for cm in crop_masks] if varies else [crop_masks[0] > 0.05] * n)
     crop_h, crop_w = crops[0].shape[:2]
 
-    # Chuẩn bị ảnh xám toàn khung thu nhỏ để ước lượng chính xác chuyển động lia máy
-    align_scale = 1.0
-    full_grays = None
-    if enable_motion_align:
-        if w > 640:
-            align_scale = 640.0 / float(w)
-            aw, ah = 640, max(16, int(round(h * align_scale)))
-            full_grays = [
-                cv2.cvtColor(cv2.resize(f, (aw, ah), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.float32)
-                for f in frames
-            ]
-        else:
-            full_grays = [cv2.cvtColor(f, cv2.COLOR_BGR2GRAY).astype(np.float32) for f in frames]
+    # Không để chữ đứng yên kéo ước lượng chuyển động về 0.
+    aw = min(w, 640)
+    ah = max(1, int(round(h * aw / w)))
+    sx, sy = aw / w, ah / h
+    motion_cache = {}
+    shifts = {}
+
+    def motion_gray(idx):
+        if idx not in motion_cache:
+            small = cv2.resize(frames[idx], (aw, ah), interpolation=cv2.INTER_AREA)
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32)
+            gray -= gray.mean()
+            hidden = cv2.resize(norm_masks[idx], (aw, ah), interpolation=cv2.INTER_AREA)
+            gray[hidden > 0.01] = 0
+            motion_cache[idx] = gray
+        return motion_cache[idx]
 
     # Vành nền luôn sạch trong toàn phân đoạn dùng để đo độ ổn định chuyển động
     clean_ring = ~union_bin[y1:y2, x1:x2]
-    has_clean_ring = bool(np.any(clean_ring))
+    ring_u8 = clean_ring.astype(np.uint8)
+    ring_count = cv2.countNonZero(ring_u8)
 
-    restored_frames = [f.copy() for f in frames]
-    residual_masks = [m.copy() for m in norm_masks]
+    if not ring_count:
+        return list(frames), norm_masks, 0.0
+    restored_frames = list(frames)
+    residual_masks = list(norm_masks)
     total_masked_px = 0
     total_restored_px = 0
 
     for t in range(n):
+        motion_cache.pop(t - 13, None)
         target_bin = crop_bins[t]
         target_count = int(np.count_nonzero(target_bin))
         if target_count == 0:
@@ -139,63 +157,56 @@ def expose_true_background(
         cand_crops_list: List[np.ndarray] = []
         cand_clean_list: List[np.ndarray] = []
         cand_mads_list: List[float] = []
-        g_t = grays[t]
+        target_crop = crops[t]
 
         # Chỉ khảo sát cửa sổ lân cận |j - t| <= 12 để tránh bùng nổ chi phí O(N^2) trên lô dài
         win_start = max(0, t - 12)
         win_end = min(n, t + 13)
-        for j in range(win_start, win_end):
+        for j in sorted(range(win_start, win_end), key=lambda k: abs(k - t)):
             if j == t:
                 continue
-            if has_clean_ring:
-                mad = float(np.mean(np.abs(g_t[clean_ring] - grays[j][clean_ring])))
-            else:
-                mad = float(np.mean(np.abs(g_t - grays[j])))
-
+            mad = sum(cv2.mean(cv2.absdiff(target_crop, crops[j]), mask=ring_u8)[:3]) / 3
             if mad <= max_motion_err:
-                cand_crops_list.append(crops[j])
-                cand_clean_list.append(~crop_bins[j])
-                cand_mads_list.append(mad)
+                if varies and np.any(target_bin & ~crop_bins[j]):
+                    cand_crops_list.append(crops[j])
+                    cand_clean_list.append(~crop_bins[j])
+                    cand_mads_list.append(mad)
                 continue
 
-            if enable_motion_align and full_grays is not None:
+            if not enable_motion_align:
+                continue
+            if (j, t) in shifts:
+                dx_s, dy_s, resp = shifts.pop((j, t))
+                dx_s, dy_s = -dx_s, -dy_s
+            else:
                 dx_s, dy_s, resp = _estimate_global_shift(
-                    full_grays[t],
-                    full_grays[j],
-                    max_shift_px=max_shift_px * align_scale,
-                )
-                dx = dx_s / align_scale
-                dy = dy_s / align_scale
-                if resp >= 0.08 and (dx * dx + dy * dy) >= 0.0625:
-                    mat = np.float32([[1.0, 0.0, -dx], [0.0, 1.0, -dy]])
-                    warped_crop = cv2.warpAffine(
-                        crops[j], mat, (crop_w, crop_h),
-                        flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0),
-                    )
-                    warped_gray = cv2.warpAffine(
-                        grays[j], mat, (crop_w, crop_h),
-                        flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0,
-                    )
-                    valid_fov = cv2.warpAffine(
-                        np.ones((crop_h, crop_w), dtype=np.uint8) * 255,
-                        mat, (crop_w, crop_h),
-                        flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0,
-                    ) > 127
-                    warped_clean = (
-                        cv2.warpAffine(
-                            (~crop_bins[j]).astype(np.uint8) * 255,
-                            mat, (crop_w, crop_h),
-                            flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0,
-                        ) > 127
-                    ) & valid_fov
-
-                    eval_ring = (clean_ring & valid_fov) if has_clean_ring else valid_fov
-                    if np.any(eval_ring):
-                        aligned_mad = float(np.mean(np.abs(g_t[eval_ring] - warped_gray[eval_ring])))
-                        if aligned_mad <= max(max_motion_err, 10.0) and aligned_mad < mad * 0.4:
-                            cand_crops_list.append(warped_crop)
-                            cand_clean_list.append(warped_clean)
-                            cand_mads_list.append(aligned_mad)
+                    motion_gray(t), motion_gray(j), max_shift_px=max_shift_px * max(sx, sy))
+                if j > t and crop_bins[j].any():
+                    shifts[t, j] = dx_s, dy_s, resp
+            dx, dy = dx_s / sx, dy_s / sy
+            if resp < 0.08 or dx * dx + dy * dy < 0.0625:
+                continue
+            # Tránh làm nhòe chi tiết khi máy quay dịch chuyển gần đúng số nguyên pixel.
+            dx = round(dx) if abs(dx - round(dx)) < 0.2 else dx
+            dy = round(dy) if abs(dy - round(dy)) < 0.2 else dy
+            mat = np.float32([[1, 0, -dx], [0, 1, -dy]])
+            # Cùng phép nội suy với ảnh màu. Cả bốn điểm nguồn phải sạch và nằm trong khung.
+            warped_clean = cv2.warpAffine(
+                (~crop_bins[j]).astype(np.uint8) * 255, mat, (crop_w, crop_h),
+                flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0,
+            ) == 255
+            if not np.any(target_bin & warped_clean):
+                continue
+            eval_ring = clean_ring & warped_clean
+            if np.count_nonzero(eval_ring) < 0.5 * ring_count:
+                continue
+            warped_crop = cv2.warpAffine(crops[j], mat, (crop_w, crop_h))
+            aligned_diff = cv2.absdiff(target_crop, warped_crop)
+            aligned_mad = sum(cv2.mean(aligned_diff, mask=eval_ring.astype(np.uint8))[:3]) / 3
+            if aligned_mad <= max(max_motion_err, 10.0) and aligned_mad < mad * 0.4:
+                cand_crops_list.append(warped_crop)
+                cand_clean_list.append(warped_clean)
+                cand_mads_list.append(aligned_mad)
 
         if not cand_crops_list:
             continue
@@ -207,36 +218,33 @@ def expose_true_background(
             cand_clean_list = [cand_clean_list[idx_k] for idx_k in top_idx]
             cand_mads_list = [cand_mads_list[idx_k] for idx_k in top_idx]
 
-        cand_crops = np.stack(cand_crops_list, axis=0)
-        cand_clean = np.stack(cand_clean_list, axis=0)
-
-        clean_counts = np.sum(cand_clean, axis=0)
-        fillable = target_bin & (clean_counts >= max(1, int(min_clean_samples)))
-
-        if not np.any(fillable):
-            continue
-
-        f_ys, f_xs = np.where(fillable)
-        out_crop = restored_frames[t][y1:y2, x1:x2]
-        out_mask_crop = residual_masks[t][y1:y2, x1:x2]
-
-        # Vector hóa tính trung vị theo trục thời gian, tránh vòng lặp Python từng điểm ảnh
-        valid_vals = cand_clean[:, f_ys, f_xs]  # (K, M)
-        pix_vals = cand_crops[:, f_ys, f_xs, :].astype(np.float32)  # (K, M, 3)
-        pix_vals[~valid_vals] = np.nan
-        med_vals = np.nanmedian(pix_vals, axis=0)
-        med_vals = np.nan_to_num(med_vals, nan=0.0)
-        # Hòa trộn nhẹ biên vùng lấp đầy để tránh ranh giới ghép gắt
-        alpha_map = cv2.GaussianBlur(fillable.astype(np.float32), (5, 5), 0)
-        alpha_vals = np.clip(alpha_map[f_ys, f_xs], 0.5, 1.0)[:, None]
-        orig_vals = out_crop[f_ys, f_xs, :].astype(np.float32)
-        blended_vals = med_vals * alpha_vals + orig_vals * (1.0 - alpha_vals)
-        out_crop[f_ys, f_xs, :] = np.clip(blended_vals, 0, 255).astype(np.uint8)
-        out_mask_crop[f_ys, f_xs] = 0.0
-        # Dọn sạch điểm ảnh biên mờ <= 0.05 để không bị bộ AI nhị phân hóa thành quầng nhiễu
-        out_mask_crop[out_mask_crop <= 0.05] = 0.0
-
-        total_restored_px += int(len(f_ys))
+        # Chỉ lấy mẫu bên trong chữ, chia nhỏ để giới hạn RAM ở độ phân giải 4K.
+        ys, xs = np.where(target_bin)
+        required = max(1, int(min_clean_samples))
+        for start in range(0, len(ys), 32768):
+            yy, xx = ys[start:start + 32768], xs[start:start + 32768]
+            valid = np.stack([c[yy, xx] for c in cand_clean_list])
+            counts = valid.sum(axis=0)
+            eligible = counts >= required
+            if not eligible.any():
+                continue
+            yy, xx = yy[eligible], xx[eligible]
+            samples = np.stack([c[yy, xx] for c in cand_crops_list]).astype(np.float32)
+            samples[~valid[:, eligible]] = np.nan
+            median = np.nanmedian(samples, axis=0)
+            # Mẫu lệch màu do vật di chuyển hoặc đổi cảnh không được dùng để kết luận đã sạch.
+            support = (np.max(np.abs(samples - median), axis=2) <= 12).sum(axis=0)
+            trusted = (support >= required) & (support * 2 > counts[eligible])
+            if not trusted.any():
+                continue
+            if restored_frames[t] is frames[t]:
+                restored_frames[t] = frames[t].copy()
+                residual_masks[t] = norm_masks[t].copy()
+                residual_masks[t][residual_masks[t] <= 0.05] = 0
+            fy, fx = yy[trusted] + y1, xx[trusted] + x1
+            restored_frames[t][fy, fx] = np.rint(median[trusted]).astype(np.uint8)
+            residual_masks[t][fy, fx] = 0
+            total_restored_px += len(fy)
 
     restored_ratio = (float(total_restored_px) / float(total_masked_px)) if total_masked_px > 0 else 0.0
     return restored_frames, residual_masks, restored_ratio

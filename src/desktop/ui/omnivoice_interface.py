@@ -587,7 +587,7 @@ class OmniVoiceTaskWorker(QThread):
         self.override_ref_text = override_ref_text
         self.target_speaker = target_speaker
         self._engine: Optional[TTSEngine] = None
-
+        self._cancel_flag: bool = False
         self._did_emit_result: bool = False
 
     def _emit_log(self, msg: str):
@@ -606,6 +606,7 @@ class OmniVoiceTaskWorker(QThread):
 
         """Yêu cầu hủy tác vụ đang chạy trên luồng nền một cách an toàn."""
 
+        self._cancel_flag = True
         self.requestInterruption()
 
         if self._engine is not None:
@@ -615,10 +616,17 @@ class OmniVoiceTaskWorker(QThread):
     def run(self):
         engine = None
         try:
+            if self.isInterruptionRequested() or getattr(self, "_cancel_flag", False):
+                self._emit_result(False, self.task_type, "", "Tác vụ đã bị hủy trước khi khởi chạy.")
+                return
 
             engine = TTSEngine(parent_logger=self._emit_log, **self.engine_params)
 
             self._engine = engine
+            if self.isInterruptionRequested() or getattr(self, "_cancel_flag", False):
+                engine.request_cancel()
+                self._emit_result(False, self.task_type, "", "Tác vụ đã bị hủy.")
+                return
 
             self._run_engine_task(engine)
 
@@ -804,12 +812,17 @@ class OmniVoiceTaskWorker(QThread):
                 if not transcript:
 
                     engine.load_model()
-
-                    if engine.model._asr_pipe is None:
-
-                        engine.model.load_asr_model()
-
-                    transcript = engine.model.transcribe(ref_path)
+                    try:
+                        if engine.model._asr_pipe is None:
+                            engine.model.load_asr_model()
+                        transcript = engine.model.transcribe(ref_path)
+                    finally:
+                        if getattr(engine, "model", None) is not None and getattr(engine.model, "_asr_pipe", None) is not None:
+                            engine.model._asr_pipe = None
+                            import gc
+                            gc.collect()
+                            if torch is not None and torch.cuda.is_available():
+                                torch.cuda.empty_cache()
 
                 self.progressSignal.emit(100, "Đã nhận diện lời thoại giọng mẫu.")
 
@@ -4929,10 +4942,6 @@ class OmniVoiceInterface(ScrollArea):
 
                 voice_ins = target_blk.voice_instruct
 
-            if not ref_text and getattr(target_blk, "text", ""):
-
-                ref_text = getattr(target_blk, "text", "")
-
         if method == "preset":
 
             ref_audio = ""
@@ -7155,6 +7164,12 @@ class OmniVoiceInterface(ScrollArea):
                 for ui_blk, w_blk in zip(self.subtitle_blocks, worker_ref.subtitle_blocks):
                     if not getattr(ui_blk, "is_speaker_locked", False):
                         ui_blk.speaker = getattr(w_blk, "speaker", ui_blk.speaker)
+                    w_txt = getattr(w_blk, "text", None)
+                    if w_txt is not None:
+                        ui_blk.text = w_txt
+                    w_tr = getattr(w_blk, "translated_text", None)
+                    if w_tr is not None:
+                        ui_blk.translated_text = w_tr
                     ui_blk.confidence_level = getattr(w_blk, "confidence_level", getattr(ui_blk, "confidence_level", "high"))
                     ui_blk.is_speaker_locked = getattr(w_blk, "is_speaker_locked", getattr(ui_blk, "is_speaker_locked", False))
                     ui_blk.visual_status = getattr(w_blk, "visual_status", getattr(ui_blk, "visual_status", ""))
@@ -8096,6 +8111,12 @@ class OmniVoiceInterface(ScrollArea):
 
         params = copy.deepcopy(self._collect_engine_params())
 
+        is_studio_clone = (task_type == "single_synth" and hasattr(self, "combo_mode") and self.combo_mode.currentIndex() == 0)
+        if (task_type in ("transcribe_ref", "save_prompt") or is_studio_clone) and getattr(self, "current_ref_audio_path", ""):
+            params["mode"] = "clone"
+            params["ref_audio_path"] = self.current_ref_audio_path
+            params["ref_text"] = self.edit_ref_text.text().strip() or None if hasattr(self, "edit_ref_text") else params.get("ref_text")
+
         ms_mode = params.get("multi_speaker_mode", "single")
 
         # Kiểm tra giọng mẫu khi ở chế độ nhân bản 1 giọng đơn lẻ
@@ -8270,8 +8291,7 @@ class OmniVoiceInterface(ScrollArea):
                 if self._worker is not None and self._worker.isRunning():
                     self._pending_audition_next = True
                 else:
-                    from PySide6.QtCore import QTimer
-                    QTimer.singleShot(50, self._audition_next_in_queue)
+                    self._audition_next_in_queue()
 
                 return
 
@@ -8392,7 +8412,16 @@ class OmniVoiceInterface(ScrollArea):
                         pass
 
                 if not self._worker.wait(5000):
-                    self._worker.setParent(None)
+                    w = self._worker
+                    orphan_list = globals().setdefault("_ORPHAN_WORKERS", [])
+                    orphan_list.append(w)
+                    w.finished.connect(
+                        lambda _w=w, _lst=orphan_list: (
+                            _lst.remove(_w) if _w in _lst else None,
+                            _w.deleteLater(),
+                        )
+                    )
+                    w.setParent(None)
 
         except Exception:
 

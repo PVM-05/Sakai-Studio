@@ -167,7 +167,12 @@ class VideoOcrEngine:
         if not video_path or not os.path.exists(video_path):
             return []
 
-        cap = cv2.VideoCapture(video_path)
+        try:
+            from src.core.tools.common_tools import get_readable_path
+            readable_path = get_readable_path(video_path)
+        except Exception:
+            readable_path = video_path
+        cap = cv2.VideoCapture(readable_path)
         if not cap.isOpened():
             return []
 
@@ -242,11 +247,15 @@ class VideoOcrEngine:
             return None
         if not all(isinstance(v, (int, float)) for v in area):
             return None
-        y1, y2, x1, x2 = area
-        ymin = int(y1 * height) if isinstance(y1, float) and 0.0 <= y1 <= 1.0 else int(y1)
-        ymax = int(y2 * height) if isinstance(y2, float) and 0.0 <= y2 <= 1.0 else int(y2)
-        xmin = int(x1 * width) if isinstance(x1, float) and 0.0 <= x1 <= 1.0 else int(x1)
-        xmax = int(x2 * width) if isinstance(x2, float) and 0.0 <= x2 <= 1.0 else int(x2)
+        y1, y2, x1, x2 = [float(v) for v in area]
+        is_norm = all(0.0 <= v <= 1.0 for v in (y1, y2, x1, x2)) and (
+            any(isinstance(v, float) for v in area) or max(y1, y2, x1, x2) <= 1.0
+        )
+        if is_norm:
+            ymin, ymax = int(round(y1 * height)), int(round(y2 * height))
+            xmin, xmax = int(round(x1 * width)), int(round(x2 * width))
+        else:
+            ymin, ymax, xmin, xmax = int(round(y1)), int(round(y2)), int(round(x1)), int(round(x2))
         ymin, ymax = min(ymin, ymax), max(ymin, ymax)
         xmin, xmax = min(xmin, xmax), max(xmin, xmax)
         ymin = max(0, min(ymin, height))
@@ -259,18 +268,20 @@ class VideoOcrEngine:
 
     def _normalize_sub_areas_list(self, sub_areas, width: int, height: int) -> list:
         """Chuẩn hóa toàn bộ danh sách sub_areas thành danh sách (ymin, ymax, xmin, xmax)."""
+        default_y = max(0, min(height - 1, int(round(height * float(getattr(self, 'default_crop_ratio', 0.65))))))
+        default_box = (default_y, height, 0, width)
         if not sub_areas or (isinstance(sub_areas, (list, tuple)) and len(sub_areas) == 0):
-            return [(0, height, 0, width)]
+            return [default_box]
         if isinstance(sub_areas, (list, tuple)) and len(sub_areas) == 4 and all(isinstance(v, (int, float)) for v in sub_areas):
             norm = self._normalize_single_area(sub_areas, width, height)
-            return [norm] if norm else [(0, height, 0, width)]
+            return [norm] if norm else [default_box]
         results = []
         if isinstance(sub_areas, (list, tuple)):
             for area in sub_areas:
                 norm = self._normalize_single_area(area, width, height)
                 if norm:
                     results.append(norm)
-        return results if results else [(0, height, 0, width)]
+        return results if results else [default_box]
 
     def _normalize_sub_areas(self, sub_areas, width: int, height: int) -> tuple:
         """
@@ -325,7 +336,7 @@ class VideoOcrEngine:
                 return paddle_engine
             except Exception as e:
                 logger.error(f"Lỗi khởi tạo PaddleOCR: {e}. Đang chuyển sang RapidOCR.")
-        elif mode_val != SubtitleDetectMode.RAPID_OCR.value:
+        elif mode_val not in (SubtitleDetectMode.RAPID_OCR.value, SubtitleDetectMode.NONE.value):
             # PaddleX (PP-OCRv5 Mobile hoặc Server)
             from src.ai_engines.paddle_compat import build_paddleocr
             from src.core.tools.model_config import ModelConfig
@@ -365,11 +376,17 @@ class VideoOcrEngine:
             
         try:
             from rapidocr import RapidOCR
-            return RapidOCR(params=params) if params else RapidOCR()
+            try:
+                return RapidOCR(params=params) if params else RapidOCR()
+            except Exception:
+                return RapidOCR()
         except ImportError:
             try:
                 from rapidocr_onnxruntime import RapidOCR
-                return RapidOCR()
+                try:
+                    return RapidOCR(det_use_cuda=bool(params.get("EngineConfig.onnxruntime.use_cuda", False)))
+                except Exception:
+                    return RapidOCR()
             except ImportError:
                 logger.warning("RapidOCR không khả dụng. OCR sẽ bị bỏ qua.")
                 return None
@@ -394,6 +411,8 @@ class VideoOcrEngine:
         areas_list: Optional[list] = None,
     ) -> list:
         """Vòng lặp OCR chính trên các khung hình video."""
+        if ocr is None:
+            return []
         current_frame = 0
         active_text = ""
         start_frame = 0
@@ -402,7 +421,7 @@ class VideoOcrEngine:
         regions = areas_list if areas_list else [(ymin, ymax, xmin, xmax)]
 
         while cap.isOpened() and not self._is_stopped:
-            if sample_step > 1 and (current_frame + 1) % sample_step != 0:
+            if sample_step > 1 and (current_frame % sample_step) != 0:
                 if not cap.grab():
                     break
                 current_frame += 1
@@ -430,13 +449,14 @@ class VideoOcrEngine:
                 detected_text = apply_typo_map(detected_text)
 
             # Clustering logic with SequenceMatcher
+            max_end = min(total_frames, current_frame + sample_step) if total_frames > 0 else (current_frame + sample_step)
             if detected_text:
                 if not active_text:
                     active_text = detected_text
                     start_frame = current_frame
-                    end_frame = current_frame + sample_step
+                    end_frame = max_end
                 elif self._text_similarity(active_text, detected_text) >= self.similarity_threshold:
-                    end_frame = current_frame + sample_step
+                    end_frame = max_end
                     # Keep the longer/better text
                     if len(detected_text) > len(active_text):
                         active_text = detected_text
@@ -449,7 +469,7 @@ class VideoOcrEngine:
                     })
                     active_text = detected_text
                     start_frame = current_frame
-                    end_frame = current_frame + sample_step
+                    end_frame = max_end
             else:
                 if active_text:
                     items.append({
@@ -483,9 +503,17 @@ class VideoOcrEngine:
             mode = config.subtitleDetectMode.value
             mode_val = mode.value if hasattr(mode, 'value') else str(mode)
             
+            conf_thresh = 0.5
+            try:
+                cfg_th = getattr(config, "ocrConfidenceThreshold", None)
+                if cfg_th is not None and getattr(cfg_th, "value", None) is not None:
+                    conf_thresh = max(0.3, min(0.9, float(cfg_th.value)))
+            except Exception:
+                conf_thresh = 0.5
+
             if mode_val != SubtitleDetectMode.RAPID_OCR.value and (hasattr(ocr, "predict") or hasattr(ocr, "ocr")):
                 from src.ai_engines.paddle_compat import extract_paddle_text
-                entries = extract_paddle_text(ocr, crop, threshold=0.0)
+                entries = extract_paddle_text(ocr, crop, threshold=conf_thresh)
                 lines = [txt.strip() for _, txt, _ in entries if txt and str(txt).strip()]
             else:
                 res = ocr(crop)
@@ -493,12 +521,26 @@ class VideoOcrEngine:
                 if res:
                     # RapidOCR format
                     if hasattr(res, "txts") and res.txts is not None:
-                        for txt in res.txts:
-                            if txt:
-                                lines.append(str(txt).strip())
+                        scores = getattr(res, "scores", None)
+                        for idx, txt in enumerate(res.txts):
+                            if not txt:
+                                continue
+                            if scores is not None and idx < len(scores):
+                                try:
+                                    if float(scores[idx]) < conf_thresh:
+                                        continue
+                                except (TypeError, ValueError):
+                                    pass
+                            lines.append(str(txt).strip())
                     elif isinstance(res, (list, tuple)) and len(res) > 0 and res[0]:
                         for item in res[0]:
                             if item and len(item) > 1 and item[1]:
+                                if len(item) >= 3 and item[2] is not None:
+                                    try:
+                                        if float(item[2]) < conf_thresh:
+                                            continue
+                                    except (TypeError, ValueError):
+                                        pass
                                 lines.append(str(item[1]).strip())
                             
             return " ".join(lines).strip()

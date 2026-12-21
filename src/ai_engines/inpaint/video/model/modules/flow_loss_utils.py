@@ -28,15 +28,15 @@ def flow_warp(x,
     _, _, h, w = x.size()
     # create mesh grid
     device = flow.device
-    grid_y, grid_x = torch.meshgrid(torch.arange(0, h, device=device), torch.arange(0, w, device=device))
-    grid = torch.stack((grid_x, grid_y), 2).type_as(x)  # (w, h, 2)
+    grid_y, grid_x = torch.meshgrid(torch.arange(0, h, device=device), torch.arange(0, w, device=device), indexing='ij')
+    grid = torch.stack((grid_x, grid_y), 2).float()
     grid.requires_grad = False
 
-    grid_flow = grid + flow
-    # scale grid_flow to [-1,1]
+    grid_flow = grid + flow.float()
+    # scale grid_flow to [-1,1] ở float32 để tránh mất độ chính xác FP16 trên ảnh >= 1024 px
     grid_flow_x = 2.0 * grid_flow[:, :, :, 0] / max(w - 1, 1) - 1.0
     grid_flow_y = 2.0 * grid_flow[:, :, :, 1] / max(h - 1, 1) - 1.0
-    grid_flow = torch.stack((grid_flow_x, grid_flow_y), dim=3)
+    grid_flow = torch.stack((grid_flow_x, grid_flow_y), dim=3).to(x.dtype)
     output = F.grid_sample(x,
                            grid_flow,
                            mode=interpolation,

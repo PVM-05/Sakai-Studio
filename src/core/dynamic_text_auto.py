@@ -1,0 +1,347 @@
+"""Automatic Chinese text removal using the moving text editor's renderer."""
+from copy import copy
+from itertools import islice
+from pathlib import Path
+from uuid import uuid4
+
+import cv2
+import numpy as np
+
+from src.core import dynamic_text as dt, dynamic_text_video as jobs
+
+
+def _overlap(a, b):
+    area = min(cv2.contourArea(a), cv2.contourArea(b))
+    return area > 0 and cv2.intersectConvexConvex(a,b)[0] >= 0.55*area
+
+
+def _flag_uncertain(tracks):
+    """Keep ambiguous single glyphs and short-lived OCR noise for review."""
+    for t in tracks:
+        if dt.ambiguous_glyph(t.text):
+            t.action = "keep"
+
+
+def _reader(protect_corner, stop, *, samples=None):
+    primary = dt.read_ocr(832,dense=True)
+    secondary = None
+
+    def detect(index, frame):
+        nonlocal secondary
+        found = []
+        engines = [primary]
+        if index % 30 == 0:
+            if secondary is None:
+                secondary = dt.read_ocr(832)
+            engines.append(secondary)
+        h,w = frame.shape[:2]
+        for engine in engines:
+            dt.check_stop(stop)
+            for text,q in engine(frame):
+                if not dt.is_chinese(text) or not cv2.isContourConvex(q):
+                    continue
+                if cv2.contourArea(q) < max(10,120*w*h/(1920*1080)):
+                    continue
+                if protect_corner and dt.logo_corner(q,frame.shape):
+                    continue
+                if not any(_overlap(q,p) for _,p in found):
+                    found.append((text,q))
+                    if samples is not None:
+                        sample = dt.sample_strokes(frame,q)
+                        if sample is not None:
+                            samples.setdefault((index,text),[]).append((q.mean(0)/[w,h],*sample))
+        return found
+    return detect
+
+
+def _new_tracks(detected, offset, existing, stop):
+    """Split at excluded frames so interpolation never fills a manually excluded span."""
+    for t in detected:
+        samples = {}
+        for k in range(t.start,t.end+1):
+            dt.check_stop(stop)
+            i,q = k+offset,t.quad(k)
+            if (cv2.isContourConvex(q) and cv2.contourArea(q)>=10 and
+                    not any(u.start<=i<=u.end and _overlap(q,u.quad(i)) for u in existing)):
+                samples[i] = q
+            elif samples:
+                yield dt.Track(t.text,samples,action="erase")
+                samples = {}
+        if samples:
+            yield dt.Track(t.text,samples,action="erase")
+
+
+def _repair_gaps(last, colors, scale, forward, backward, tracks, detect, stop):
+    """When the flows from opposite ends fail to meet, reread the missing frames."""
+    gaps = set()
+    for left in forward.values():
+        if len(left)>=len(colors)-1:
+            continue
+        for right in backward.values():
+            if len(left)+len(right)>=len(colors):
+                continue
+            # Avoid scanning unrelated text appearing elsewhere in the scene.
+            radius = max(np.linalg.norm(np.ptp(q,axis=0)) for q in (left[-1],right[-1]))
+            if np.linalg.norm(left[-1].mean(0)-right[-1].mean(0)) <= 1.6*radius:
+                gaps.update(range(len(left),len(colors)-len(right)))
+    nearby = set(forward).union(backward)
+    for k in sorted(gaps):
+        dt.check_stop(stop)
+        i = last+k
+        for text,small in detect(i,colors[k]):
+            q = small*scale
+            if any(i in t.samples and _overlap(q,t.samples[i]) for t in nearby):
+                continue
+            # Correct an interpolated position first. Never bridge unrelated price changes.
+            match = next((t for t in nearby if t.start<i<t.end and t.text==text
+                          and _overlap(q,t.quad(i))),None)
+            if match is not None:
+                match.samples[i] = q
+                match.keys = sorted(match.samples)
+            else:
+                t = dt.Track(text,{i:q})
+                nearby.add(t)
+                tracks.append(t)
+
+
+def draft_path(destination):
+    path = Path(destination)
+    return path.with_name(f"{path.stem}-{uuid4().hex[:8]}.sakai.json")
+
+
+def review_segment(source,tracks,center,stop,progress,*,protect_corner=True,overlay=False):
+    """Inspect every frame in a short window. Newly found text needs explicit review."""
+    dt.check_stop(stop)
+    _,fps,total = jobs.read_frame(source,0)
+    first,last = max(0,center-round(fps)),min(total,center+round(fps)+1)
+    count = last-first
+    reader = dt.read_ocr(1440)
+
+    def detect(i,frame):
+        return [(text,q) for text,q in reader(frame) if dt.is_chinese(text)
+                and cv2.isContourConvex(q) and (not protect_corner or not dt.logo_corner(q,frame.shape))]
+
+    def report(n,found):
+        progress(round(total*n/count),f"Đang rà khung {first+n} · {n}/{count} · {found} cụm")
+
+    with jobs.video(source) as cap:
+        if first and not cap.set(cv2.CAP_PROP_POS_FRAMES,first):
+            raise ValueError("Không thể tua tới đoạn cần rà.")
+        found = dt.scan_motion(islice(jobs.frames(cap,stop),count),detect,1,stop,report,count)
+    # On a clean background an existing overlay is not proof that the original was erased.
+    known = [t for t in tracks if t.end>=first and t.start<last and
+             (not overlay or t.touchup or t.action in ("keep","protect"))]
+    additions = list(_new_tracks(found,first,known,stop))
+    for t in additions:
+        t.action = "keep"
+        t.touchup = overlay
+    return additions
+
+
+def _scan(frames,detect,offset,count,stop,update):
+    def read(k,frame):
+        return detect(offset+k,frame)
+
+    def repair(*args):
+        _repair_gaps(*args,read,stop)
+
+    cuts = set()
+    found = dt.scan_motion(frames,read,6,stop,update,count,repair,cuts=cuts)
+    return _bridge_same_text(found,cuts)
+
+
+def _bridge_same_text(tracks,cuts):
+    """Fill at most two dropped frames, never through a cut or a different reading."""
+    result = []
+    recent = []
+    for t in sorted(tracks,key=lambda u:u.start):
+        recent = [p for p in recent if p.end>=t.start-3]
+        q = t.quad(t.start)
+        parent = None
+        for p in reversed(recent):
+            if p.end>=t.start or p.text!=t.text or not _overlap(p.quad(p.end),q):
+                continue
+            gap = range(p.end+1,t.start)
+            if any(k in cuts for k in range(p.end+1,t.start+1)):
+                continue
+            if any(other.start<=k<=other.end and _overlap(other.quad(k),q)
+                   for other in recent for k in gap):
+                continue
+            parent = p
+            break
+        if parent is None:
+            recent.append(t)
+            result.append(t)
+        else:
+            for k in t.keys:
+                parent.add(k,t.samples[k])
+    return result
+
+
+def _suggest_style(track,shape):
+    """Use orientation and placement only for newly detected, unstyled text."""
+    h,w = shape[:2]
+    q = track.quad((track.start+track.end)//2)
+    width,height = dt._dimensions(q)
+    if height>1.5*width:
+        return "vertical"
+    if "价" in track.text and len(track.text)<=6 and width>=height:
+        return "tag"
+    if width>=2*height and width>w*.09:
+        for k in track.keys[::max(1,len(track.keys)//8)]:
+            points = track.samples[k]
+            if abs(points[1,1]-points[0,1])>width*.22:
+                return "gold"
+    return "plain"
+
+
+def _fade_length(samples):
+    """Require a sustained contrast ramp at one end. Ignore single-frame noise."""
+    if len(samples)<4:
+        return 0
+    peak = np.percentile([contrast for _,contrast in samples],85)
+    start,first = samples[0]
+    if first>.65*peak:
+        return 0
+    last = first
+    for step,(index,value) in enumerate(samples[1:5],1):
+        if abs(index-start)>24 or value<last-.04*peak:
+            break
+        if value>=peak*.88:
+            return abs(index-start) if step>=2 else 0
+        last = value
+    return 0
+
+
+def _style_tracks(tracks,shape,samples):
+    h,w = shape[:2]
+    for t in tracks:
+        t.style = _suggest_style(t,shape)
+        colours = []
+        contrast = []
+        for i in t.keys:
+            matches = samples.get((i,t.text))
+            if matches:
+                center = t.samples[i].mean(0)/[w,h]
+                _,rgb,level = min(matches,key=lambda p:np.linalg.norm(p[0]-center))
+                colours.append(rgb)
+                contrast.append((i,level))
+        if colours:
+            if t.style=="plain" and t.end-t.start>=12:
+                t.fade_in = _fade_length(contrast) if contrast[0][0]-t.start<=6 else 0
+                t.fade_out = _fade_length(contrast[::-1]) if t.end-contrast[-1][0]<=6 else 0
+                if t.fade_in or t.fade_out:
+                    t.style = "dissolve" if t.fade_in and t.fade_out else ("fade" if t.fade_in else "fadeout")
+                    colours = [rgb for rgb,(i,_) in zip(colours,contrast)
+                               if t.start+t.fade_in<=i<=t.end-t.fade_out] or colours
+            dt.set_ink(t,np.median(colours,axis=0).astype(np.uint8))
+        if t.style=="vertical":
+            t.face = "narrow"
+        elif t.style in ("plain","fade","fadeout","dissolve") and not t.light:
+            t.face = "regular"
+            t.outline = False
+
+
+def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_corner=True,overlay=False):
+    """Translate before loading LaMa. An incomplete translation never replaces the destination."""
+    dt.check_stop(stop)
+    if Path(draft).exists() or Path(draft).resolve()==Path(destination).resolve():
+        raise ValueError("Hãy chọn tên bản nháp mới.")
+    if Path(source).resolve()==Path(destination).resolve():
+        raise ValueError("Hãy chọn tệp khác video gốc.")
+    mode = "overlay" if overlay else "compact"
+    first,_,total = jobs.read_frame(source,0)
+    result = [copy(t) for t in tracks]
+    if not any(not t.shared for t in result):
+        if overlay:
+            raise ValueError("Hãy mở bản nháp chứa vị trí chữ trước khi chèn lên nền đã xóa.")
+        with jobs.video(source) as cap:
+            def update(n,count):
+                progress(n//3,f"Đang tìm chữ {n}/{total} · {count} cụm")
+            samples = {}
+            found = _scan(jobs.frames(cap,stop),_reader(protect_corner,stop,samples=samples),0,total,stop,update)
+            detected = list(_new_tracks(found,0,result,stop))
+            _flag_uncertain(detected)
+            _style_tracks(detected,first.shape,samples)
+            result.extend(detected)
+    selected = [t for t in result if t.action in ("erase","replace") and
+                not (t.action=="erase" and t.touchup) and (t.vi.strip() or t.text.strip())]
+    if any(t.action=="replace" and not t.text.strip() and not t.vi.strip() for t in result):
+        raise ValueError("Vùng Việt hóa chưa có chữ gốc hoặc bản dịch. Hãy nhập nội dung trước.")
+    if not selected:
+        raise ValueError("Chưa có chữ cần dịch. Chọn dòng rồi bấm Việt hóa hoặc nhập bản dịch.")
+    missing = list(dict.fromkeys(t.text for t in selected if not t.vi.strip()))
+    for t in selected:
+        t.action="replace"
+    jobs.save_draft(draft,source,result,mode=mode)
+    if missing:
+        def report(percent,msg):
+            progress(total//3+int(total*min(100,max(0,percent))/600),msg)
+        translated = jobs.translate(missing,settings,stop,report)
+        for t in selected:
+            if not t.vi.strip():
+                vi = (translated.get(t.text) or "").strip()
+                if vi and not dt.is_chinese(vi):
+                    t.vi = vi
+        jobs.save_draft(draft,source,result,mode=mode)
+        count = sum(not t.vi.strip() for t in selected)
+        if count:
+            raise ValueError(f"Còn {count} dòng chưa dịch được. Mở bản nháp để bổ sung trước khi xuất.")
+    dt.check_stop(stop)
+    jobs.export(source,destination,result,mode,stop,
+                lambda n,msg:progress((total+n)//2,msg))
+    return str(destination),str(draft),result
+
+
+def run(source, destination, tracks, stop, progress, *, protect_corner=True, batch_size=600, draft=None):
+    """Retain existing decisions and use translated geometry as erase-only anchors."""
+    dt.check_stop(stop)
+    path = Path(destination)
+    draft = draft or draft_path(path)
+    if Path(draft).exists() or Path(draft).resolve()==path.resolve():
+        raise ValueError("Hãy chọn tên bản nháp mới.")
+    anchors = [copy(t) for t in tracks]
+    for anchor in anchors:
+        if anchor.action=="replace":
+            anchor.action="erase"
+    result = list(anchors)
+    total = jobs.read_frame(source,0)[2]
+
+    def groups():
+        detect = _reader(protect_corner,stop)
+        with jobs.video(source) as cap:
+            stream = jobs.frames(cap,stop)
+            for start in range(0,total,batch_size):
+                end = min(start+batch_size,total)
+                length = end-start
+                existing = [t for t in anchors if t.start<end and t.end>=start]
+
+                def update(n, count):
+                    progress(start+n//2, f"Đang quét {start+n}/{total} · {count} cụm trong đoạn")
+
+                detected = _scan(islice(stream,length),detect,start,length,stop,update)
+                additions = list(_new_tracks(detected,start,existing,stop))
+                _flag_uncertain(additions)
+                result.extend(additions)
+                dt.check_stop(stop)
+                jobs.save_draft(draft,source,result,mode="compact")
+                group = list(additions)
+                for t in existing:
+                    if t.action != "keep":
+                        group.append(dt.Track(t.text,{i:t.quad(i) for i in
+                            range(max(start,t.start),min(end,t.end+1))},action=t.action))
+                if end == total and not any(t.action=="erase" for t in result):
+                    raise ValueError("Không tìm thấy vùng mới để xóa. Hãy kiểm tra các dòng đang đặt Giữ.")
+                yield end,group
+
+    def report(n, msg):
+        start = ((n-1)//batch_size)*batch_size
+        end = min(start+batch_size,total)
+        progress((end+n)//2,f"Đang xóa và xuất {n}/{total} · Đã lưu nháp đến khung {end}")
+
+    batches = groups()
+    try:
+        jobs.export(source,path,[],"compact",stop,report,batches=batches)
+    finally:
+        batches.close()
+    return str(path),str(draft),sorted(result,key=lambda t:t.start)

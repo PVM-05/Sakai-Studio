@@ -34,7 +34,7 @@ class SubtitleExporter:
     """
 
     @staticmethod
-    def export_srt(output_path: str, subtitle_items: List[Dict[str, Any]], fps: float) -> str:
+    def export_srt(output_path: str, subtitle_items: List[Dict[str, Any]], fps: float, *, keep_existing: bool = False) -> str:
         """Xuất file phụ đề dạng chuẩn SRT."""
         lines = []
         seq = 1
@@ -48,6 +48,25 @@ class SubtitleExporter:
             seq += 1
 
         content = "\n".join(lines)
+        parent_dir = os.path.dirname(os.path.abspath(output_path))
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
+        if keep_existing:
+            if not content.strip():
+                raise ValueError("Không có câu phụ đề hợp lệ để lưu.")
+            stem, ext = os.path.splitext(output_path)
+            candidate = output_path
+            number = 1
+            while True:
+                try:
+                    stream = open(candidate, "x", encoding="utf-8")
+                except FileExistsError:
+                    candidate = f"{stem} ({number}){ext}"
+                    number += 1
+                    continue
+                with stream:
+                    stream.write(content)
+                return candidate
         with open(output_path, "w", encoding="utf-8") as f:
             f.write(content)
         return output_path
@@ -110,7 +129,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             text = item.get('translated_text') or item.get('text', '')
             if not text.strip():
                 continue
-            text_cleaned = text.replace("\n", "\\N")
+            text_cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
+            text_cleaned = text_cleaned.replace("{", r"\{").replace("}", r"\}").replace("\n", "\\N")
             
             # Smart Subtitle Replacement: Dùng vùng sub_areas do người dùng khoanh (ymin, ymax, xmin, xmax)
             has_box = False
@@ -126,8 +146,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 pos_x = int((xmin + xmax) / 2)
                 pos_y = int((ymin + ymax) / 2)
                 # Calculate approximate font size based on box height (tinh chỉnh hệ số 0.6 để font không quá to)
-                box_height = ymax - ymin
-                smart_fs = int(box_height * 0.6)
+                box_height = abs(float(ymax) - float(ymin))
+                smart_fs = max(12, int(box_height * 0.6)) if box_height > 1.0 else fontsize
                 # Inject ASS override tags {\an5\pos(X,Y)\fsSize}
                 override_tags = f"{{\\an5\\pos({pos_x},{pos_y})\\fs{smart_fs}}}"
                 dialogue_lines.append(f"Dialogue: 0,{start_str},{end_str},SmartOverride,,0,0,0,,{override_tags}{text_cleaned}")
@@ -135,6 +155,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 dialogue_lines.append(f"Dialogue: 0,{start_str},{end_str},Default,,0,0,0,,{text_cleaned}")
 
         full_content = header + "\n".join(dialogue_lines) + "\n"
+        parent_dir = os.path.dirname(os.path.abspath(output_path))
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
         with open(output_path, "w", encoding="utf-8") as f:
             f.write(full_content)
         return output_path

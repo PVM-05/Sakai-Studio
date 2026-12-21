@@ -1,24 +1,32 @@
 import cv2
+from src.core.tools.common_tools import get_readable_path
 
 
 def merge_video(video_input_path0, video_input_path1, video_output_path):
     """
     将两个视频文件安装水平方向合并
     """
-    input_video_cap0 = cv2.VideoCapture(video_input_path0)
-    input_video_cap1 = cv2.VideoCapture(video_input_path1)
-    fps = input_video_cap1.get(cv2.CAP_PROP_FPS)
-    size = (int(input_video_cap1.get(cv2.CAP_PROP_FRAME_WIDTH)), int(input_video_cap1.get(cv2.CAP_PROP_FRAME_HEIGHT)) * 2)
-    video_writer = cv2.VideoWriter(video_output_path, cv2.VideoWriter_fourcc(*'mp4v'), fps, size)
-    while True:
-        ret0, frame0 = input_video_cap0.read()
-        ret1, frame1 = input_video_cap1.read()
-        if not ret1 and not ret0:
-            break
-        else:
+    input_video_cap0 = cv2.VideoCapture(get_readable_path(video_input_path0))
+    input_video_cap1 = cv2.VideoCapture(get_readable_path(video_input_path1))
+    video_writer = None
+    try:
+        if not input_video_cap0.isOpened() or not input_video_cap1.isOpened():
+            raise RuntimeError("Không thể mở video đầu vào để ghép khung hình.")
+        fps = input_video_cap1.get(cv2.CAP_PROP_FPS) or 25.0
+        size = (int(input_video_cap1.get(cv2.CAP_PROP_FRAME_WIDTH)), int(input_video_cap1.get(cv2.CAP_PROP_FRAME_HEIGHT)) * 2)
+        video_writer = cv2.VideoWriter(get_readable_path(video_output_path), cv2.VideoWriter_fourcc(*'mp4v'), fps, size)
+        while True:
+            ret0, frame0 = input_video_cap0.read()
+            ret1, frame1 = input_video_cap1.read()
+            if not ret1 or not ret0:
+                break
             show = cv2.vconcat([frame0, frame1])
             video_writer.write(show)
-    video_writer.release()
+    finally:
+        if video_writer is not None:
+            video_writer.release()
+        input_video_cap0.release()
+        input_video_cap1.release()
 
 
 if __name__ == '__main__':

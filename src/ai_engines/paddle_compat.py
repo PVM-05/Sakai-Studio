@@ -196,6 +196,57 @@ def extract_paddle_det_polygons(
     ]
 
 
+def extract_paddle_det_polygons_batch(
+    model,
+    frames: List[np.ndarray],
+    threshold: float = 0.3,
+    batch_size: int = 16,
+) -> List[List[np.ndarray]]:
+    """Phát hiện đa giác chữ theo lô khung hình để tận dụng GPU, tự động dự phòng tuần tự nếu không hỗ trợ."""
+    if not frames:
+        return []
+    if len(frames) == 1 or not hasattr(model, "predict"):
+        return [extract_paddle_det_polygons(model, f, threshold=threshold) for f in frames]
+    out: List[List[np.ndarray]] = []
+    for start in range(0, len(frames), max(1, int(batch_size))):
+        chunk = frames[start:start + max(1, int(batch_size))]
+        try:
+            results = list(model.predict(chunk, batch_size=len(chunk)) or [])
+        except TypeError:
+            results = None
+        if results is None or len(results) != len(chunk):
+            for f in chunk:
+                out.append(extract_paddle_det_polygons(model, f, threshold=threshold))
+            continue
+        for res in results:
+            polys_out: List[np.ndarray] = []
+            data = _result_payload(res)
+            if isinstance(data, dict):
+                data = data.get("res", data)
+                polys = data.get("dt_polys")
+                if polys is None:
+                    polys = data.get("rec_polys")
+                scores = data.get("dt_scores")
+                if scores is None:
+                    scores = data.get("rec_scores")
+                scores = scores or []
+                for idx, poly in enumerate(polys or []):
+                    try:
+                        score = float(scores[idx]) if idx < len(scores) else 1.0
+                    except (TypeError, ValueError):
+                        score = 1.0
+                    if score < threshold:
+                        continue
+                    try:
+                        pts = np.asarray(poly, dtype=np.float32)
+                    except (TypeError, ValueError):
+                        continue
+                    if pts.ndim == 2 and pts.shape[0] >= 3 and pts.shape[1] >= 2:
+                        polys_out.append(pts[:, :2].round().astype(np.int32))
+            out.append(polys_out)
+    return out
+
+
 def extract_paddle_boxes(model, frame: np.ndarray,
                          threshold: float) -> List[Box]:
     """Run det+rec on ``frame`` and return axis-aligned boxes for lines

@@ -63,16 +63,28 @@ def _module_can_import(module_name: str, *, timeout: float = 20.0) -> bool:
 
 def ffmpeg_whisper_available(ffmpeg: str = "ffmpeg") -> bool:
     """Return True when `ffmpeg -filters` reports the whisper filter."""
-    if shutil.which(ffmpeg) is None:
+    if ffmpeg == "ffmpeg":
+        ffmpeg = _find_ffmpeg_executable() or "ffmpeg"
+    if not (os.path.isfile(ffmpeg) or shutil.which(ffmpeg)):
         return False
+    startupinfo = None
+    creationflags = 0
+    if os.name == "nt":
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        creationflags = 0x08000000
     try:
         result = subprocess.run(
             [ffmpeg, "-hide_banner", "-filters"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
+            startupinfo=startupinfo,
+            creationflags=creationflags,
         )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    except (FileNotFoundError, OSError, UnicodeDecodeError, subprocess.TimeoutExpired):
         return False
     output = f"{result.stdout}\n{result.stderr}"
     return result.returncode == 0 and bool(
@@ -86,6 +98,13 @@ def _escape_filter_value(value: str) -> str:
     for char in (":", "'", ",", "[", "]"):
         escaped = escaped.replace(char, f"\\{char}")
     return escaped
+
+
+def _escape_filter_path(value: str) -> str:
+    """Escape a filesystem path for FFmpeg's two-level filtergraph parser on Windows/POSIX."""
+    normalized = str(value).replace("\\", "/")
+    normalized = normalized.replace("'", r"\'").replace(":", r"\:")
+    return f"'{normalized}'"
 
 
 def _unescape_filter_value(value: str) -> str:
@@ -117,14 +136,14 @@ def _build_ffmpeg_whisper_filter(
     lang = (language or "auto").strip() or "auto"
     queue = max(0.02, float(queue_seconds))
     options = [
-        f"model={_escape_filter_value(model_path)}",
+        f"model={_escape_filter_path(model_path)}",
         f"language={_escape_filter_value(lang)}",
         f"queue={queue:g}",
         "format=srt",
-        f"destination={_escape_filter_value(destination_path)}",
+        f"destination={_escape_filter_path(destination_path)}",
     ]
     if vad_model:
-        options.append(f"vad_model={_escape_filter_value(vad_model)}")
+        options.append(f"vad_model={_escape_filter_path(vad_model)}")
     if vad_model and 0.0 < vad_threshold < 1.0:
         options.append(f"vad_threshold={vad_threshold:g}")
     if min_speech_duration > 0:
@@ -195,6 +214,8 @@ def run_ffmpeg_whisper_segments(
             "model path."
         )
         return None
+    if ffmpeg == "ffmpeg":
+        ffmpeg = _find_ffmpeg_executable() or "ffmpeg"
     if not ffmpeg_whisper_available(ffmpeg):
         logger.info("ffmpeg whisper filter unavailable; Whisper fallback disabled.")
         return None
@@ -251,6 +272,9 @@ def run_ffmpeg_whisper_segments(
         except FileNotFoundError:
             logger.info("ffmpeg not on PATH; cannot run FFmpeg Whisper")
             return None
+        except OSError as exc:
+            logger.info(f"FFmpeg Whisper OS error: {exc}")
+            return None
         out_path = Path(srt_path)
         if not out_path.is_file() or out_path.stat().st_size == 0:
             return None
@@ -283,36 +307,46 @@ def run_whisper_segments(audio_path: str, model_size: str = "tiny",
             f"faster-whisper import failed; Whisper fallback disabled: {exc}"
         )
         return None
-    model = None
-    try:
-        model = WhisperModel(model_size, device="auto", compute_type=compute_type)
-        segments, _info = model.transcribe(audio_path, language=language)
-        out: List[Tuple[float, float, str]] = []
-        for seg in segments:
-            text = (seg.text or "").strip()
-            if text:
-                out.append((float(seg.start), float(seg.end), text))
-        return out
-    except Exception as exc:
-        logger.warning(f"Whisper transcription failed: {exc}")
-        return None
-    finally:
-        if model is not None:
-            del model
-            try:
-                import gc, torch
-                gc.collect()
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
-            except Exception:
-                pass
+    def _cleanup_whisper(m, segs):
+        segs = None
+        if m is not None:
+            del m
+        try:
+            import gc, torch
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+    for attempt_device, attempt_compute in (("auto", compute_type), ("cpu", "int8")):
+        model = None
+        segments = None
+        try:
+            model = WhisperModel(model_size, device=attempt_device, compute_type=attempt_compute)
+            segments, _info = model.transcribe(audio_path, language=language)
+            out: List[Tuple[float, float, str]] = []
+            for seg in segments:
+                text = (seg.text or "").strip()
+                if text:
+                    out.append((float(seg.start), float(seg.end), text))
+            return out
+        except Exception as exc:
+            logger.warning(f"Whisper transcription failed ({attempt_device}/{attempt_compute}): {exc}")
+            if attempt_device == "cpu":
+                return None
+        finally:
+            _cleanup_whisper(model, segments)
+            model = None
+            segments = None
+    return None
 
 
 def _find_ffmpeg_executable() -> Optional[str]:
     try:
         from src.core.tools.ffmpeg_cli import FFmpegCLI
         cli_path = FFmpegCLI.instance().ffmpeg_path
-        if cli_path:
+        if cli_path and (os.path.isfile(cli_path) or shutil.which(cli_path)):
             return cli_path
     except Exception:
         pass
@@ -344,10 +378,19 @@ def extract_audio_to_temp(video_path: str, temp_dir: str) -> Optional[str]:
         "-i", video_path, "-vn", "-ac", "1", "-ar", "16000",
         "-acodec", "pcm_s16le", dst,
     ]
+    startupinfo = None
+    creationflags = 0
+    if os.name == "nt":
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        creationflags = 0x08000000
     try:
-        subprocess.run(cmd, check=True, capture_output=True, timeout=600)
-    except subprocess.CalledProcessError as exc:
-        logger.info(f"Audio extraction failed (no stream?): {exc}")
+        subprocess.run(
+            cmd, check=True, capture_output=True, timeout=600,
+            startupinfo=startupinfo, creationflags=creationflags,
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError, OSError) as exc:
+        logger.info(f"Audio extraction failed (no stream or ffmpeg missing?): {exc}")
         return None
     except subprocess.TimeoutExpired:
         logger.warning("Audio extraction timed out")

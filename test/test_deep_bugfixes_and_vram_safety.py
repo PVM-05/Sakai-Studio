@@ -49,20 +49,26 @@ def _get_qapp():
 
 class TestDeepBugfixesAndVramSafety(unittest.TestCase):
     def test_build_segment_masks_inherits_padding_frames(self):
-        dummy = GUISubtitleRemover.__new__(GUISubtitleRemover)
-        dummy.mask_size = (120, 200)
-        dummy.strokes = []
-        frames = [np.full((120, 200, 3), 80, dtype=np.uint8) for _ in range(5)]
-        # Chỉ khung 2 và 3 có chữ; khung 1, 4, 5 là khung đệm mở rộng
-        sub_list = {
-            2: [(20, 180, 70, 100)],
-            3: [(20, 180, 70, 100)],
-        }
-        masks = dummy._build_segment_masks(frames, 1, 5, sub_list)
-        self.assertIsInstance(masks, list)
-        self.assertEqual(len(masks), 5)
-        for m in masks:
-            self.assertGreater(np.count_nonzero(m > 0), 0)
+        from src.core.config import config
+        old_mask_type = config.maskType.value
+        config.set(config.maskType, "stroke")
+        try:
+            dummy = GUISubtitleRemover.__new__(GUISubtitleRemover)
+            dummy.mask_size = (120, 200)
+            dummy.strokes = []
+            frames = [np.full((120, 200, 3), 80, dtype=np.uint8) for _ in range(5)]
+            # Chỉ khung 2 và 3 có chữ; khung 1, 4, 5 là khung đệm mở rộng
+            sub_list = {
+                2: [(20, 180, 70, 100)],
+                3: [(20, 180, 70, 100)],
+            }
+            masks = dummy._build_segment_masks(frames, 1, 5, sub_list)
+            self.assertIsInstance(masks, list)
+            self.assertEqual(len(masks), 5)
+            for m in masks:
+                self.assertGreater(np.count_nonzero(m > 0), 0)
+        finally:
+            config.set(config.maskType, old_mask_type)
 
     def test_refine_until_clean_lazy_loads_lama_when_clean(self):
         class _FailIfAccessed:

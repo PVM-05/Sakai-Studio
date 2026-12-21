@@ -76,7 +76,10 @@ class VersionService:
                     enabled, _ = winreg.QueryValueEx(key, 'ProxyEnable')
 
                     if enabled:
-                        return "http://" + winreg.QueryValueEx(key, 'ProxyServer')
+                        proxy_val, _ = winreg.QueryValueEx(key, 'ProxyServer')
+                        proxy_str = str(proxy_val or "").strip()
+                        if proxy_str:
+                            return proxy_str if "://" in proxy_str else "http://" + proxy_str
             except:
                 pass
         elif sys.platform == "darwin":

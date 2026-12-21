@@ -55,33 +55,10 @@ class AIVoiceSeparator:
         self.prefer_cuda = prefer_cuda
         self.device_id = device_id
         self._onnx_session = None
-        self._init_onnx_model_if_available()
 
     def _init_onnx_model_if_available(self):
-        target = self.model_path
-        if not target or not os.path.isfile(target):
-            default_p = os.path.join("models", "voice_separation", "vocal_separator.onnx")
-            if os.path.isfile(default_p):
-                target = default_p
-
-        if target and os.path.isfile(target):
-            try:
-                import onnxruntime as ort
-                opts = ort.SessionOptions()
-                opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-                opts.log_severity_level = 3
-                providers = []
-                if self.prefer_cuda and "CUDAExecutionProvider" in ort.get_available_providers():
-                    providers.append((
-                        "CUDAExecutionProvider",
-                        {"device_id": self.device_id, "gpu_mem_limit": 256 * 1024 * 1024}
-                    ))
-                providers.append("CPUExecutionProvider")
-                self._onnx_session = ort.InferenceSession(target, sess_options=opts, providers=providers)
-                logger.info("AIVoiceSeparator đã nạp mô hình ONNX thành công.")
-            except Exception as e:
-                logger.warning(f"Không thể nạp mô hình ONNX tách giọng: {e}")
-                self._onnx_session = None
+        # Không tự động nạp ONNX session không dùng tới để tránh chiếm VRAM trên GPU 6 GB
+        return
 
     def separate_vocals(self, audio_input: str, output_path: str) -> bool:
         """Tách phần giọng nói sạch từ tệp âm thanh đầu vào."""
@@ -327,8 +304,17 @@ class VoiceSeparator:
             output_path,
         ]
 
+        startupinfo = None
+        creationflags = 0
+        if os.name == "nt":
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            creationflags = 0x08000000
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            result = subprocess.run(
+                cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=300, startupinfo=startupinfo, creationflags=creationflags,
+            )
             if result.returncode == 0 and os.path.exists(output_path) and os.path.getsize(output_path) > 0:
                 logger.info("FFmpeg voice separation thành công.")
                 return True
@@ -500,8 +486,17 @@ class VoiceSeparator:
             "-acodec", "pcm_s16le",
             output_audio,
         ]
+        startupinfo = None
+        creationflags = 0
+        if os.name == "nt":
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            creationflags = 0x08000000
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            result = subprocess.run(
+                cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=300, startupinfo=startupinfo, creationflags=creationflags,
+            )
             return result.returncode == 0 and os.path.exists(output_audio) and os.path.getsize(output_audio) > 0
         except Exception:
             return False

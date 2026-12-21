@@ -122,8 +122,25 @@ class TestPackages123Improvements(unittest.TestCase):
             vdc.close()
 
     def test_extractor_uses_correct_set_video_parameters_signature(self):
-        src_ext = inspect.getsource(ExtractorInterface._load_video)
-        self.assertIn("set_video_parameters(w, h, fps=fps)", src_ext)
+        _get_qapp()
+        panel = ExtractorInterface()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                path = os.path.join(folder, "preview.avi")
+                writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"MJPG"), 12, (96, 64))
+                self.assertTrue(writer.isOpened())
+                writer.write(np.full((64, 96, 3), 80, dtype=np.uint8))
+                writer.release()
+                display = panel.video_display_component
+                # Kiểm tra giải mã hình ảnh mà không để trình phát âm thanh giữ tệp trên Windows.
+                with patch.object(display.media_player, "setSource"):
+                    panel._load_video(path)
+                self.assertEqual((display.frame_width, display.frame_height), (96, 64))
+                self.assertAlmostEqual(display.fps, 12)
+                self.assertIsNotNone(display.current_pixmap)
+                display.clear_display()
+        finally:
+            panel.close()
 
     def test_subtitle_exporter_playres_and_srt_sequential_numbering(self):
         with tempfile.TemporaryDirectory() as tmp:

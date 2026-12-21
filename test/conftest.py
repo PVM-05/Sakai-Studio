@@ -25,3 +25,30 @@ def prevent_blocking_dialogs(monkeypatch):
         monkeypatch.setattr(QMessageBox, "critical", lambda *args, **kwargs: QMessageBox.StandardButton.Ok)
     except Exception:
         pass
+
+@pytest.fixture(autouse=True)
+def dispose_test_windows():
+    """Thu hồi cửa sổ Sakai của từng ca trước khi Qt tạo giao diện kế tiếp."""
+    from PySide6.QtCore import QEvent, QTimer
+    from PySide6.QtWidgets import QApplication
+    from shiboken6 import isValid
+
+    app = QApplication.instance()
+    existing = set(app.topLevelWidgets()) if app else set()
+    yield
+    app = QApplication.instance()
+    if not app:
+        return
+    for widget in app.topLevelWidgets():
+        if not isValid(widget) or widget in existing:
+            continue
+        if not type(widget).__module__.startswith("src.desktop."):
+            continue
+        for timer in widget.findChildren(QTimer):
+            timer.stop()
+        if widget.isVisible():
+            widget.close()
+        if isValid(widget):
+            widget.deleteLater()
+    # processEvents() không bảo đảm thực thi các sự kiện DeferredDelete.
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
