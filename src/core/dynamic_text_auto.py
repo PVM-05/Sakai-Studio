@@ -242,7 +242,7 @@ def _style_tracks(tracks,shape,samples):
             t.outline = False
 
 
-def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_corner=True,overlay=False):
+def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_corner=True,overlay=False,stabilize=False):
     """Translate before loading LaMa. An incomplete translation never replaces the destination."""
     dt.check_stop(stop)
     if Path(draft).exists() or Path(draft).resolve()==Path(destination).resolve():
@@ -289,7 +289,7 @@ def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_co
             raise ValueError(f"Còn {count} dòng chưa dịch được. Mở bản nháp để bổ sung trước khi xuất.")
     dt.check_stop(stop)
     jobs.export(source,destination,result,mode,stop,
-                lambda n,msg:progress((total+n)//2,msg))
+                lambda n,msg:progress((total+n)//2,msg),stabilize=stabilize)
     return str(destination),str(draft),result
 
 

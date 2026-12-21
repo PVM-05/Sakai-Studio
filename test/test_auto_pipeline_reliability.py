@@ -818,13 +818,20 @@ Dialogue: 0,0:00:05.00,0:00:07.80,Default,Người nói 2,0,0,0,,Câu thoại AS
                 self.terminated = True
                 self.returncode = -15
 
-            def communicate(self, timeout=None):
-                return ("", "")
+            def wait(self, timeout=None):
+                assert self.terminated
+                self.waited = True
+                return self.returncode
+
+            def kill(self):
+                raise AssertionError("Không buộc dừng khi FFmpeg đã thoát")
 
         dummy_proc = DummyPopen()
         with mock.patch("subprocess.Popen", return_value=dummy_proc):
             worker._overlay_subtitle_ffmpeg(in_vid, ass_file, out_vid)
 
+        self.assertTrue(dummy_proc.waited)
+        self.assertIsNone(worker._active_ffmpeg_proc)
         self.assertTrue(dummy_proc.terminated, "Khi nhận lệnh dừng, tiến trình FFmpeg đang ghép phụ đề phải bị terminate ngay!")
 
     def test_step0_has_identify_button_enabled_only_when_srt_and_video_present(self):

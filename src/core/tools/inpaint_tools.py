@@ -4,6 +4,7 @@ import numpy as np
 from typing import List, Tuple, Any, Optional, Dict
 
 from src.core.config import config
+from src.core.tools.temporal_stability import changed_edges
 
 def batch_generator(data, max_batch_size):
     """
@@ -1270,6 +1271,7 @@ def apply_temporal_smoothing(original_frames: List[np.ndarray], inpainted_frames
             # Loại vật chuyển động bên trong vùng chữ ngay cả khi nền bao quanh đứng yên.
             delta = cv2.absdiff(current, neighbor).max(axis=2)
             confidence = np.clip((48.0 - delta.astype(np.float32)) / 24.0, 0, 1)
+            confidence[changed_edges(current, neighbor)] = 0
             confidence *= np.exp(-motion**2 / 32.0 - (j-t)**2 / (2.0 * radius**2))
             total += neighbor * confidence[..., None]
             weights += confidence

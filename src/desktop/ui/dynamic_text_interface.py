@@ -266,6 +266,9 @@ class DynamicTextInterface(QWidget):
         self.corner.setChecked(True)
         self.corner.setToolTip("Bỏ qua chữ mới nhận diện trong vùng thường có logo. Áp dụng cả khi chọn Chữ Trung.")
         automatic.addWidget(self.corner)
+        self.stabilize = CheckBox("Ổn định nền",self)
+        self.stabilize.setToolTip("Khi xuất, so sánh khung trước và sau để giảm nháy trong vùng chữ trên nền đã xóa. Xem trước một khung không áp dụng bộ lọc này.")
+        automatic.addWidget(self.stabilize)
         automatic.addStretch()
         self.note = CaptionLabel("Việt hóa sẽ dịch và chèn chữ theo các mốc. Nếu chưa có mốc, ứng dụng tự quét.", self)
         self.note.setWordWrap(True)
@@ -386,6 +389,8 @@ class DynamicTextInterface(QWidget):
         self.use_output.setEnabled(loaded and bool(self.tracks))
         self.use_output.setToolTip(str(self.queue_output) if self.tracks else "Quét chữ trên video gốc trước khi đổi nền.")
         overlay = self._model()=="overlay"
+        self.stabilize.setVisible(overlay)
+        self.stabilize.setEnabled(loaded and overlay)
         self.touchup.setVisible(overlay)
         self.touchup.setEnabled(bool(t))
         self.localize_btn.setEnabled(loaded and (bool(self.tracks) or not overlay))
@@ -806,8 +811,9 @@ class DynamicTextInterface(QWidget):
         if dest:
             self.auto_draft = draft = auto.draft_path(dest)
             tracks = self.processing_tracks()
+            stabilize = overlay and self.stabilize.isChecked()
             self._run("localize",lambda stop,report:auto.localize(path,dest,tracks,config,stop,report,
-                      draft=draft,protect_corner=protect,overlay=overlay))
+                      draft=draft,protect_corner=protect,overlay=overlay,stabilize=stabilize))
 
     def _auto(self):
         kept = sum(t.action=="keep" for t in self.tracks)
@@ -832,7 +838,8 @@ class DynamicTextInterface(QWidget):
                                                        filter_str="Video (*.mp4)", category="video")
         if dest:
             path, tracks, lama = self.path, self.processing_tracks(), self._model()
-            self._run("export", lambda stop, report: jobs.export(path,dest,tracks,lama,stop,report))
+            stabilize = lama=="overlay" and self.stabilize.isChecked()
+            self._run("export", lambda stop, report: jobs.export(path,dest,tracks,lama,stop,report,stabilize=stabilize))
 
     def _run(self, task, worker):
         if self.stop is not None:

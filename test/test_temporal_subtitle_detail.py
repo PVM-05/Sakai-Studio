@@ -125,3 +125,15 @@ def test_postprocessing_keeps_pixels_already_recovered_by_motion():
     assert np.all(output[10:30, 10:30] == 125)
     assert np.all(output[:, 30:] == 85)
     assert np.all(output[:, :10] == 85)
+
+
+def test_low_contrast_moving_stroke_does_not_leave_a_trail():
+    bg = np.full((64,96,3),100,np.uint8)
+    mask = np.zeros(bg.shape[:2],np.uint8)
+    mask[18:45,20:80] = 255
+    clean = [bg.copy() for _ in range(3)]
+    for i,frame in enumerate(clean):
+        frame[21:38,32+i*8:37+i*8] = 117
+    result = apply_temporal_smoothing([bg]*3,clean,mask)
+    for expected,actual in zip(clean,result):
+        np.testing.assert_array_equal(actual,expected)

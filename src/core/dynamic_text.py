@@ -471,7 +471,7 @@ def _draw_translations(out,pending,index,original):
     return out
 
 
-def render(frame, tracks, index, lama=None, *, overlay_only=False):
+def render(frame, tracks, index, lama=None, *, overlay_only=False, history=None):
     pending = []
     for t in tracks:
         if t.action == "keep" or (overlay_only and t.action=="erase" and not t.touchup):
@@ -518,5 +518,7 @@ def render(frame, tracks, index, lama=None, *, overlay_only=False):
                                interpolation=cv2.INTER_CUBIC)
         else:
             clean = cv2.inpaint(region, part, 3, cv2.INPAINT_NS)
+        if history is not None:
+            clean = history.stabilize(index,(x,y),region,part,clean)
         cv2.copyTo(clean, part, out[roi])
     return _draw_translations(out,pending,index,frame)

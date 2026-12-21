@@ -359,7 +359,7 @@ def test_localize_translates_missing_only_and_preserves_input(tmp_path,monkeypat
     def translate(texts,*args):
         assert texts==["中国"]
         return {"中国":"Trung Quốc"}
-    def export(src,path,rows,mode,*args):
+    def export(src,path,rows,mode,*args,stabilize=False):
         assert mode=="overlay"
         assert [t.action for t in rows]==["replace","replace","keep","replace"]
         assert [t.vi for t in rows]==["Giá sốc","Trung Quốc","","Trung Quốc"]

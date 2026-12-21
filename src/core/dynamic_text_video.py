@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 from src.core import dynamic_text as dt
+from src.core.tools.temporal_stability import BackgroundHistory, neighbor_frames, stabilize_backdrop
 from src.core.tools.common_tools import open_capture_no_hwaccel
 
 
@@ -166,7 +167,7 @@ def _media_options(cli, source, fps):
     return rate,audio
 
 
-def export(source, destination, tracks, use_lama, stop, progress, *, batches=None):
+def export(source, destination, tracks, use_lama, stop, progress, *, batches=None, stabilize=False):
     """Optional chronological (exclusive end, tracks) batches support long scans in progress."""
     from src.core.tools.ffmpeg_cli import FFmpegCLI
     from src.core.tools.process_manager import ProcessManager
@@ -207,7 +208,9 @@ def export(source, destination, tracks, use_lama, stop, progress, *, batches=Non
                 last_required = max((t.end for t in active), default=-1)
                 boundary = 0
                 current = []
-                for i, frame in enumerate(frames(cap, stop)):
+                history = BackgroundHistory()
+                stream = neighbor_frames(frames(cap, stop), stabilize and use_lama=="overlay")
+                for i, (before,frame,after) in enumerate(stream):
                     if batches is not None and i == boundary:
                         boundary, group = next(batches, (i, []))
                         starts = sorted((t for t in group if t.action != "keep"),
@@ -222,7 +225,9 @@ def export(source, destination, tracks, use_lama, stop, progress, *, batches=Non
                     current = [t for t in current if t.end >= i]
                     if frame.shape != first.shape:
                         raise ValueError("Kích thước khung hình thay đổi trong video.")
-                    processed = dt.render(frame, current, i, engine,overlay_only=use_lama=="overlay")
+                    if before is not None and after is not None:
+                        frame = stabilize_backdrop(before,frame,after,current,i)
+                    processed = dt.render(frame, current, i, engine,overlay_only=use_lama=="overlay",history=history)
                     dt.check_stop(stop)
                     proc.stdin.write(processed.tobytes())
                     written += 1

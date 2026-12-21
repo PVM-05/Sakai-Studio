@@ -52,3 +52,10 @@ Sau mỗi đoạn quét tối đa 600 khung, ứng dụng cập nhật một b�
 Bấm **Lưu nháp** trước khi đóng. Để tiếp tục, mở cùng video rồi **Mở nháp**. Tệp JSON lưu văn bản, tọa độ, thời gian và lựa chọn của từng dòng. Bản nháp kiểm tra tên, dung lượng và thời điểm sửa video. Không chia sẻ bản nháp nếu nội dung riêng tư.
 
 **Xuất MP4** dùng H.264. Khi FFprobe xác nhận các luồng âm thanh đều là AAC, ứng dụng sao chép trực tiếp âm thanh. Các trường hợp khác dùng bộ mã hóa AAC. Ứng dụng ưu tiên tốc độ khung hình dạng phân số của nguồn nếu khớp với tốc độ OpenCV đọc được. Với video có tốc độ khung hình thay đổi, hãy kiểm tra đồng bộ tiếng sau xuất. Ứng dụng ghi vào thư mục tạm rồi mới thay tệp đích. Có thể bấm **Dừng** trong lúc xử lý. Một lượt suy luận đang chạy có thể cần hoàn thành trước khi dừng.
+
+
+## Giảm nháy khi xuất
+
+Khi dùng **Chỉ chèn chữ**, bật **Ổn định nền** trước khi xuất MP4 hoặc Việt hóa tự động. Sakai so sánh khung hiện tại với khung liền trước và liền sau trong phần giao của ba vùng chữ. Bộ lọc bỏ qua vùng bảo vệ, vùng đang xóa sót, đầu và cuối cụm chữ, cũng như các điểm có dấu hiệu chuyển động rõ. Bản dịch được vẽ sau bước này. Xem trước một khung không áp dụng bộ lọc. Tùy chọn này dùng cho lần xuất và không lưu trong bản nháp.
+
+Nếu nền đã sạch hoặc có hiệu ứng nhấp nháy cố ý, để tùy chọn này tắt. Nếu còn nét chữ gốc, dùng **Rà chữ sót** và chỉnh vùng xóa trước khi ổn định nền.

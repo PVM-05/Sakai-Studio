@@ -654,18 +654,19 @@ def test_preview_loads_actual_adjacent_video_frames_with_boundary_clamp(tmp_path
         out.write(frame)
     out.release()
 
-    # Vị trí giữa video: frame 5 (0-indexed) -> lấy frames [3, 4, 5, 6, 7]
-    frames = _load_adjacent_video_frames(video_file, current_frame_idx=5, count=5)
-    assert len(frames) == 5
-    # Các khung hình phải có màu sắc khác nhau thực tế
-    assert int(frames[0][0, 0, 0]) == 3 * 20
-    assert int(frames[2][0, 0, 0]) == 5 * 20
-    assert int(frames[4][0, 0, 0]) == 7 * 20
-
-    # Vị trí đầu video: frame 0 -> kẹp chỉ số [0, 0, 0, 1, 2]
-    first_frames = _load_adjacent_video_frames(video_file, current_frame_idx=0, count=5)
-    assert len(first_frames) == 5
-    assert int(first_frames[2][0, 0, 0]) == 0
+    # MJPEG is lossy. Compare with sequential decoding, including every clamped frame.
+    cap = cv2.VideoCapture(video_file)
+    try:
+        reference = [cap.read()[1] for _ in range(10)]
+    finally:
+        cap.release()
+    assert all(f is not None for f in reference)
+    assert np.all(np.diff([f.mean() for f in reference]) > 10)
+    for center, expected in [(5,[3,4,5,6,7]), (0,[0,0,0,1,2]), (9,[7,8,9,9,9])]:
+        frames = _load_adjacent_video_frames(video_file, current_frame_idx=center, count=5)
+        assert len(frames) == len(expected)
+        for frame, index in zip(frames, expected):
+            np.testing.assert_array_equal(frame, reference[index])
 
 
 def test_verify_media_quality_detects_residual_text(tmp_path):

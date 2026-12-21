@@ -2491,7 +2491,8 @@ def test_speaker_selectors_sync_on_character_rename():
 # ==============================================================================
 # 30. KIỂM THỬ TỰ ĐỘNG PHỤC HỒI KHI NGHE THỬ TUẦN TỰ GẶP SỰ CỐ (TÁC VỤ 5)
 # ==============================================================================
-def test_audition_all_queue_continues_on_individual_failure():
+@pytest.mark.parametrize("running", [False, True])
+def test_audition_all_queue_continues_on_individual_failure(running, monkeypatch):
     """
     Xác minh trong luồng nghe thử tuần tự toàn bộ nhân vật:
     Nếu một nhân vật tổng hợp thất bại (success=False), hệ thống không dừng im lặng
@@ -2514,6 +2515,12 @@ def test_audition_all_queue_continues_on_individual_failure():
     ui._audition_all_current_idx = 0
     ui._current_audition_speaker = "spk_fail"
 
+    from PySide6.QtCore import QTimer
+    scheduled = []
+    monkeypatch.setattr(QTimer, "singleShot", lambda delay, callback: scheduled.append(callback))
+    ui._worker = MagicMock() if running else None
+    if running:
+        ui._worker.isRunning.return_value = True
     called_next = []
     ui._audition_next_in_queue = lambda: called_next.append(True)
 
@@ -2522,7 +2529,15 @@ def test_audition_all_queue_continues_on_individual_failure():
 
     # Xác minh lỗi được ghi nhận và hàng đợi vẫn tiếp tục gọi nhân vật kế tiếp
     assert prof1.error_message == "Lỗi nạp mô hình"
-    assert len(called_next) == 1
+    if running:
+        assert not called_next and ui._pending_audition_next
+        ui._worker = None
+        ui._on_worker_thread_terminated()
+        assert not ui._pending_audition_next
+        assert len(scheduled)==1
+        scheduled.pop()()
+    assert called_next == [True]
+    ui.close()
 
 
 def test_casting_table_has_two_separate_listen_buttons():
