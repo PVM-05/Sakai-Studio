@@ -7,7 +7,7 @@ import threading
 import multiprocessing
 import time
 import traceback
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QDialog, QSplitter
+from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QDialog, QSizePolicy, QSplitter
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtCore import Slot, QRect, Signal, Qt, QThread, QTimer
 from PySide6 import QtWidgets, QtCore
@@ -129,6 +129,7 @@ def verify_media_quality(
     subtitle_intervals: Optional[List[Tuple[int, int]]] = None,
     fps: Optional[float] = None,
     fallback_used: bool = False,
+    ab_sections: Optional[List[range]] = None,
 ) -> Dict[str, Any]:
     """
     Cổng kiểm soát chất lượng sau xuất:
@@ -176,7 +177,7 @@ def verify_media_quality(
 
         if total_frames > 0:
             # Nếu tổng số khung hình nhỏ (<= 30), đọc tuần tự toàn bộ khung hình để tránh lỗi trôi vị trí tua khung hình
-            if total_frames <= 30:
+            if total_frames <= 30 and not ab_sections:
                 curr_f = 0
                 while curr_f < total_frames:
                     ret, frame = cap.read()
@@ -223,12 +224,21 @@ def verify_media_quality(
                                     candidate_set.add(t_frame)
                                     prev_center = (cy, cx)
 
+                # Chữ ngoài phân đoạn A-B được giữ có chủ đích, không tính là chữ sót
+                if ab_sections:
+                    candidate_set = {f for f in candidate_set if any(f in sec for sec in ab_sections)}
+                    if not candidate_set:
+                        candidate_set = {
+                            f for sec in ab_sections for f in (sec.start, (sec.start + sec.stop - 1) // 2, sec.stop - 1)
+                            if 0 <= f < total_frames
+                        }
+
                 # 4. Kẹp giới hạn tối đa 30 khung hình, tối thiểu 5 khung hình
                 sorted_candidates = sorted(list(candidate_set))
                 if len(sorted_candidates) > 30:
                     picked_idxs = np.linspace(0, len(sorted_candidates) - 1, 30, dtype=int).tolist()
                     indices = sorted(list(dict.fromkeys([sorted_candidates[i] for i in picked_idxs])))
-                elif len(sorted_candidates) < 5 and total_frames >= 5:
+                elif len(sorted_candidates) < 5 and total_frames >= 5 and not ab_sections:
                     extra = np.linspace(0, total_frames - 1, 5, dtype=int).tolist()
                     indices = sorted(list(dict.fromkeys(sorted_candidates + extra)))
                 else:
@@ -556,7 +566,8 @@ class HomeInterface(QWidget):
         self.video_display_component.freehand_strokes_changed.connect(self._on_freehand_strokes_changed)
         self.video_display_component.auto_detect_clicked.connect(self._on_auto_detect_clicked)
         self.video_display_component.compare_mode_changed.connect(self._on_compare_mode_changed)
-        left_layout.addWidget(self.video_display_component)
+        self.video_display_component.enable_fit_to_space()
+        left_layout.addWidget(self.video_display_component, 1)
 
         self.video_display = self.video_display_component.video_display
         self.video_slider = self.video_display_component.video_slider
@@ -581,10 +592,11 @@ class HomeInterface(QWidget):
         summary_row.setSpacing(8)
 
         self.status_summary_label = BodyLabel("Sẵn sàng xử lý video", self)
-        self.status_summary_label.setWordWrap(True)
+        # Một dòng, phần dài xem ở chú thích hoặc nhật ký để không đẩy lệch bố cục
+        self.status_summary_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         summary_row.addWidget(self.status_summary_label, 1)
 
-        self.btn_compare_preview = PushButton("So sánh trước và sau", self)
+        self.btn_compare_preview = PushButton("So sánh", self)
         self.btn_compare_preview.setIcon(FluentIcon.VIEW)
         self.btn_compare_preview.setCheckable(True)
         self.btn_compare_preview.setEnabled(False)
@@ -592,9 +604,10 @@ class HomeInterface(QWidget):
         self.btn_compare_preview.clicked.connect(self._toggle_compare_preview)
         summary_row.addWidget(self.btn_compare_preview)
 
-        self.btn_open_last_output = PushButton("Mở thư mục kết quả", self)
+        self.btn_open_last_output = PushButton("Mở kết quả", self)
         self.btn_open_last_output.setIcon(FluentIcon.FOLDER)
         self.btn_open_last_output.setEnabled(False)
+        self.btn_open_last_output.setToolTip("Mở thư mục chứa tệp vừa xuất")
         self.btn_open_last_output.clicked.connect(self._open_last_output_location)
         summary_row.addWidget(self.btn_open_last_output)
 
@@ -650,6 +663,7 @@ class HomeInterface(QWidget):
         self.log_panel.setVisible(False)
         status_card_layout.addWidget(self.log_panel)
 
+        self.status_bar_card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         left_layout.addWidget(self.status_bar_card)
         left_container.setMinimumWidth(460)
         self.main_splitter.addWidget(left_container)
@@ -663,11 +677,14 @@ class HomeInterface(QWidget):
         self.settings_container = CardWidget(self)
         self.setting_interface = SettingInterface(self.settings_container)
         self.settings_container.setLayout(self.setting_interface)
+        self.setting_interface.tools_card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        left_layout.insertWidget(1, self.setting_interface.tools_card)
 
         scroll_area = ScrollArea(self)
         scroll_area.setWidget(self.settings_container)
         scroll_area.setWidgetResizable(True)
         scroll_area.setMinimumHeight(210)
+        scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll_area.setStyleSheet("QScrollArea { background-color: transparent; border: none; }")
         right_layout.addWidget(scroll_area, 1)
         
@@ -694,7 +711,12 @@ class HomeInterface(QWidget):
             self.setting_interface.clear_brush_btn.clicked.connect(self._handle_clear_brush_clicked)
         if hasattr(self.setting_interface, 'tool_mode_status_label'):
             self.video_display_component.tool_mode_status_label = self.setting_interface.tool_mode_status_label
+        self.setting_interface.ab_start_btn.clicked.connect(self.video_display_component.mark_ab_start)
+        self.setting_interface.ab_end_btn.clicked.connect(self.video_display_component.mark_ab_end)
+        self.setting_interface.ab_clear_btn.clicked.connect(self.video_display_component.clear_ab_sections)
+        self.video_display_component.ab_state_changed.connect(self._sync_ab_status)
         self.video_display_component.set_controls_enabled(False)
+        self._sync_ab_status()
         
         # Kết nối sự kiện bật tắt công tắc bám vết chuyển động tự động
         if getattr(config, 'movingSubtitleTracking', None):
@@ -757,14 +779,15 @@ class HomeInterface(QWidget):
         button_layout.addWidget(self.pause_resume_button, 0, 0)
         
         # Hàng 2: Lưu cài đặt
-        self.btn_save_config = PushButton("Lưu Cài Đặt", self)
+        self.btn_save_config = PushButton("Lưu cài đặt", self)
         self.btn_save_config.setIcon(FluentIcon.SAVE)
         self.btn_save_config.clicked.connect(self.save_remover_config)
         button_layout.addWidget(self.btn_save_config, 2, 0, 1, 2)
 
         right_layout.addWidget(button_container)
 
-        right_container.setMinimumWidth(330)
+        # Bảng cài đặt không có thanh cuộn ngang nên cột phải phải đủ rộng cho nội dung
+        right_container.setMinimumWidth(max(330, self.settings_container.minimumSizeHint().width() + 8))
         self.main_splitter.addWidget(right_container)
         self.main_splitter.setStretchFactor(0, 2)
         self.main_splitter.setStretchFactor(1, 1)
@@ -817,7 +840,7 @@ class HomeInterface(QWidget):
                 idx = self.task_list_component.find_task_index_by_path(path)
             if idx >= 0:
                 added_indices.append(idx)
-                self.append_output(f"{tr['SubtitleExtractorGUI']['OpenVideoSuccess']}: {path}")
+                self.append_output(f"{tr['SubtitleExtractorGUI']['OpenVideoSuccess']}: {os.path.basename(path)}")
             else:
                 failed_files.append(path)
                 self.append_output(tr['SubtitleExtractorGUI']['OpenVideoFailed'].format(path))
@@ -1716,6 +1739,22 @@ class HomeInterface(QWidget):
                 duration=4000
             )
 
+    def _sync_ab_status(self):
+        """Cho biết phần video sẽ được xử lý và bật tắt các nút đặt đoạn."""
+        view, panel = self.video_display_component, self.setting_interface
+        ready = view.video_slider.isEnabled() and view.video_slider.maximum() > 1
+        panel.ab_start_btn.setEnabled(ready)
+        panel.ab_end_btn.setEnabled(ready)
+        panel.ab_clear_btn.setEnabled(ready and bool(view.ab_sections or view.current_ab_start >= 0))
+        if view.current_ab_start >= 0:
+            text = f"Điểm đầu: khung {view.current_ab_start + 1}. Tua tới chỗ cần dừng rồi bấm Đặt điểm cuối"
+        elif view.ab_sections:
+            parts = [f"{s.start + 1} đến {s.stop}" for s in view.ab_sections]
+            text = "Chỉ xử lý khung " + ", ".join(parts[:3]) + (f" và {len(parts) - 3} đoạn khác" if len(parts) > 3 else "")
+        else:
+            text = "Xử lý toàn bộ video"
+        panel.ab_status_label.setText(text)
+
     def ab_sections_changed(self, ab_sections):
         get_current_task_index = self.task_list_component.get_current_task_index()
         if get_current_task_index == -1:
@@ -1883,7 +1922,7 @@ class HomeInterface(QWidget):
         self.video_display_component.scaled_height = getattr(self, 'scaled_height', None)
         
         # 更新视频显示（这会同时保存current_pixmap）
-        self.video_display_component.update_video_display(resized_frame)
+        self.video_display_component.update_video_display(resized_frame, source=frame)
 
     def _img_resize(self, image):
         height, width = image.shape[:2]
@@ -2364,7 +2403,7 @@ class HomeInterface(QWidget):
 
                     sr.run()
 
-                    expected_frames = int(sr.frame_count) if not sr.is_picture else 0
+                    expected_frames = sr.expected_output_frames()
                     expected_fps = float(sr.fps) if not sr.is_picture else 0.0
                     require_audio = bool(getattr(sr, 'source_has_audio', False)) and not sr.is_picture
                     if not verify_media_output(
@@ -2384,6 +2423,7 @@ class HomeInterface(QWidget):
                         subtitle_intervals=getattr(sr, 'subtitle_intervals', None),
                         fps=getattr(sr, 'fps', None),
                         fallback_used=bool(getattr(sr, 'vram_fallback_used', False)),
+                        ab_sections=getattr(sr, 'ab_sections', None),
                     )
                     q_status = quality_res.get("status", "PASS")
 
@@ -2419,7 +2459,6 @@ class HomeInterface(QWidget):
                         cached_sub = getattr(sr, 'last_sub_list', None)
                         if cached_sub:
                             active_options["cached_sub_list"] = cached_sub
-                        active_options.pop("ab_sections", None)
 
                         SubtitleRemoverRemoteCall.remote_call_append_log(
                             queue,
@@ -2604,6 +2643,7 @@ class HomeInterface(QWidget):
         if hasattr(self, 'status_summary_label') and self.status_summary_label:
             summary_text = text if len(text) <= 160 else f"{text[:157]}..."
             self.status_summary_label.setText(summary_text)
+            self.status_summary_label.setToolTip(text)
             if color != '#2980b9':
                 self.status_summary_label.setStyleSheet(f"color: {color};")
             else:
@@ -3479,11 +3519,11 @@ class HomeInterface(QWidget):
         if hasattr(self, 'btn_toggle_log'):
             self.btn_toggle_log.setText("Thu gọn nhật ký" if self.btn_toggle_log.isChecked() else "Xem nhật ký")
         if hasattr(self, 'btn_open_last_output'):
-            self.btn_open_last_output.setText("Mở thư mục kết quả")
+            self.btn_open_last_output.setText("Mở kết quả")
         if hasattr(self, 'btn_compare_preview'):
-            self.btn_compare_preview.setText("So sánh trước và sau")
+            self.btn_compare_preview.setText("So sánh")
         if hasattr(self, 'btn_save_config'):
-            self.btn_save_config.setText("Lưu Cài Đặt")
+            self.btn_save_config.setText("Lưu cài đặt")
         self.setting_interface.retranslateUi()
         self.task_list_component.retranslateUi()
         self.video_display_component.retranslateUi()

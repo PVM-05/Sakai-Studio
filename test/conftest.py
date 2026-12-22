@@ -3,6 +3,12 @@ Cấu hình kiểm thử tự động pytest toàn cục cho Sakai Studio.
 Đảm bảo môi trường kiểm thử không bao giờ bị chặn bởi các hộp thoại đồ họa hệ điều hành.
 """
 
+import os
+import tempfile
+
+# Phải đặt trước khi nạp mã ứng dụng để kiểm thử không ghi đè thiết lập và khóa dịch vụ thật.
+os.environ["SAKAI_CONFIG_DIR"] = tempfile.mkdtemp(prefix="sakai_test_config_")
+
 import pytest
 from unittest.mock import MagicMock
 

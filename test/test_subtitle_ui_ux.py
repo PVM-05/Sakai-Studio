@@ -326,7 +326,8 @@ def test_p1_plan1_task_list_protection_ab_order_and_setting_none_mode(tmp_path, 
         vdc.video_slider.setValue(100)
         vdc._VideoDisplayComponent__handle_mark_for_ab_end()
         assert len(vdc.ab_sections) == 1
-        assert vdc.ab_sections[0].start == 100 and vdc.ab_sections[0].stop == 201
+        # Thanh trượt đánh số từ 1, bộ xử lý đánh số từ 0
+        assert vdc.ab_sections[0] == range(99, 200)
         assert len(emitted) == 1
     finally:
         vdc.close()

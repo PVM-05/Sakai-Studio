@@ -23,6 +23,7 @@ from src.core.tools.inpaint_tools import (
     apply_temporal_smoothing,
 )
 from src.core.tools.video_io import FramePrefetcher
+from src.ai_engines.inpaint.clean_plate import CleanPlateSource
 from src.core.tools.hardware_accelerator import HardwareAccelerator
 
 # 定义图像预处理方式
@@ -990,16 +991,31 @@ class STTNAutoInpaint:
                     # 3. Đắp nền thật từ khung sạch kề cạnh trước khi quyết định có cần chạy STTN không
                     residual_by_k = {}
                     recovered_by_k = {}
+                    plates = getattr(input_sub_remover, 'clean_plates', None)
+                    if isinstance(plates, CleanPlateSource) and any(has_active_mask_px):
+                        plate_masks = list(frame_masks)
+                        for j in range(valid_frames_count):
+                            if has_active_mask_px[j]:
+                                filled_frame, plate_masks[j] = plates.fill(frames_hr[j], frame_masks[j], frame_indices[j])
+                                if filled_frame is not frames_hr[j]:
+                                    # Ghi tại chỗ vì danh sách khung hoạt động đang dùng chung mảng này.
+                                    frames_hr[j][:] = filled_frame
+                        if any(a is not b for a, b in zip(plate_masks, frame_masks)):
+                            for k, (y1_a, y2_a, x1_a, x2_a) in enumerate(chunk_inpaint_area):
+                                recovered_by_k[k] = [f[y1_a:y2_a, x1_a:x2_a].copy() for f in frames_hr]
+                                residual_by_k[k] = [
+                                    (m[..., 0] if m.ndim == 3 else m)[y1_a:y2_a, x1_a:x2_a] for m in plate_masks
+                                ]
                     if valid_frames_count >= 3 and any(has_active_mask_px):
                         try:
                             from src.ai_engines.inpaint.temporal_bg_restore import expose_true_background
                             for k in range(len(chunk_inpaint_area)):
                                 y1_a, y2_a, x1_a, x2_a = chunk_inpaint_area[k]
-                                k_masks = [
+                                k_masks = residual_by_k.get(k) or [
                                     (frame_masks[j][y1_a:y2_a, x1_a:x2_a, 0] if frame_masks[j].ndim == 3 else frame_masks[j][y1_a:y2_a, x1_a:x2_a])
                                     for j in range(valid_frames_count)
                                 ]
-                                restored_k, res_masks_k, restored_ratio = expose_true_background(orig_crops_by_k[k], k_masks)
+                                restored_k, res_masks_k, restored_ratio = expose_true_background(recovered_by_k.get(k, orig_crops_by_k[k]), k_masks)
                                 if restored_ratio > 0.0:
                                     residual_by_k[k] = res_masks_k
                                     recovered_by_k[k] = restored_k
@@ -1008,9 +1024,8 @@ class STTNAutoInpaint:
                                             filled = (k_masks[j] > 0.05) & (res_masks_k[j] <= 0.05)
                                             if np.any(filled):
                                                 frames_hr[j][y1_a:y2_a, x1_a:x2_a, :][filled] = restored_k[j][filled]
-                        except Exception:
-                            residual_by_k = {}
-                            recovered_by_k = {}
+                        except Exception as exc:
+                            tqdm.write(f'Bỏ qua bước lấy nền từ khung lân cận: {exc}')
 
                     # 4. Chỉ chạy STTN GPU cho các vùng vẫn còn phần mặt nạ chưa lấp sạch từ nền thật
                     for k in range(len(chunk_inpaint_area)):

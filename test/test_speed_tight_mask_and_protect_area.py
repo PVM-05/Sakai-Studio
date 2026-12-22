@@ -401,10 +401,10 @@ class TestSpeedTightMaskAndProtectArea(unittest.TestCase):
         dummy.process_subtitle_translation = MagicMock()
 
         mock_sttn_inst = MagicMock()
-        with patch("src.core.main.SubtitleDetect") as mock_sd_cls, patch(
+        with patch("src.core.main.SubtitleDetect", autospec=True) as mock_sd_cls, patch(
             "src.core.main.STTNAutoInpaint", return_value=mock_sttn_inst
         ):
-            mock_sd_cls.get_continuous_frame_no_list.return_value = [(4, 5)]
+            mock_sd_cls.find_continuous_ranges.return_value = [(4, 5)]
             mock_sd_cls.filter_and_merge_intervals.return_value = [(2, 7)]
             dummy.sttn_auto_mode(MagicMock())
 

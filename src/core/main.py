@@ -20,6 +20,7 @@ from functools import cached_property
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from bisect import bisect_left
 from src.core.config import *
 from src.core.tools.constant import InpaintMode, SubtitleDetectMode
 from src.core.tools.hardware_accelerator import HardwareAccelerator
@@ -43,7 +44,7 @@ except ImportError:
     PropainterInpaint = None
 from src.ai_engines.translator import SubtitleTranslator, SubtitleBlock
 from src.core.tools.subtitle_exporter import SubtitleExporter
-from src.core.tools.inpaint_tools import create_mask, batch_generator, expand_frame_ranges, apply_temporal_smoothing, create_stroke_mask, create_combined_mask
+from src.core.tools.inpaint_tools import create_mask, batch_generator, expand_frame_ranges, apply_temporal_smoothing, create_stroke_mask, create_combined_mask, is_frame_number_in_ab_sections
 from src.core.tools.model_config import ModelConfig
 from src.core.tools.ffmpeg_cli import FFmpegCLI
 from src.core.tools.subtitle_detect import SubtitleDetect
@@ -339,7 +340,13 @@ class GUISubtitleRemover:
             except Exception:
                 pass
 
+    def _strokes_only(self) -> bool:
+        """Người dùng chỉ tô cọ, không khoanh vùng: chỉ xóa đúng phần đã tô, giống bản xem trước."""
+        return not getattr(self, 'sub_areas', None) and self._has_positive_strokes()
+
     def _get_subtitle_map(self, sub_detector, use_disk_cache=None):
+        if self._strokes_only():
+            return {}
         cached = getattr(self, 'cached_sub_list', None)
         if cached is not None and len(cached) > 0:
             self.append_output("Sử dụng bản đồ phụ đề đã dò từ lần xử lý trước...")
@@ -365,6 +372,10 @@ class GUISubtitleRemover:
                 str(m_type),
                 str(o_mode),
                 ab_sections=getattr(self, 'ab_sections', None),
+                tolerance=(
+                    config.subtitleAreaPixelToleranceXPixel.value,
+                    config.subtitleAreaPixelToleranceYPixel.value,
+                ),
             )
             if cache_key:
                 disk_cached = load_cached_subtitle_map(cache_key)
@@ -394,6 +405,64 @@ class GUISubtitleRemover:
         if not strokes:
             return False
         return any(isinstance(s, dict) and not s.get('is_eraser', False) and s.get('points') for s in strokes)
+
+    @staticmethod
+    def _nearest_frame(sorted_frames, frame_no: int) -> int:
+        pos = bisect_left(sorted_frames, frame_no)
+        around = sorted_frames[max(0, pos - 1):pos + 1]
+        return min(around, key=lambda f: abs(f - frame_no))
+
+    def _max_segment_frames(self) -> int:
+        """Số khung giữ cùng lúc trong RAM, tính cả mặt nạ và bản đã phục hồi."""
+        width, height = getattr(self, 'size', None) or (1920, 1080)
+        try:
+            import psutil
+            budget = psutil.virtual_memory().available * 0.2
+        except Exception:
+            budget = 800 * 1024 * 1024
+        return int(max(40, min(300, budget // max(1, width * height * 10))))
+
+    @staticmethod
+    def _split_long_intervals(intervals, max_length: int):
+        """Chia đều các đoạn quá dài. Logo hoặc nét cọ có thể phủ toàn bộ video."""
+        out = []
+        for start, end in intervals or []:
+            start, end = int(start), int(end)
+            length = end - start + 1
+            parts = max(1, -(-length // max(1, int(max_length))))
+            for i in range(parts):
+                lo, hi = start + length * i // parts, start + length * (i + 1) // parts - 1
+                if lo <= hi:
+                    out.append((lo, hi))
+        return out
+
+    def _plan_segments(self, intervals, use_plates: bool = True):
+        """Ghi nhận các đoạn có chữ, chuẩn bị nền sạch và trả về bản đồ đoạn xử lý vừa với RAM."""
+        self.subtitle_intervals = [(max(0, int(s) - 1), max(0, int(e) - 1)) for s, e in intervals or []]
+        if use_plates:
+            self._open_clean_plates(intervals)
+        return self._build_start_end_map(
+            self._split_long_intervals(intervals, self._max_segment_frames()), self.frame_count
+        )
+
+    def _open_clean_plates(self, intervals):
+        """Chuẩn bị nguồn nền thật lấy từ khung sạch trước và sau từng câu phụ đề."""
+        self._close_clean_plates()
+        if getattr(self, 'is_picture', False) or not intervals:
+            return
+        from src.ai_engines.inpaint.clean_plate import CleanPlateSource
+        # Ngoài phân đoạn A-B chưa quét chữ nên không được coi là nền sạch.
+        source = CleanPlateSource(
+            self.video_path, intervals, self.frame_count,
+            is_allowed=lambda f: is_frame_number_in_ab_sections(f - 1, getattr(self, 'ab_sections', None)),
+        )
+        self.clean_plates = source if source else None
+
+    def _close_clean_plates(self):
+        source = getattr(self, 'clean_plates', None)
+        if source is not None:
+            source.close()
+        self.clean_plates = None
 
     @staticmethod
     def _build_start_end_map(intervals, max_frame_count: int):
@@ -542,6 +611,20 @@ class GUISubtitleRemover:
         self._last_preview_emit_ts = now
         self.callback.update_preview(None, small_comp)
 
+    def _copy_source_video(self, tbar):
+        """Ghi nguyên video gốc khi không có gì cần xóa."""
+        reader = FramePrefetcher(self.video_cap)
+        try:
+            while True:
+                ret, frame = reader.read()
+                if not ret:
+                    break
+                self.video_writer.write(frame)
+                self.update_progress(tbar, increment=1)
+                self.update_preview_with_comp(None, frame)
+        finally:
+            reader.stop()
+
     def propainter_mode(self, tbar):
         is_moving_tracking = self._is_moving_tracking_enabled()
         if is_moving_tracking:
@@ -557,17 +640,7 @@ class GUISubtitleRemover:
             self._release_detect_cache()
             self.run_status = "no_target_found"
             self.append_output("Không tìm thấy phụ đề nào trong video. Tiến hành sao chép trực tiếp video gốc...")
-            reader = FramePrefetcher(self.video_cap)
-            try:
-                while True:
-                    ret, frame = reader.read()
-                    if not ret:
-                        break
-                    self.video_writer.write(frame)
-                    self.update_progress(tbar, increment=1)
-                    self.update_preview_with_comp(None, frame)
-            finally:
-                reader.stop()
+            self._copy_source_video(tbar)
             return
         continuous_frame_no_list = sub_detector.find_continuous_ranges_with_same_mask(sub_list)
         continuous_frame_no_list = expand_frame_ranges(
@@ -588,7 +661,7 @@ class GUISubtitleRemover:
         del sub_detector
         self._release_detect_cache()
         propainter_inpaint = self.propainter_inpaint
-        start_end_map = self._build_start_end_map(continuous_frame_no_list, self.frame_count)
+        start_end_map = self._plan_segments(continuous_frame_no_list)
         self.append_output(tr['Main']['ProcessingStartRemovingSubtitles'])
         tbar.reset(total=int(self.frame_count))
         index = 0
@@ -617,7 +690,7 @@ class GUISubtitleRemover:
                     index += 1
                     temp_frames.append(next_frame)
 
-                if len(temp_frames) == 1:
+                if len(temp_frames) == 1 and getattr(self, 'clean_plates', None) is None:
                     single_frame = temp_frames[0]
                     single_mask = self.get_mask(single_frame, sub_list.get(start_frame_no, []))
                     if np.any(single_mask > 0):
@@ -645,7 +718,9 @@ class GUISubtitleRemover:
                     b_len = len(batch)
                     batch_mask = seg_mask[batch_offset:batch_offset + b_len] if isinstance(seg_mask, list) else seg_mask
                     if has_mask_pixels:
-                        work_batch, work_mask, all_clean = self._prepare_batch_with_temporal_restore(batch, batch_mask)
+                        work_batch, work_mask, all_clean = self._prepare_batch_with_temporal_restore(
+                            batch, batch_mask, start_frame_no + batch_offset
+                        )
                         if all_clean:
                             inpainted_frames = work_batch
                         elif b_len == 1:
@@ -687,6 +762,19 @@ class GUISubtitleRemover:
         finally:
             reader.stop()
 
+    def _is_expected_shape(self, box) -> bool:
+        """Loại hộp cao hơn rộng vì thường là nhận nhầm, trừ khi người dùng đã khoanh một vùng dọc quanh nó."""
+        xmin, xmax, ymin, ymax = [int(v) for v in box]
+        if (ymax - ymin) - (xmax - xmin) <= config.subtitleYXAxisDifferencePixel.value:
+            return True
+        frame_w, frame_h = getattr(self, 'size', None) or (0, 0)
+        cx, cy = (xmin + xmax) / 2, (ymin + ymax) / 2
+        for y1, y2, x1, x2 in (a[:4] for a in getattr(self, 'sub_areas', None) or []):
+            covers_frame = x2 - x1 >= frame_w and y2 - y1 >= frame_h
+            if y2 - y1 > x2 - x1 and not covers_frame and x1 <= cx <= x2 and y1 <= cy <= y2:
+                return True
+        return False
+
     def _build_segment_masks(self, frames: List[np.ndarray], start_frame_no: int, end_frame_no: int, sub_list: dict):
         """Tạo mặt nạ bám từng khung hình khi chữ/nét thay đổi hoặc ở chế độ nét chữ, ngược lại dùng mặt nạ tĩnh để tối ưu tốc độ."""
         mask_type = getattr(config, 'maskType', None)
@@ -699,23 +787,16 @@ class GUISubtitleRemover:
             for area in raw:
                 if area is None:
                     continue
-                if isinstance(area, np.ndarray) and area.ndim == 2 and area.shape[0] >= 3:
-                    xmin, xmax = int(np.min(area[:, 0])), int(np.max(area[:, 0]))
-                    ymin, ymax = int(np.min(area[:, 1])), int(np.max(area[:, 1]))
-                    if (ymax - ymin) - (xmax - xmin) > config.subtitleYXAxisDifferencePixel.value:
-                        continue
-                    out.append(area)
-                elif isinstance(area, (tuple, list)) and len(area) >= 4 and all(isinstance(v, (int, float, np.integer, np.floating)) for v in area[:4]):
-                    xmin, xmax, ymin, ymax = [int(v) for v in area[:4]]
-                    if (ymax - ymin) - (xmax - xmin) > config.subtitleYXAxisDifferencePixel.value:
-                        continue
-                    out.append(area)
-                elif isinstance(area, (tuple, list)) and len(area) >= 3 and all(isinstance(pt, (tuple, list, np.ndarray)) and len(pt) >= 2 for pt in area):
+                if isinstance(area, np.ndarray) or (len(area) and isinstance(area[0], (tuple, list, np.ndarray))):
                     pts = np.asarray(area, dtype=np.float32)
-                    xmin, xmax = int(np.min(pts[:, 0])), int(np.max(pts[:, 0]))
-                    ymin, ymax = int(np.min(pts[:, 1])), int(np.max(pts[:, 1]))
-                    if (ymax - ymin) - (xmax - xmin) > config.subtitleYXAxisDifferencePixel.value:
+                    if pts.ndim != 2 or pts.shape[0] < 3 or pts.shape[1] < 2:
                         continue
+                    box = (pts[:, 0].min(), pts[:, 0].max(), pts[:, 1].min(), pts[:, 1].max())
+                elif len(area) >= 4:
+                    box = area[:4]
+                else:
+                    continue
+                if self._is_expected_shape(box):
                     out.append(area)
             return out
 
@@ -727,6 +808,15 @@ class GUISubtitleRemover:
                 if not per_frame_coords[idx]:
                     nearest = min(non_empty_indices, key=lambda ni: abs(ni - idx))
                     per_frame_coords[idx] = per_frame_coords[nearest]
+        else:
+            # Đoạn dài bị chia nhỏ có thể để phần biên mở rộng nằm riêng, không có tọa độ nào.
+            reach = max(config.subtitleTimelineBackwardFrameCount.value, config.subtitleTimelineForwardFrameCount.value)
+            for idx in range(n_frames):
+                for step in range(1, reach + 1):
+                    near = _filtered_coords(start_frame_no + idx - step) or _filtered_coords(start_frame_no + idx + step)
+                    if near:
+                        per_frame_coords[idx] = near
+                        break
         first_coords = per_frame_coords[0] if per_frame_coords else []
 
         def _coords_key(coords):
@@ -771,17 +861,7 @@ class GUISubtitleRemover:
             self._release_detect_cache()
             self.run_status = "no_target_found"
             self.append_output("Không tìm thấy phụ đề nào trong video. Tiến hành sao chép trực tiếp video gốc...")
-            reader = FramePrefetcher(self.video_cap)
-            try:
-                while True:
-                    ret, frame = reader.read()
-                    if not ret:
-                        break
-                    self.video_writer.write(frame)
-                    self.update_progress(tbar, increment=1)
-                    self.update_preview_with_comp(None, frame)
-            finally:
-                reader.stop()
+            self._copy_source_video(tbar)
             return
 
         continuous_frame_no_list = sub_detector.find_continuous_ranges_with_same_mask(sub_list)
@@ -802,7 +882,7 @@ class GUISubtitleRemover:
         del sub_detector
         self._release_detect_cache()
 
-        start_end_map = self._build_start_end_map(continuous_frame_no_list, self.frame_count)
+        start_end_map = self._plan_segments(continuous_frame_no_list)
         self.append_output(tr['Main']['ProcessingStartRemovingSubtitles'])
         tbar.reset(total=int(self.frame_count))
 
@@ -877,7 +957,9 @@ class GUISubtitleRemover:
                                 engine = self.sttn_det_inpaint
                             else:
                                 engine = self.lama_inpaint
-                        work_batch, work_mask, all_clean = self._prepare_batch_with_temporal_restore(batch, batch_mask)
+                        work_batch, work_mask, all_clean = self._prepare_batch_with_temporal_restore(
+                            batch, batch_mask, start_frame_no + batch_offset
+                        )
                         if all_clean:
                             inpainted_frames = work_batch
                         elif chosen_key == "propainter":
@@ -970,9 +1052,35 @@ class GUISubtitleRemover:
             protected_areas=prot_areas,
         )
 
-    def _prepare_batch_with_temporal_restore(self, batch, batch_mask):
-        """Khôi phục trước các điểm ảnh nền thật từ khung sạch lân cận nếu mặt nạ có biến thiên."""
-        if batch_mask is None or len(batch) <= 1:
+    def _fill_from_clean_plates(self, batch, batch_mask, start_frame_no):
+        """Điền nền thật từ khung sạch trước và sau câu chữ. Trả về đầu vào nếu không điền được điểm nào."""
+        source = getattr(self, 'clean_plates', None)
+        if source is None or start_frame_no is None or batch_mask is None:
+            return batch, batch_mask
+        frames, masks, changed = [], [], False
+        for i, frame in enumerate(batch):
+            mask = batch_mask[min(i, len(batch_mask) - 1)] if isinstance(batch_mask, (list, tuple)) else batch_mask
+            out, rest = source.fill(frame, mask, start_frame_no + i)
+            changed |= out is not frame
+            if out is frame:
+                # Đồng nhất với mặt nạ hai chiều của các khung đã điền.
+                rest = mask[..., 0] if mask.ndim == 3 else mask
+            frames.append(out)
+            masks.append(rest)
+        return (frames, masks) if changed else (batch, batch_mask)
+
+    def _prepare_batch_with_temporal_restore(self, batch, batch_mask, start_frame_no=None):
+        """Khôi phục nền thật từ khung sạch trước khi giao phần còn lại cho mô hình."""
+        if batch_mask is None:
+            return batch, batch_mask, False
+        original = batch
+        try:
+            batch, batch_mask = self._fill_from_clean_plates(batch, batch_mask, start_frame_no)
+            if batch is not original and not any(np.any(m > 0.05) for m in batch_mask):
+                return batch, batch_mask, True
+        except Exception as exc:
+            logger.warning(f"Bỏ qua bước lấy nền sạch: {exc}")
+        if len(batch) <= 1:
             return batch, batch_mask, False
         try:
             from src.ai_engines.inpaint.temporal_bg_restore import expose_true_background
@@ -1368,7 +1476,12 @@ class GUISubtitleRemover:
         
         is_moving = self._is_moving_tracking_enabled()
         
-        if is_moving or self._has_positive_strokes():
+        if not is_moving and self._has_positive_strokes():
+            self.append_output("[Cọ vẽ] Dùng mô hình LaMa để xóa đúng vùng đã tô trên từng khung hình...")
+            self.video_inpaint(tbar, self.lama_inpaint)
+            return
+
+        if is_moving:
             self.append_output("[Nhận Diện Chuyển Động] Tự động kích hoạt mô hình AI bám sát từng khung hình để xóa sạch logo di chuyển...")
             self.video_inpaint(tbar, self.lama_inpaint)
             return
@@ -1380,24 +1493,12 @@ class GUISubtitleRemover:
         self._release_detect_cache()
         
         if len(sub_list) == 0:
-            del sub_detector
-            self._release_detect_cache()
             self.run_status = "no_target_found"
             self.append_output("Không tìm thấy phụ đề nào trong video. Tiến hành sao chép trực tiếp video gốc...")
-            reader = FramePrefetcher(self.video_cap)
-            try:
-                while True:
-                    ret, frame = reader.read()
-                    if not ret:
-                        break
-                    self.video_writer.write(frame)
-                    self.update_progress(tbar, increment=1)
-                    self.update_preview_with_comp(None, frame)
-            finally:
-                reader.stop()
+            self._copy_source_video(tbar)
             return
 
-        continuous_frame_no_list = SubtitleDetect.get_continuous_frame_no_list(sub_list)
+        continuous_frame_no_list = SubtitleDetect.find_continuous_ranges(sub_list)
         continuous_frame_no_list = expand_frame_ranges(
             continuous_frame_no_list,
             config.subtitleTimelineBackwardFrameCount.value,
@@ -1405,7 +1506,7 @@ class GUISubtitleRemover:
         )
         continuous_frame_no_list = SubtitleDetect.filter_and_merge_intervals(
             continuous_frame_no_list,
-            expand_step=config.subtitleTimelineBackwardFrameCount.value + config.subtitleTimelineForwardFrameCount.value,
+            config.sttnReferenceLength.value,
         )
         max_f_no = max(1, int(self.frame_count))
         non_empty_f = sorted([f for f, coords in sub_list.items() if coords])
@@ -1415,13 +1516,16 @@ class GUISubtitleRemover:
                     if getattr(self, 'ab_sections', None) and not is_frame_number_in_ab_sections(int(f_no) - 1, self.ab_sections):
                         continue
                     if not sub_list.get(f_no):
-                        nearest = min(non_empty_f, key=lambda nf: abs(nf - f_no))
+                        nearest = self._nearest_frame(non_empty_f, f_no)
                         sub_list[f_no] = list(sub_list[nearest])
         if getattr(self, 'ab_sections', None):
             sub_list = {
                 f_no: coords for f_no, coords in sub_list.items()
                 if is_frame_number_in_ab_sections(int(f_no) - 1, self.ab_sections)
             }
+
+        self.subtitle_intervals = [(int(s) - 1, int(e) - 1) for s, e in continuous_frame_no_list]
+        self._open_clean_plates(continuous_frame_no_list)
 
         # Giải phóng bộ nhớ các mô hình AI khác trước khi nạp STTN tự động trên GPU 6 GB
         if self._is_low_vram_6gb():
@@ -1484,17 +1588,7 @@ class GUISubtitleRemover:
             self._release_detect_cache()
             self.run_status = "no_target_found"
             self.append_output("Không tìm thấy phụ đề nào trong video. Tiến hành sao chép trực tiếp video gốc...")
-            reader = FramePrefetcher(self.video_cap)
-            try:
-                while True:
-                    ret, frame = reader.read()
-                    if not ret:
-                        break
-                    self.video_writer.write(frame)
-                    self.update_progress(tbar, increment=1)
-                    self.update_preview_with_comp(None, frame)
-            finally:
-                reader.stop()
+            self._copy_source_video(tbar)
             return
 
         if is_moving_tracking:
@@ -1513,7 +1607,7 @@ class GUISubtitleRemover:
         del sub_detector
         self._release_detect_cache()
         gc.collect()
-        start_end_map = self._build_start_end_map(continuous_frame_no_list, self.frame_count)
+        start_end_map = self._plan_segments(continuous_frame_no_list, use_plates=not is_moving_tracking)
         current_frame_index = 0
         self.append_output(tr['Main']['ProcessingStartRemovingSubtitles'])
         # Đặt lại bộ đếm thời gian tqdm để đo lường chính xác tốc độ xoá phụ đề
@@ -1578,7 +1672,9 @@ class GUISubtitleRemover:
                             else:
                                 batch_mask = mask
                             is_opencv_engine = isinstance(model, OpenCVInpaint)
-                            work_batch, work_mask, all_clean = (batch, batch_mask, False) if is_opencv_engine else self._prepare_batch_with_temporal_restore(batch, batch_mask)
+                            work_batch, work_mask, all_clean = self._prepare_batch_with_temporal_restore(
+                                batch, batch_mask, start_frame_index + batch_offset
+                            )
                             if all_clean:
                                 inpainted_frames = work_batch
                             else:
@@ -1605,6 +1701,22 @@ class GUISubtitleRemover:
                         self.update_progress(tbar, increment=batch_len)
         finally:
             reader.stop()
+
+    def _detect_picture_regions(self, frame) -> list:
+        """Tìm vùng cần xóa trên ảnh tĩnh theo cùng quy tắc với video."""
+        if self._strokes_only():
+            return []
+        detect_mode = config.subtitleDetectMode.value
+        if getattr(detect_mode, 'value', detect_mode) == SubtitleDetectMode.NONE.value:
+            return [(x1, x2, y1, y2) for y1, y2, x1, x2 in (a[:4] for a in self.sub_areas)]
+        sub_detector = SubtitleDetect(self.video_path, self.sub_areas)
+        try:
+            if getattr(config.maskType, 'value', 'stroke') == 'polygon':
+                return sub_detector.detect_polygons(frame)
+            return sub_detector.detect_subtitle(frame)
+        finally:
+            del sub_detector
+            gc.collect()
 
     def run(self):
         # Kích hoạt Tensor Cores và tối ưu hóa toán tử CUDA nếu có GPU NVIDIA
@@ -1639,14 +1751,7 @@ class GUISubtitleRemover:
                     self.run_status = "failed"
                     self.append_output(tr['Main']['ReadImageFailed'].format(self.video_path))
                     raise RuntimeError(tr['Main']['ReadImageFailed'].format(self.video_path))
-                sub_detector = SubtitleDetect(self.video_path, self.sub_areas)
-                mask_mode = getattr(config.maskType, 'value', 'stroke')
-                if mask_mode == 'polygon':
-                    sub_list = sub_detector.detect_polygons(original_frame)
-                else:
-                    sub_list = sub_detector.detect_subtitle(original_frame)
-                del sub_detector
-                gc.collect()
+                sub_list = self._detect_picture_regions(original_frame)
                 if len(sub_list) or self._has_positive_strokes():
                     mask = self.get_mask(original_frame, sub_list)
                     if np.any(mask > 0):
@@ -1703,6 +1808,7 @@ class GUISubtitleRemover:
                     self.video_cap.release()
             except Exception:
                 pass
+            self._close_clean_plates()
             try:
                 if getattr(self, 'video_writer', None) is not None:
                     self.video_writer.release()
@@ -1735,17 +1841,13 @@ class GUISubtitleRemover:
                     else:
                         self.append_output("[MMO FX] Lỗi khi áp dụng bộ lọc MMO!")
 
-        if os.path.exists(self.video_temp_file.name):
+        if self.video_temp_file is not None and os.path.exists(self.video_temp_file.name):
             try:
                 os.remove(self.video_temp_file.name)
             except Exception:
                 pass
 
-        expected_frames = int(self.frame_count) if not self.is_picture else 0
-        if expected_frames > 0 and getattr(config, 'mmoBypassEnabled', None) and config.mmoBypassEnabled.value:
-            spd = float(getattr(getattr(config, 'mmoSpeedMultiplier', None), 'value', 1.0) or 1.0)
-            if spd > 0 and abs(spd - 1.0) > 1e-3:
-                expected_frames = max(1, int(round(expected_frames / spd)))
+        expected_frames = self.expected_output_frames()
         expected_fps = float(self.fps) if not self.is_picture else 0.0
         require_audio = bool(getattr(self, 'source_has_audio', False)) and not self.is_picture
         if getattr(self, 'audio_merge_failed', False) or not verify_media_output(
@@ -1804,6 +1906,17 @@ class GUISubtitleRemover:
             startupinfo=startupinfo,
             creationflags=creationflags,
         )
+
+    def expected_output_frames(self) -> int:
+        """Số khung hình phải có trong tệp kết quả, đã tính thay đổi tốc độ phát."""
+        if self.is_picture:
+            return 0
+        frames = int(self.frame_count)
+        if frames > 0 and getattr(config, 'mmoBypassEnabled', None) and config.mmoBypassEnabled.value:
+            speed = float(getattr(getattr(config, 'mmoSpeedMultiplier', None), 'value', 1.0) or 1.0)
+            if speed > 0 and abs(speed - 1.0) > 1e-3:
+                frames = max(1, int(round(frames / speed)))
+        return frames
 
     def merge_audio_to_video(self):
         if not os.path.exists(self.video_temp_file.name):
@@ -1933,33 +2046,51 @@ class GUISubtitleRemover:
                 .replace(",", "\\,")
             )
             
-            codec_flag = "h264_nvenc" if "CUDAExecutionProvider" in self.hardware_accelerator.onnx_providers else "libx264"
-            if codec_flag == "h264_nvenc":
-                v_enc_args = ["-c:v", "h264_nvenc", "-pix_fmt", "yuv420p", "-rc", "vbr", "-cq", "18", "-b:v", "0", "-preset", "p5"]
-            else:
-                v_enc_args = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "17", "-preset", "fast"]
+            encoders = [["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "17", "-preset", "fast"]]
+            if "CUDAExecutionProvider" in self.hardware_accelerator.onnx_providers:
+                encoders.insert(0, ["-c:v", "h264_nvenc", "-pix_fmt", "yuv420p", "-rc", "vbr", "-cq", "18", "-b:v", "0", "-preset", "p5"])
             color_args = build_color_metadata_ffmpeg_args(getattr(self, 'color_metadata', None))
-            burn_cmd = [
-                FFmpegCLI.instance().ffmpeg_path,
-                "-y",
-                "-i", self.video_out_path,
-                "-vf", f"subtitles='{ass_escaped}'",
-                *v_enc_args,
-                *color_args,
-                "-c:a", "copy",
-                "-movflags", "+faststart",
-                "-loglevel", "error",
-                temp_burned
-            ]
-            try:
-                burn_res = self._run_ffmpeg_quiet(burn_cmd, timeout=600)
-                if burn_res.returncode == 0 and os.path.exists(temp_burned):
-                    shutil.move(temp_burned, self.video_out_path)
-                    self.append_output("[Hoàn tất] Đã ghép phụ đề mới vào video thành công!")
-                elif burn_res.stderr:
-                    self.append_output(f"[Lỗi] Lỗi ghép phụ đề mới: {burn_res.stderr.decode('utf-8', errors='ignore').strip()}")
-            except Exception as e:
-                self.append_output(f"[Lỗi] Lỗi ghép phụ đề mới: {e}")
+            burned = False
+            burn_error = ""
+            for v_enc_args in encoders:
+                burn_cmd = [
+                    FFmpegCLI.instance().ffmpeg_path,
+                    "-y",
+                    "-i", self.video_out_path,
+                    "-vf", f"subtitles='{ass_escaped}'",
+                    *v_enc_args,
+                    *color_args,
+                    "-c:a", "copy",
+                    "-movflags", "+faststart",
+                    "-loglevel", "error",
+                    temp_burned
+                ]
+                try:
+                    # Video dài cần nhiều hơn 10 phút, tính tối thiểu 5 khung hình mỗi giây.
+                    burn_res = self._run_ffmpeg_quiet(burn_cmd, timeout=max(600, int(self.frame_count) // 5))
+                    if burn_res.returncode == 0 and verify_media_output(
+                        temp_burned,
+                        expected_frames=self.frame_count,
+                        expected_fps=self.fps,
+                        require_audio=bool(source_has_audio),
+                    ):
+                        shutil.move(temp_burned, self.video_out_path)
+                        burned = True
+                        break
+                    burn_error = (burn_res.stderr or b"").decode("utf-8", errors="ignore").strip()
+                except Exception as e:
+                    burn_error = str(e)
+            if burned:
+                self.append_output("[Hoàn tất] Đã ghép phụ đề mới vào video thành công!")
+            else:
+                if self.run_status in ("pending", "success"):
+                    self.run_status = "partial"
+                self.append_output(f"[Lỗi] Lỗi ghép phụ đề mới: {burn_error}")
+                if os.path.exists(temp_burned):
+                    try:
+                        os.remove(temp_burned)
+                    except OSError:
+                        pass
 
         # Giải phóng tệp tạm (đã được close ở trên)
         pass

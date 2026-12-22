@@ -641,6 +641,14 @@ class SubtitleDetect:
                 sub_remover.notify_progress_listeners()
             return subtitle_frame_no_box_dict
 
+        # Nạp bộ nhận diện trước khi mở video để lỗi nạp không giữ khóa tệp nguồn
+        is_poly = getattr(config.maskType, 'value', '') == 'polygon'
+        use_batch_ocr = (
+            not is_poly
+            and 'detect_subtitle' not in self.__dict__
+            and type(self).detect_subtitle is SubtitleDetect.detect_subtitle
+            and hasattr(self.text_detector, 'predict_batch')
+        )
         video_cap = cv2.VideoCapture(get_readable_path(self.video_path))
         frame_count = video_cap.get(cv2.CAP_PROP_FRAME_COUNT)
         tbar = tqdm(total=int(frame_count), unit='frame', position=0, file=sys.__stdout__, desc='Subtitle Finding')
@@ -656,19 +664,12 @@ class SubtitleDetect:
         last_dedup_boxes = None
         consecutive_reuses = 0
         max_consecutive_reuses = 10
-        is_poly = getattr(config.maskType, 'value', '') == 'polygon'
 
         def _detect_frame(frm):
             return self.detect_polygons(frm) if is_poly else self.detect_subtitle(frm)
 
         sampled_empty = set()
         last_sample_boxes = None
-        use_batch_ocr = (
-            not is_poly
-            and 'detect_subtitle' not in self.__dict__
-            and type(self).detect_subtitle is SubtitleDetect.detect_subtitle
-            and hasattr(self.text_detector, 'predict_batch')
-        )
         pending_batch = []  # [(frame_no, frame, cur_roi, ring_snapshot)]
         batch_size = 12
 

@@ -90,12 +90,18 @@ class VideoDisplayComponent(QWidget):
     selections_changed = Signal(list)  # Tín hiệu thay đổi vùng chọn
     protected_areas_changed = Signal(list)  # Tín hiệu thay đổi vùng bảo vệ không xóa
     freehand_strokes_changed = Signal(list)  # Tín hiệu thay đổi nét cọ vẽ
+    ab_state_changed = Signal()  # Điểm đầu, điểm cuối hoặc danh sách đoạn A-B vừa đổi
     ab_sections_changed = Signal(list)  # Tín hiệu thay đổi AB section
     auto_detect_clicked = Signal()  # Tín hiệu tự động nhận diện chữ AI
     compare_mode_changed = Signal(bool)  # Tín hiệu bật/tắt so sánh trước và sau
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._fit_to_space = False
+        self._source_frame = None
+        self._source_draw_selection = True
+        self._compare_frames = None
+        self.current_pixmap = None
         self._owner_parent = parent
         
         # 初始化变量
@@ -295,12 +301,12 @@ class VideoDisplayComponent(QWidget):
         self.target_aspect_ratio = 9.0 / 16.0
         self.ratio_container.setMinimumWidth(220)
 
-        black_layout.addWidget(self.ratio_container, 0, Qt.AlignCenter)
+        black_layout.addWidget(self.ratio_container, 1, Qt.AlignCenter)
 
         outer_self = self
         class RatioEventFilter(QObject):
             def eventFilter(self, obj, event):
-                if event.type() == QEvent.Resize:
+                if event.type() == QEvent.Resize and not outer_self._fit_to_space:
                     aspect = getattr(outer_self, 'target_aspect_ratio', 9.0 / 16.0)
                     w = obj.width()
                     if w > 0 and aspect > 0:
@@ -317,6 +323,7 @@ class VideoDisplayComponent(QWidget):
 
         # 进度条和滑块容器 (Bảng điều khiển dạng YouTube Player)
         control_container = QWidget(self)
+        self.control_container = control_container
         control_layout = QVBoxLayout()
         control_layout.setContentsMargins(8, 4, 8, 6)
         control_layout.setSpacing(4)
@@ -458,6 +465,41 @@ class VideoDisplayComponent(QWidget):
         # Chưa chọn video thì vô hiệu hóa nút bấm
         self.set_controls_enabled(False)
 
+    def enable_fit_to_space(self):
+        """Cho khung hình lớn nhỏ theo chỗ trống thay vì giữ cỡ cố định gây cắt hình khi thu nhỏ cửa sổ."""
+        self._fit_to_space = True
+        self.setMinimumSize(320, 260)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
+        self.video_display.setMinimumSize(1, 1)
+        self.ratio_container.setMinimumWidth(1)
+        self._fit_preview_to_space()
+
+    def _fit_preview_to_space(self):
+        aspect = self.target_aspect_ratio
+        if aspect <= 0:
+            return
+        room_w = max(160, self.width() - 4)
+        room_h = max(90, self.height() - self.control_container.sizeHint().height() - 4)
+        width = min(room_w, int(room_h / aspect))
+        height = max(1, int(round(width * aspect)))
+        self.ratio_container.setFixedSize(width, height)
+        self.video_display.setFixedSize(width, height)
+        if (width, height) == (getattr(self, 'video_preview_width', 0), getattr(self, 'video_preview_height', 0)):
+            return
+        self.video_preview_width, self.video_preview_height = width, height
+        if self._compare_frames is not None:
+            self._compare_orig_pixmap, self._compare_after_pixmap = (
+                self._bgr_to_qpixmap(f, width, height) for f in self._compare_frames
+            )
+        if self.current_pixmap is not None and self._source_frame is not None:
+            self.current_pixmap = self._bgr_to_qpixmap(self._source_frame, width, height)
+            self.update_preview_with_rect(draw_selection=self._source_draw_selection)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._fit_to_space:
+            self._fit_preview_to_space()
+
     def set_controls_enabled(self, enabled: bool):
         """Bật / Tắt bộ điều khiển video khi có / chưa có video"""
         self.play_btn.setEnabled(enabled)
@@ -467,6 +509,7 @@ class VideoDisplayComponent(QWidget):
         self.volume_btn.setEnabled(enabled)
         self.volume_slider.setEnabled(enabled)
         self.video_slider.setEnabled(enabled)
+        self.ab_state_changed.emit()
         if hasattr(self, 'red_mask_btn') and self.red_mask_btn:
             self.red_mask_btn.setEnabled(enabled)
         if hasattr(self, 'brush_mode_btn') and self.brush_mode_btn:
@@ -910,10 +953,13 @@ class VideoDisplayComponent(QWidget):
         self.shortcut_num_8 = QShortcut(QtGui.QKeySequence("8"), self); self.shortcut_num_8.activated.connect(lambda: self.__jump_to_percent(0.8)); self.shortcut_num_8.setContext(ctx)
         self.shortcut_num_9 = QShortcut(QtGui.QKeySequence("9"), self); self.shortcut_num_9.activated.connect(lambda: self.__jump_to_percent(0.9)); self.shortcut_num_9.setContext(ctx)
 
-    def update_video_display(self, frame, draw_selection=True):
+    def update_video_display(self, frame, draw_selection=True, source=None):
         """Cập nhật khung hình xem trước siêu tốc, mượt mà không giật lag."""
         if frame is None:
             return
+        # Giữ bản gốc để vẽ lại sắc nét khi cửa sổ đổi kích thước
+        self._source_frame = frame if source is None else source
+        self._source_draw_selection = draw_selection
 
         target_w = getattr(self, 'video_preview_width', 640)
         target_h = getattr(self, 'video_preview_height', 360)
@@ -948,6 +994,7 @@ class VideoDisplayComponent(QWidget):
             return
         target_w = max(1, int(getattr(self, 'video_preview_width', 640)))
         target_h = max(1, int(getattr(self, 'video_preview_height', 360)))
+        self._compare_frames = (orig_frame, after_frame)
         self._compare_orig_pixmap = self._bgr_to_qpixmap(orig_frame, target_w, target_h)
         self._compare_after_pixmap = self._bgr_to_qpixmap(after_frame, target_w, target_h)
         self.compare_mode = True
@@ -971,6 +1018,7 @@ class VideoDisplayComponent(QWidget):
     def clear_comparison_frames(self):
         """Xóa bộ nhớ đệm khung hình so sánh trước và sau."""
         was_compare = getattr(self, 'compare_mode', False)
+        self._compare_frames = None
         self._compare_orig_pixmap = None
         self._compare_after_pixmap = None
         self.compare_mode = False
@@ -984,6 +1032,7 @@ class VideoDisplayComponent(QWidget):
         self.set_video_path(None)
         self.clear_comparison_frames()
         self.current_pixmap = None
+        self._source_frame = None
         self.frame_width = None
         self.frame_height = None
         self.video_slider.setRange(1, 1)
@@ -998,6 +1047,7 @@ class VideoDisplayComponent(QWidget):
         self.tracked_dict = {}
         self.ab_sections = []
         self.current_ab_start = -1
+        self.ab_state_changed.emit()
         self.active_selection_index = -1
         self.selected_indices.clear()
         self.video_display.setPixmap(QtGui.QPixmap())
@@ -1061,7 +1111,7 @@ class VideoDisplayComponent(QWidget):
         if self.draw_mode != 'brush':
             self.draw_mode = 'brush'
             if hasattr(self, 'brush_mode_btn') and self.brush_mode_btn:
-                self.brush_mode_btn.setToolTip("Chế độ: Vẽ cọ tự do — Chuột trái để vẽ, chuột phải để xóa")
+                self.brush_mode_btn.setToolTip("Chế độ: Vẽ cọ tự do. Chuột trái để vẽ, chuột phải để xóa")
             self.video_display.setCursor(Qt.CrossCursor)
         else:
             self.draw_mode = 'box'
@@ -1849,6 +1899,9 @@ class VideoDisplayComponent(QWidget):
                 self.video_preview_height = min(480, int(round(680 * aspect)))
                 self.video_preview_width = max(240, int(round(self.video_preview_height / aspect)))
 
+            if self._fit_to_space:
+                self._fit_preview_to_space()
+                return
             if hasattr(self, 'ratio_container') and self.ratio_container:
                 self.ratio_container.setFixedWidth(self.video_preview_width)
                 self.ratio_container.setFixedHeight(self.video_preview_height)
@@ -2176,11 +2229,21 @@ class VideoDisplayComponent(QWidget):
             pos = self.video_display.mapFromGlobal(global_pos)
             self.update_cursor_shape(pos)
 
+    def _current_frame_index(self) -> int:
+        """Chỉ số khung bắt đầu từ 0 như bộ xử lý dùng, còn thanh trượt đánh số từ 1."""
+        return self.video_slider.value() - 1
+
+    def mark_ab_start(self):
+        return self.__handle_mark_for_ab_start()
+
+    def mark_ab_end(self):
+        return self.__handle_mark_for_ab_end()
+
     def __handle_mark_for_ab_start(self):
         """Xử lý đánh dấu điểm bắt đầu phân đoạn A-B."""
         if not self._can_handle_shortcut():
             return False
-        current_frame = self.video_slider.value()
+        current_frame = self._current_frame_index()
         if current_frame >= 0:
             adjusted = False
             for i, section_range in enumerate(self.ab_sections):
@@ -2196,6 +2259,7 @@ class VideoDisplayComponent(QWidget):
                 self.ab_sections_changed.emit(self.ab_sections)
 
             self.update_preview_with_rect()
+            self.ab_state_changed.emit()
             return True
         return False
 
@@ -2203,8 +2267,11 @@ class VideoDisplayComponent(QWidget):
         """Xử lý đánh dấu điểm kết thúc phân đoạn A-B."""
         if not self._can_handle_shortcut():
             return False
-        current_frame = self.video_slider.value()
-        if current_frame >= 0 and self.current_ab_start >= 0:
+        current_frame = self._current_frame_index()
+        if current_frame >= 0:
+            if self.current_ab_start < 0 and not any(current_frame in s for s in self.ab_sections):
+                # Chỉ đặt điểm cuối thì hiểu là xử lý từ đầu video
+                self.current_ab_start = 0
             adjusted = False
             for i, section_range in enumerate(self.ab_sections):
                 if current_frame in section_range:
@@ -2223,6 +2290,7 @@ class VideoDisplayComponent(QWidget):
                 self.ab_sections_changed.emit(self.ab_sections)
 
             self.update_preview_with_rect()
+            self.ab_state_changed.emit()
             return True
         return False
 
@@ -2230,7 +2298,7 @@ class VideoDisplayComponent(QWidget):
         """Xử lý xóa phân đoạn A-B tại khung hình hiện tại."""
         if not self._can_handle_shortcut():
             return False
-        current_frame = self.video_slider.value()
+        current_frame = self._current_frame_index()
         if current_frame >= 0 and self.ab_sections:
             for i, section_range in enumerate(self.ab_sections):
                 if current_frame in section_range:
@@ -2239,6 +2307,7 @@ class VideoDisplayComponent(QWidget):
                         self.current_ab_start = -1
                     self.ab_sections_changed.emit(self.ab_sections)
                     self.update_preview_with_rect()
+                    self.ab_state_changed.emit()
                     return True
         return False
 
@@ -2333,7 +2402,9 @@ class VideoDisplayComponent(QWidget):
     def set_ab_sections(self, sections):
         """Thiết lập danh sách phân đoạn A-B."""
         self.ab_sections = sections
+        self.current_ab_start = -1
         self.update_preview_with_rect()
+        self.ab_state_changed.emit()
 
     def clear_ab_sections(self):
         """Xóa toàn bộ phân đoạn A-B."""
@@ -2341,6 +2412,7 @@ class VideoDisplayComponent(QWidget):
         self.current_ab_start = -1
         self.ab_sections_changed.emit(self.ab_sections)
         self.update_preview_with_rect()
+        self.ab_state_changed.emit()
 
     def retranslateUi(self):
         """Cập nhật ngôn ngữ cho menu chuột phải và các nhãn điều khiển."""

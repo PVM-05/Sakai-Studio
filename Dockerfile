@@ -38,11 +38,11 @@ RUN --mount=type=cache,target=/root/.cache,sharing=private \
     if [ "${HARDWARD_ACCELERATOR}" = "cpu" ]; then \
         pip install paddlepaddle==3.0 && \
         pip install -r /vsr/requirements.txt && \
-        sed -i 's/HARDWARD_ACCELERATION_OPTION *= *.*/HARDWARD_ACCELERATION_OPTION = False/g' /vsr/backend/config.py; \
+        sed -i 's/HARDWARD_ACCELERATION_OPTION *= *.*/HARDWARD_ACCELERATION_OPTION = False/g' /vsr/src/core/config.py; \
     fi
 
 ENV LD_LIBRARY_PATH=/usr/local/lib/python3.12/site-packages/nvidia/cudnn/lib/
 ENV LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/lib/python3.12/site-packages/nvidia/cuda_runtime/lib/
 ENV LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/lib/python3.12/site-packages/nvidia/cuda_nvrtc/lib/
 WORKDIR /vsr
-CMD ["python", "/vsr/backend/main.py"]
+CMD ["python", "-m", "src.core.main"]

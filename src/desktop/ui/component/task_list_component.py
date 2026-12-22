@@ -122,7 +122,7 @@ class TaskListComponent(QWidget):
         self.table.clicked.connect(self.on_task_clicked)
         self.table.currentCellChanged.connect(self._on_current_cell_changed)
 
-        self.empty_state_label = CaptionLabel("Chưa có video nào — kéo thả tệp vào đây hoặc bấm Mở", self)
+        self.empty_state_label = CaptionLabel("Chưa có video nào. Kéo thả tệp vào đây hoặc bấm Mở", self)
         self.empty_state_label.setAlignment(Qt.AlignCenter)
         self.empty_state_label.setWordWrap(True)
         self.empty_state_label.setStyleSheet("color: #888888; padding: 14px;")

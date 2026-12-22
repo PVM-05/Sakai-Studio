@@ -19,6 +19,7 @@ import uuid
 import shutil
 import logging
 import subprocess
+import tempfile
 import hashlib
 import json
 import zlib
