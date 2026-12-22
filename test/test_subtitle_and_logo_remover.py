@@ -476,7 +476,7 @@ def test_audio_preservation_rejects_muted_fallback_when_source_has_audio(monkeyp
         old_detect = config.subtitleDetectMode.value
         try:
             config.set(config.inpaintMode, InpaintMode.OPENCV)
-            config.set(config.subtitleDetectMode, SubtitleDetectMode.NONE.value)
+            config.set(config.subtitleDetectMode, SubtitleDetectMode.NONE)
             with pytest.raises(RuntimeError, match="mất âm thanh|không hợp lệ"):
                 remover.run()
             assert remover.audio_merge_failed is True

@@ -6,7 +6,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 os.environ.setdefault("SAKAI_TESTING", "1")
 
@@ -130,6 +130,15 @@ class RemovalRegressionTests(unittest.TestCase):
         err = np.abs(out[20].astype(int) - truth[20])[130:165, 55:235].mean()
         self.assertLess(err, 6)
         self.assertTrue(r.subtitle_intervals)
+
+    def test_detector_load_failure_does_not_open_source(self):
+        make_video(self.video, n=6)
+        detector = SubtitleDetect(self.video, [(125, 175, 40, 250)])
+        with patch.object(SubtitleDetect, "text_detector", new_callable=PropertyMock, side_effect=ImportError("thiếu thư viện")), \
+                patch("src.core.tools.subtitle_detect.cv2.VideoCapture") as capture:
+            with self.assertRaises(ImportError):
+                detector.find_subtitle_frame_no()
+        capture.assert_not_called()
 
     def test_split_long_intervals_covers_every_frame_once(self):
         parts = GUISubtitleRemover._split_long_intervals([(5, 1004), (2000, 2010)], 300)
