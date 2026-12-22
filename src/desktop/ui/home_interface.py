@@ -129,6 +129,7 @@ def verify_media_quality(
     subtitle_intervals: Optional[List[Tuple[int, int]]] = None,
     fps: Optional[float] = None,
     fallback_used: bool = False,
+    ab_sections: Optional[List[range]] = None,
 ) -> Dict[str, Any]:
     """
     Cổng kiểm soát chất lượng sau xuất:
@@ -176,7 +177,7 @@ def verify_media_quality(
 
         if total_frames > 0:
             # Nếu tổng số khung hình nhỏ (<= 30), đọc tuần tự toàn bộ khung hình để tránh lỗi trôi vị trí tua khung hình
-            if total_frames <= 30:
+            if total_frames <= 30 and not ab_sections:
                 curr_f = 0
                 while curr_f < total_frames:
                     ret, frame = cap.read()
@@ -223,12 +224,21 @@ def verify_media_quality(
                                     candidate_set.add(t_frame)
                                     prev_center = (cy, cx)
 
+                # Chữ ngoài phân đoạn A-B được giữ có chủ đích, không tính là chữ sót
+                if ab_sections:
+                    candidate_set = {f for f in candidate_set if any(f in sec for sec in ab_sections)}
+                    if not candidate_set:
+                        candidate_set = {
+                            f for sec in ab_sections for f in (sec.start, (sec.start + sec.stop - 1) // 2, sec.stop - 1)
+                            if 0 <= f < total_frames
+                        }
+
                 # 4. Kẹp giới hạn tối đa 30 khung hình, tối thiểu 5 khung hình
                 sorted_candidates = sorted(list(candidate_set))
                 if len(sorted_candidates) > 30:
                     picked_idxs = np.linspace(0, len(sorted_candidates) - 1, 30, dtype=int).tolist()
                     indices = sorted(list(dict.fromkeys([sorted_candidates[i] for i in picked_idxs])))
-                elif len(sorted_candidates) < 5 and total_frames >= 5:
+                elif len(sorted_candidates) < 5 and total_frames >= 5 and not ab_sections:
                     extra = np.linspace(0, total_frames - 1, 5, dtype=int).tolist()
                     indices = sorted(list(dict.fromkeys(sorted_candidates + extra)))
                 else:
@@ -2364,7 +2374,7 @@ class HomeInterface(QWidget):
 
                     sr.run()
 
-                    expected_frames = int(sr.frame_count) if not sr.is_picture else 0
+                    expected_frames = sr.expected_output_frames()
                     expected_fps = float(sr.fps) if not sr.is_picture else 0.0
                     require_audio = bool(getattr(sr, 'source_has_audio', False)) and not sr.is_picture
                     if not verify_media_output(
@@ -2384,6 +2394,7 @@ class HomeInterface(QWidget):
                         subtitle_intervals=getattr(sr, 'subtitle_intervals', None),
                         fps=getattr(sr, 'fps', None),
                         fallback_used=bool(getattr(sr, 'vram_fallback_used', False)),
+                        ab_sections=getattr(sr, 'ab_sections', None),
                     )
                     q_status = quality_res.get("status", "PASS")
 
@@ -2419,7 +2430,6 @@ class HomeInterface(QWidget):
                         cached_sub = getattr(sr, 'last_sub_list', None)
                         if cached_sub:
                             active_options["cached_sub_list"] = cached_sub
-                        active_options.pop("ab_sections", None)
 
                         SubtitleRemoverRemoteCall.remote_call_append_log(
                             queue,

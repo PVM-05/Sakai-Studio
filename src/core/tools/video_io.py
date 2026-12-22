@@ -156,6 +156,7 @@ class FramePrefetcher:
         self.cap = video_cap
         self._buffer = queue.Queue(maxsize=buffer_size)
         self._stopped = False
+        self._ended = False
         self._release_on_exit = False
         self._cap_released = False
         self._cap_lock = threading.Lock()
@@ -186,7 +187,13 @@ class FramePrefetcher:
 
     def read(self):
         """读取下一帧，接口与 cv2.VideoCapture.read() 一致。"""
-        return self._buffer.get()
+        # Luồng nền chỉ báo hết video một lần. Đọc tiếp mà không ghi nhớ sẽ chờ mãi mãi.
+        if self._ended:
+            return False, None
+        ret, frame = self._buffer.get()
+        if not ret:
+            self._ended = True
+        return ret, frame
 
     def get(self, propId):
         return self.cap.get(propId)
@@ -491,7 +498,10 @@ class FFmpegVideoWriter:
         w, h = self.size
         if frame.ndim != 3 or frame.shape[2] != 3 or frame.shape[1] != w or frame.shape[0] != h:
             raise ValueError(f"Kích thước khung hình {frame.shape} không khớp kích thước mục tiêu ({h}, {w}, 3).")
-        if self._write_error is not None or self._process is None or self._process.stdin is None:
+        if self._write_error is not None:
+            # Dừng ngay thay vì chạy tiếp mô hình hàng giờ cho một tệp không thể ghi.
+            raise RuntimeError(f"Không thể ghi video, hãy kiểm tra dung lượng ổ đĩa: {self._write_error}")
+        if self._process is None or self._process.stdin is None:
             return
         if frame.dtype != np.uint8:
             frame = np.clip(frame, 0, 255).astype(np.uint8)

@@ -31,6 +31,7 @@ def build_subtitle_cache_key(
     mask_type: str,
     ocr_mode: str,
     ab_sections=None,
+    tolerance=(),
 ) -> Optional[str]:
     """Tạo khóa băm duy nhất theo tệp video, vùng chọn, phân đoạn A-B và cấu hình quét chữ."""
     if not video_path or not os.path.exists(video_path):
@@ -57,6 +58,7 @@ def build_subtitle_cache_key(
         "detect_mode": str(detect_mode),
         "mask_type": str(mask_type),
         "ocr_mode": str(ocr_mode),
+        "tolerance": [int(v) for v in tolerance],
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()[:32]

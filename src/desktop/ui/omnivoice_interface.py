@@ -821,7 +821,8 @@ class OmniVoiceTaskWorker(QThread):
                             engine.model._asr_pipe = None
                             import gc
                             gc.collect()
-                            if torch is not None and torch.cuda.is_available():
+                            import torch
+                            if torch.cuda.is_available():
                                 torch.cuda.empty_cache()
 
                 self.progressSignal.emit(100, "Đã nhận diện lời thoại giọng mẫu.")

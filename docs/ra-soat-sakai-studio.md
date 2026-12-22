@@ -91,3 +91,21 @@ Kết quả cuối đợt này là **568/568 kiểm thử đạt** trong 302,52 
 - Tệp so sánh cục bộ nằm tại `output/so-sanh-xoa-phu-de.html` và `output/so-sanh-mat-na.html`. Các số đo trên chỉ đại diện hai tình huống tổng hợp. Chưa đo video thực tế, chưa chạy suy luận STTN hoặc ProPainter với trọng số thực trong đợt này.
 
 Kết quả cuối đợt xóa phụ đề là **580/580 kiểm thử đạt**, gồm 12 ca mới. Thời gian 269,11 giây, mã thoát 0, còn 10 cảnh báo.
+
+## Rà soát chức năng xóa phụ đề ngày 22/12/2026
+
+- Chế độ STTN mặc định dừng ngay khi tìm thấy phụ đề vì gọi một hàm không tồn tại và truyền sai tham số. Khi có phân đoạn A-B còn thiếu một khai báo nạp hàm. Kiểm thử cũ dùng đối tượng giả nên không phát hiện. Nay kiểm thử dùng bộ hàm thật.
+- Sửa lỗi treo khi tệp có ít khung hơn thông tin ghi trong tệp, lỗi khi video không có phụ đề và khi xóa trên ảnh tĩnh. Chỉ tô cọ thì chỉ xóa phần đã tô, không quét chữ toàn khung.
+- Thử lại giữ nguyên phân đoạn A-B. Kiểm tra đầu ra tính đúng khi đổi tốc độ phát và không coi chữ ngoài phân đoạn là chữ sót. Ghép phụ đề mới tự chuyển sang bộ mã hóa thường khi bộ mã hóa đồ họa lỗi. Khi ghép không thành công, tác vụ được báo là hoàn thành một phần.
+- Đoạn dài được chia theo bộ nhớ còn trống. Lỗi ghi tệp, chẳng hạn khi hết dung lượng, làm tác vụ dừng ngay.
+- Thêm bước lấy nền từ khung sạch ngay trước và ngay sau câu chữ trong `clean_plate.py`. Chỉ điền điểm có nền hai phía giống nhau và khớp với vùng xung quanh. Phần còn lại vẫn giao cho mô hình.
+
+Sai số tuyệt đối trung bình tại nét chữ sau mã hóa, đo trên cảnh tổng hợp 640 × 360 gồm 75 khung có nền đối chứng và hộp tọa độ cho sẵn. Đo trước khi nới cửa sổ kiểm tra nền lần cuối.
+
+| Cảnh | OpenCV trước | OpenCV sau | STTN trước | STTN sau |
+| --- | --- | --- | --- | --- |
+| Đứng yên | 42,86 | 9,11 | 30,28 | 11,66 |
+| Có vật di chuyển | 44,01 | 27,06 | 38,39 | 29,97 |
+| Máy quay lia | 44,15 | 44,15 | 29,35 | 29,35 |
+
+Đường dẫn trong `Dockerfile` đã theo cấu trúc mã hiện tại nhưng chưa dựng thử ảnh Docker. Kết quả cuối đợt là **651/651 kiểm thử đạt**, gồm 16 ca mới.

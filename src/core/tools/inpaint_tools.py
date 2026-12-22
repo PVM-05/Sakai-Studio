@@ -17,7 +17,8 @@ def batch_generator(data, max_batch_size):
 
     # 处理最后一批可能不足batch_size的情况
     # 如果最后一批少于其他批次，则减小batch_size尝试平衡每批的数量
-    while n_samples % batch_size < batch_size / 2.0 and batch_size > 1:
+    # Số khung chia hết thì giữ nguyên để không cắt vụn ngữ cảnh thời gian
+    while 0 < n_samples % batch_size < batch_size / 2.0 and batch_size > 1:
         batch_size -= 1  # 减小批次大小
         num_batches = n_samples // batch_size
 

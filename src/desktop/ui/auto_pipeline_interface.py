@@ -64,6 +64,7 @@ def _remover_process_worker(queue, video_path, output_path, options):
     had_error = False
     base_no_ext, ext = os.path.splitext(output_path)
     temp_output_path = f"{base_no_ext}.tmp_{os.getpid()}{ext or '.mp4'}"
+    cur_temp_path = temp_output_path
     try:
         import traceback
         from src.core.main import GUISubtitleRemover, verify_media_output
@@ -129,7 +130,7 @@ def _remover_process_worker(queue, video_path, output_path, options):
 
                 sr.run()
 
-                expected_frames = int(sr.frame_count) if not sr.is_picture else 0
+                expected_frames = sr.expected_output_frames()
                 expected_fps = float(sr.fps) if not sr.is_picture else 0.0
                 require_audio = bool(getattr(sr, 'source_has_audio', False)) and not sr.is_picture
                 if not verify_media_output(
@@ -152,6 +153,7 @@ def _remover_process_worker(queue, video_path, output_path, options):
                     subtitle_intervals=getattr(sr, 'subtitle_intervals', None),
                     fps=getattr(sr, 'fps', None),
                     fallback_used=bool(getattr(sr, 'vram_fallback_used', False)),
+                    ab_sections=getattr(sr, 'ab_sections', None),
                 )
                 q_status = quality_res.get("status", "PASS")
 
@@ -185,7 +187,6 @@ def _remover_process_worker(queue, video_path, output_path, options):
                     cached_sub = getattr(sr, 'last_sub_list', None)
                     if cached_sub:
                         active_options["cached_sub_list"] = cached_sub
-                    active_options.pop("ab_sections", None)
 
                     SubtitleRemoverRemoteCall.remote_call_append_log(
                         queue,
@@ -234,12 +235,15 @@ def _remover_process_worker(queue, video_path, output_path, options):
     finally:
         if sr:
             sr.isFinished = True
-        if had_error and os.path.exists(temp_output_path):
-            try:
-                os.remove(temp_output_path)
-            except Exception:
-                pass
             sr.vsf_running = False
+        if had_error:
+            # Mỗi lần thử lại dùng một tệp tạm riêng
+            for leftover in {temp_output_path, cur_temp_path}:
+                try:
+                    if os.path.exists(leftover):
+                        os.remove(leftover)
+                except OSError:
+                    pass
         SubtitleRemoverRemoteCall.remote_call_finish(queue)
         if had_error:
             sys.exit(1)
