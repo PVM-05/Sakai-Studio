@@ -17,6 +17,7 @@ class RemovalWorkspace(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         bar = QHBoxLayout()
+        bar.setContentsMargins(16, 10, 16, 0)
         self.regions = RadioButton("Xóa theo vùng", self)
         self.letters = RadioButton("Bám chữ và Việt hóa", self)
         self.regions.setToolTip("Khoanh vùng, bảo vệ vật thể và xử lý hàng đợi.")

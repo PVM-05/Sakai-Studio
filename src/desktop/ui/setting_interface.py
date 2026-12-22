@@ -8,7 +8,8 @@ from qfluentwidgets import (FluentWindow, PushButton, Slider, ProgressBar, Plain
                           PushSettingCard, PrimaryPushSettingCard, OptionsSettingCard,
                           FolderListSettingCard, HyperlinkCard, ColorSettingCard, 
                           CustomColorSettingCard, SettingCard, ComboBox, SwitchButton, 
-                          BodyLabel, SubtitleLabel, CaptionLabel, TransparentToolButton)
+                          BodyLabel, SubtitleLabel, CaptionLabel, FlowLayout, TransparentPushButton,
+                          TransparentTogglePushButton)
 from PySide6.QtCore import Qt
 from src.core.config import config, tr, HARDWARD_ACCELERATION_OPTION
 from src.core.tools.constant import InpaintMode, SubtitleDetectMode
@@ -39,6 +40,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         def create_label(text):
             label = BodyLabel(text, parent)
             label.setMinimumHeight(26)
+            label.setFixedWidth(118)
             label.setWordWrap(True)
             return label
 
@@ -56,6 +58,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         
         ai_form = QtWidgets.QFormLayout()
         ai_form.setContentsMargins(0, 0, 0, 0)
+        ai_form.setFieldGrowthPolicy(QtWidgets.QFormLayout.ExpandingFieldsGrow)
         ai_form.setSpacing(12)
         ai_layout.addLayout(ai_form)
 
@@ -143,6 +146,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
 
         mask_form = QtWidgets.QFormLayout()
         mask_form.setContentsMargins(0, 0, 0, 0)
+        mask_form.setFieldGrowthPolicy(QtWidgets.QFormLayout.ExpandingFieldsGrow)
         mask_form.setSpacing(12)
         mask_layout.addLayout(mask_form)
 
@@ -228,79 +232,45 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         # ==========================================
         # Khối 3: Công cụ và Tương tác
         # ==========================================
-        tools_card = CardWidget(parent)
-        tools_layout = QtWidgets.QVBoxLayout(tools_card)
-        tools_layout.setContentsMargins(16, 16, 16, 16)
-        tools_layout.setSpacing(12)
-        tools_title = SubtitleLabel("Công cụ và Tương tác", parent)
-        tools_title.setWordWrap(True)
-        tools_layout.addWidget(tools_title)
+        # Thẻ này được đặt ngay dưới trình phát để công cụ luôn hiện trước mắt.
+        self.tools_card = CardWidget(parent)
+        tools_layout = QtWidgets.QVBoxLayout(self.tools_card)
+        tools_layout.setContentsMargins(10, 6, 10, 8)
+        tools_layout.setSpacing(4)
+        self.tools_flow = FlowLayout()
+        self.tools_flow.setContentsMargins(0, 0, 0, 0)
+        self.tools_flow.setHorizontalSpacing(4)
+        self.tools_flow.setVerticalSpacing(4)
+        tools_layout.addLayout(self.tools_flow)
 
+        def add_tool(text, icon, tip, checkable=False):
+            button = (TransparentTogglePushButton if checkable else TransparentPushButton)(self.tools_card)
+            button.setText(text)
+            button.setIcon(icon)
+            button.setToolTip(tip)
+            self.tools_flow.addWidget(button)
+            return button
 
+        self.auto_detect_frame_btn = add_tool("Quét chữ", FluentIcon.ROBOT, "Quét nhận diện chữ trên khung hình hiện tại")
+        self.brush_mode_btn = add_tool("Cọ vẽ", FluentIcon.BRUSH, "Chế độ: Khoanh hộp vùng xóa", True)
+        self.clear_brush_btn = add_tool("Xóa nét cọ", FluentIcon.DELETE, "Xóa toàn bộ nét cọ đã vẽ")
+        self.protect_area_btn = add_tool("Vùng bảo vệ", FluentIcon.PIN, "Khoanh vùng bảo vệ không xóa", True)
+        self.red_mask_btn = add_tool("Lớp phủ đỏ", FluentIcon.VIEW, "Bật hoặc tắt xem lớp phủ đỏ vùng mặt nạ", True)
+        self.moving_subtitle_card = add_tool(
+            "Bám đuổi phụ đề di chuyển", FluentIcon.VIDEO,
+            "Khoanh vùng chữ hoặc biểu trưng ở 1 khung hình rồi bấm để bám đuổi")
+        self.ab_start_btn = add_tool("Đặt điểm đầu", FluentIcon.FLAG, "Chỉ xử lý từ khung hình này. Phím tắt [")
+        self.ab_end_btn = add_tool("Đặt điểm cuối", FluentIcon.CHECKBOX, "Chỉ xử lý đến khung hình này. Phím tắt ]")
+        self.ab_clear_btn = add_tool("Bỏ giới hạn đoạn", FluentIcon.CANCEL, "Bỏ mọi đoạn đã đặt và xử lý toàn bộ video")
 
-        # Moving Subtitle Tracking
-        self.moving_subtitle_card = PushButton("Bám đuổi phụ đề di chuyển", parent)
-        self.moving_subtitle_card.setIcon(FluentIcon.RUN if hasattr(FluentIcon, 'RUN') else FluentIcon.VIDEO)
-        self.moving_subtitle_card.setToolTip("Khoanh vùng chữ hoặc biểu trưng ở 1 khung hình rồi bấm để bám đuổi")
-        tools_layout.addWidget(self.moving_subtitle_card)
-
-        # Brush & Mask Tools
-        btn_layout = QtWidgets.QHBoxLayout()
-        btn_layout.setSpacing(8)
-        
-        robot_icon = FluentIcon.ROBOT if hasattr(FluentIcon, 'ROBOT') else FluentIcon.SEARCH
-        brush_icon = FluentIcon.BRUSH if hasattr(FluentIcon, 'BRUSH') else FluentIcon.EDIT
-        red_icon = FluentIcon.VIEW if hasattr(FluentIcon, 'VIEW') else FluentIcon.SEARCH
-        clear_icon = FluentIcon.DELETE if hasattr(FluentIcon, 'DELETE') else FluentIcon.CLOSE
-
-        tool_btn_qss = """
-            QToolButton {
-                border-radius: 6px;
-                padding: 4px;
-                border: 1px solid transparent;
-            }
-            QToolButton:checked {
-                background-color: rgba(0, 120, 212, 0.16);
-                border: 1px solid rgba(0, 120, 212, 0.75);
-            }
-        """
-
-        self.auto_detect_frame_btn = TransparentToolButton(robot_icon, parent)
-        self.auto_detect_frame_btn.setToolTip("Quét nhận diện chữ trên khung hình hiện tại")
-        
-        self.brush_mode_btn = TransparentToolButton(brush_icon, parent)
-        self.brush_mode_btn.setCheckable(True)
-        self.brush_mode_btn.setStyleSheet(tool_btn_qss)
-        self.brush_mode_btn.setToolTip("Chế độ: Khoanh hộp vùng xóa")
-        
-        self.red_mask_btn = TransparentToolButton(red_icon, parent)
-        self.red_mask_btn.setCheckable(True)
-        self.red_mask_btn.setStyleSheet(tool_btn_qss)
-        self.red_mask_btn.setToolTip("Bật hoặc tắt xem lớp phủ đỏ vùng mặt nạ")
-        
-        self.clear_brush_btn = TransparentToolButton(clear_icon, parent)
-        self.clear_brush_btn.setToolTip("Xóa toàn bộ nét cọ đã vẽ")
-
-        protect_icon = FluentIcon.PIN if hasattr(FluentIcon, 'PIN') else FluentIcon.CHECKBOX
-        self.protect_area_btn = TransparentToolButton(protect_icon, parent)
-        self.protect_area_btn.setCheckable(True)
-        self.protect_area_btn.setStyleSheet(tool_btn_qss)
-        self.protect_area_btn.setToolTip("Khoanh vùng bảo vệ không xóa")
-
-        btn_layout.addWidget(self.auto_detect_frame_btn)
-        btn_layout.addWidget(self.brush_mode_btn)
-        btn_layout.addWidget(self.protect_area_btn)
-        btn_layout.addWidget(self.red_mask_btn)
-        btn_layout.addWidget(self.clear_brush_btn)
-        btn_layout.addStretch()
-        
-        tools_layout.addLayout(btn_layout)
-
-        self.tool_mode_status_label = CaptionLabel("Chế độ: Khoanh hộp vùng xóa", parent)
-        self.tool_mode_status_label.setWordWrap(True)
-        tools_layout.addWidget(self.tool_mode_status_label)
-
-        self.addWidget(tools_card)
+        status_row = QtWidgets.QHBoxLayout()
+        self.tool_mode_status_label = CaptionLabel("Chế độ: Khoanh hộp vùng xóa", self.tools_card)
+        self.ab_status_label = CaptionLabel("Xử lý toàn bộ video", self.tools_card)
+        self.ab_status_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        status_row.addWidget(self.tool_mode_status_label)
+        status_row.addStretch(1)
+        status_row.addWidget(self.ab_status_label)
+        tools_layout.addLayout(status_row)
 
         # ==========================================
         # Khối 4: Cài đặt nâng cao
@@ -320,6 +290,12 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         self.addWidget(self.open_advanced_card)
 
         self.addStretch(1)
+
+        # Tên mô hình dài không được đẩy bảng cài đặt rộng quá khung
+        for combo in (self.preset_combo, self.inpaint_combo, self.subtitle_detect_model_combo,
+                      self.ocr_language_combo, self.ocr_mode_combo, self.mask_type_combo):
+            combo.setMinimumWidth(120)
+            combo.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
 
     @staticmethod
     def _set_switch_silent(switch: SwitchButton, checked: bool):

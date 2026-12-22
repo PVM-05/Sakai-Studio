@@ -109,3 +109,11 @@ Sai số tuyệt đối trung bình tại nét chữ sau mã hóa, đo trên c�
 | Máy quay lia | 44,15 | 44,15 | 29,35 | 29,35 |
 
 Đường dẫn trong `Dockerfile` đã theo cấu trúc mã hiện tại nhưng chưa dựng thử ảnh Docker. Kết quả cuối đợt là **651/651 kiểm thử đạt**, gồm 16 ca mới.
+
+## Giao diện Xóa phụ đề ngày 22/12/2026
+
+- Khung hình tự vừa với chỗ trống ở mọi cỡ cửa sổ. Trước đó video bị cắt hai bên khi thu nhỏ và giữ nguyên cỡ nhỏ khi phóng to.
+- Các công cụ quét chữ, cọ vẽ, vùng bảo vệ và bám đuổi nằm ngay dưới video, có tên đi kèm biểu tượng. Trước đó phải cuộn hết bảng cài đặt mới thấy.
+- Có nút đặt điểm đầu, điểm cuối và bỏ giới hạn đoạn, kèm dòng cho biết phần video sẽ được xử lý. Đoạn đã chọn không còn bị lệch một khung so với số khung hiển thị.
+- Vùng xóa mặc định cho lần cài mới cao hơn để bao được phụ đề hai dòng.
+- Kiểm thử dùng thư mục cài đặt riêng qua biến `SAKAI_CONFIG_DIR`. Trước đó mỗi lần chạy kiểm thử đều ghi đè lên cài đặt và khóa dịch vụ thật.

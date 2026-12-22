@@ -26,7 +26,7 @@ from src.ai_engines.translator import blocks_to_bilingual_srt
 from src.core.tools.folder_memory import FolderMemoryDialog
 
 # File cấu hình lưu API Settings người dùng
-CONFIG_API_FILE = Path(__file__).parent.parent / "config" / "translation_api_config.json"
+CONFIG_API_FILE = Path(os.environ.get("SAKAI_CONFIG_DIR") or Path(__file__).parent.parent / "config") / "translation_api_config.json"
 
 _OBF_SECRET = b"SakaiStudio_LocalKeyProtection_v1"
 
