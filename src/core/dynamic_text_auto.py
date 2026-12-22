@@ -242,14 +242,14 @@ def _style_tracks(tracks,shape,samples):
             t.outline = False
 
 
-def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_corner=True,overlay=False,stabilize=False):
+def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_corner=True,overlay=False,stabilize=False,quality="compact"):
     """Translate before loading LaMa. An incomplete translation never replaces the destination."""
     dt.check_stop(stop)
     if Path(draft).exists() or Path(draft).resolve()==Path(destination).resolve():
         raise ValueError("Hãy chọn tên bản nháp mới.")
     if Path(source).resolve()==Path(destination).resolve():
         raise ValueError("Hãy chọn tệp khác video gốc.")
-    mode = "overlay" if overlay else "compact"
+    mode = "overlay" if overlay else quality
     first,_,total = jobs.read_frame(source,0)
     result = [copy(t) for t in tracks]
     if not any(not t.shared for t in result):
@@ -293,7 +293,7 @@ def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_co
     return str(destination),str(draft),result
 
 
-def run(source, destination, tracks, stop, progress, *, protect_corner=True, batch_size=600, draft=None):
+def run(source, destination, tracks, stop, progress, *, protect_corner=True, batch_size=600, draft=None, quality="compact"):
     """Retain existing decisions and use translated geometry as erase-only anchors."""
     dt.check_stop(stop)
     path = Path(destination)
@@ -306,6 +306,13 @@ def run(source, destination, tracks, stop, progress, *, protect_corner=True, bat
             anchor.action="erase"
     result = list(anchors)
     total = jobs.read_frame(source,0)[2]
+    furthest,notify = 0,progress
+
+    def progress(n,msg):
+        # Writing trails scanning by the look-ahead window. Never move the bar backwards.
+        nonlocal furthest
+        furthest = max(furthest,n)
+        notify(furthest,msg)
 
     def groups():
         detect = _reader(protect_corner,stop)
@@ -324,7 +331,7 @@ def run(source, destination, tracks, stop, progress, *, protect_corner=True, bat
                 _flag_uncertain(additions)
                 result.extend(additions)
                 dt.check_stop(stop)
-                jobs.save_draft(draft,source,result,mode="compact")
+                jobs.save_draft(draft,source,result,mode=quality)
                 group = list(additions)
                 for t in existing:
                     if t.action != "keep":
@@ -341,7 +348,7 @@ def run(source, destination, tracks, stop, progress, *, protect_corner=True, bat
 
     batches = groups()
     try:
-        jobs.export(source,path,[],"compact",stop,report,batches=batches)
+        jobs.export(source,path,[],quality,stop,report,batches=batches)
     finally:
         batches.close()
     return str(path),str(draft),sorted(result,key=lambda t:t.start)

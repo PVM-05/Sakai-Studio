@@ -286,7 +286,9 @@ def test_auto_ui_runs_without_manual_scan(monkeypatch,tmp_path):
     dest = tmp_path/"out.mp4"
     monkeypatch.setattr(ui.FolderMemoryDialog,"getSaveFileName",lambda *a,**k:(str(dest),""))
     monkeypatch.setattr(ui.InfoBar,"success",lambda *a,**k:None)
-    def run(path,output,tracks,stop,report,*,protect_corner,draft):
+    expected = "compact"
+    def run(path,output,tracks,stop,report,*,protect_corner,draft,quality):
+        assert quality==expected
         assert not tracks and protect_corner and draft.parent==tmp_path
         return output,str(draft),[dt.Track("中国",{0:box()},action="erase")]
     monkeypatch.setattr(ui.auto,"run",run)
@@ -301,6 +303,11 @@ def test_auto_ui_runs_without_manual_scan(monkeypatch,tmp_path):
         w.auto_btn.click()
         assert w._model()=="compact" and len(w.tracks)==1 and w.export_btn.isEnabled()
         assert not w.dirty
+        w._show_tracks([])
+        w.mode.setCurrentIndex(ui.MODELS.index("video"))
+        expected = "video"
+        w.auto_btn.click()
+        assert w._model()=="video"
     finally:
         w.close()
         app.processEvents()
@@ -455,7 +462,7 @@ def test_auto_multiple_batches_preserve_edits_and_partial_draft(tmp_path,monkeyp
             stop.set()
     with pytest.raises(dt.Cancelled):
         auto.run(source,dest,[],stop,cancel,batch_size=3,draft=partial)
-    assert max(t.end for t in jobs.load_draft(partial,source,9))==2
+    assert max(t.end for t in jobs.load_draft(partial,source,9))>=2
     assert dest.read_bytes()==original
 
 

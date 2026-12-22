@@ -21,7 +21,7 @@ from src.core.tools.folder_memory import FolderMemoryDialog
 from src.desktop.ui.translation_interface import load_translation_api_config
 
 ACTIONS = {"keep": "Giữ", "erase": "Xóa", "replace": "Việt hóa", "protect":"Bảo vệ"}
-MODELS = (False,True,"compact","overlay")
+MODELS = (False,True,"compact","overlay","video")
 STYLES = {"plain":"Chữ thường","fade":"Hiện dần","gold":"Giữ vật tối phía trước",
           "tag":"Chữ thu nhỏ","vertical":"Xoay dọc","fadeout":"Mờ dần","dissolve":"Hiện rồi mờ"}
 
@@ -207,8 +207,9 @@ class DynamicTextInterface(QWidget):
         top.addWidget(self.speed)
         self.scan_btn = button(top, "Quét chữ", self._scan, FluentIcon.SEARCH, True)
         self.mode = ComboBox(self)
-        self.mode.addItems(["Nhanh · OpenCV", "Chi tiết · LaMa", "LaMa tiết kiệm","Chỉ chèn chữ"])
-        self.mode.setToolTip("LaMa tiết kiệm phục hồi từng vùng ở kích thước nhỏ để giảm bộ nhớ. "
+        self.mode.addItems(["Nhanh · OpenCV", "Chi tiết · LaMa", "LaMa tiết kiệm","Chỉ chèn chữ","Đẹp nhất · ProPainter"])
+        self.mode.setToolTip("Đẹp nhất xử lý nhiều khung liền nhau để nền không nháy và giữ chi tiết, cần GPU NVIDIA và chạy lâu hơn. "
+                             "LaMa tiết kiệm phục hồi từng vùng ở kích thước nhỏ để giảm bộ nhớ. "
                              "Chỉ chèn chữ dùng cho video đã xóa chữ gốc.")
         self.mode.currentIndexChanged.connect(self._mode_changed)
         top.addWidget(self.mode)
@@ -259,7 +260,7 @@ class DynamicTextInterface(QWidget):
         a.addWidget(self.hint)
         automatic = row(a)
         self.auto_btn = button(automatic,"Chỉ xóa",self._auto)
-        self.auto_btn.setToolTip("Quét toàn video, bám hai chiều, lưu nháp từng đoạn và xuất bằng LaMa tiết kiệm.")
+        self.auto_btn.setToolTip("Quét toàn video, bám hai chiều, lưu nháp từng đoạn và xuất. Dùng ProPainter khi đã chọn Đẹp nhất, còn lại dùng LaMa tiết kiệm.")
         self.localize_btn = button(automatic,"Việt hóa tự động",self._localize,FluentIcon.LANGUAGE,True)
         self.localize_btn.setToolTip("Quét nếu chưa có mốc, dịch các vùng cần xử lý và chèn tiếng Việt theo chuyển động.")
         self.corner = CheckBox("Bỏ qua góc trên trái",self)
@@ -759,6 +760,10 @@ class DynamicTextInterface(QWidget):
         raw, tracks, index, lama = self.raw, self.processing_tracks(), self.index, self._model()
         self._run("preview", lambda stop, report: jobs.preview(raw,tracks,index,lama,stop))
 
+    def _quality(self):
+        """Mô hình phục hồi nền của các bước tự động."""
+        return "video" if self._model()=="video" else "compact"
+
     def _model(self):
         return MODELS[self.mode.currentIndex()]
 
@@ -811,9 +816,9 @@ class DynamicTextInterface(QWidget):
         if dest:
             self.auto_draft = draft = auto.draft_path(dest)
             tracks = self.processing_tracks()
-            stabilize = overlay and self.stabilize.isChecked()
+            stabilize,quality = overlay and self.stabilize.isChecked(),self._quality()
             self._run("localize",lambda stop,report:auto.localize(path,dest,tracks,config,stop,report,
-                      draft=draft,protect_corner=protect,overlay=overlay,stabilize=stabilize))
+                      draft=draft,protect_corner=protect,overlay=overlay,stabilize=stabilize,quality=quality))
 
     def _auto(self):
         kept = sum(t.action=="keep" for t in self.tracks)
@@ -824,14 +829,14 @@ class DynamicTextInterface(QWidget):
             return
         path = self.path
         dest,_ = FolderMemoryDialog.getSaveFileName(
-            self,"Xóa chữ Trung bằng LaMa tiết kiệm",default_filename=Path(path).stem+"_xoa.mp4",
+            self,"Xóa chữ Trung",default_filename=Path(path).stem+"_xoa.mp4",
             filter_str="Video (*.mp4)",category="video")
         if not dest:
             return
-        protect,tracks = self.corner.isChecked(),self.processing_tracks()
+        protect,tracks,quality = self.corner.isChecked(),self.processing_tracks(),self._quality()
         self.auto_draft = draft = auto.draft_path(dest)
         self._run("auto",lambda stop,report: auto.run(path,dest,tracks,stop,report,
-                                                      protect_corner=protect,draft=draft))
+                                                      protect_corner=protect,draft=draft,quality=quality))
 
     def _export(self):
         dest, _ = FolderMemoryDialog.getSaveFileName(self, "Xuất video", default_filename=Path(self.path).stem+"_vi.mp4",
@@ -850,7 +855,7 @@ class DynamicTextInterface(QWidget):
         self.bar.setValue(0)
         self.status.setText({"review":"Đang rà từng khung quanh vị trí hiện tại…",
                              "localize":"Đang chuẩn bị bản dịch và vị trí chữ…",
-                             "auto":"Đang chuẩn bị quét hai chiều và xóa bằng LaMa tiết kiệm…",
+                             "auto":"Đang chuẩn bị quét hai chiều và xóa…",
                              "scan":"Đang nạp nhận diện chữ…", "translate":"Đang dịch…",
                              "preview":"Đang dựng khung xem trước…", "export":"Đang chuẩn bị video…"}[task])
         self._sync()
@@ -885,7 +890,7 @@ class DynamicTextInterface(QWidget):
         elif task in ("auto","localize"):
             dest,draft,tracks = value
             if task=="auto" or self._model()!="overlay":
-                self.mode.setCurrentIndex(MODELS.index("compact"))
+                self.mode.setCurrentIndex(MODELS.index(self._quality()))
             self._show_tracks([t for t in tracks if not t.shared])
             self.dirty = False
             self.status.setText(f"Đã xuất {Path(dest).name} · Bản nháp {Path(draft).name}")

@@ -17,7 +17,7 @@ Nếu có dòng dịch lỗi hoặc còn chữ Hán trong kết quả dịch má
 
 Mở video rồi bấm **Chỉ xóa** và chọn nơi lưu MP4. Không cần quét thủ công trước. Tắt **Bỏ qua góc trên trái** nếu video có chữ cần xóa ở đó. Tùy chọn này chỉ lọc vị trí OCR, không phải mặt nạ bảo vệ logo.
 
-Ứng dụng quét mỗi 6 khung, đọc bổ sung mỗi 30 khung và theo dõi chuyển động hai chiều. Chế độ tự động luôn dùng **LaMa tiết kiệm**. Các mục chọn tốc độ quét và mô hình trên thanh công cụ dùng cho quy trình thủ công. Bộ lọc tìm dòng chứa chữ Hán, bỏ qua số đứng riêng. Nút **Chữ Trung** bỏ qua ký tự đơn dễ nhầm với vật thể. Bạn vẫn có thể chọn thủ công. OCR có thể bỏ sót chữ nhỏ, chữ cách điệu hoặc nhận nhầm chi tiết nền.
+Ứng dụng quét mỗi 6 khung, đọc bổ sung mỗi 30 khung và theo dõi chuyển động hai chiều. Chế độ tự động dùng **Đẹp nhất · ProPainter** khi mục này đang được chọn, các trường hợp khác dùng **LaMa tiết kiệm**. Mục chọn tốc độ quét trên thanh công cụ dùng cho quy trình thủ công. Bộ lọc tìm dòng chứa chữ Hán, bỏ qua số đứng riêng. Nút **Chữ Trung** bỏ qua ký tự đơn dễ nhầm với vật thể. Bạn vẫn có thể chọn thủ công. OCR có thể bỏ sót chữ nhỏ, chữ cách điệu hoặc nhận nhầm chi tiết nền.
 
 Nếu đã chỉnh các mốc, mở bản nháp trước khi chạy. Vùng **Xóa** và **Việt hóa** được dùng để xóa theo mốc đã chỉnh. Nội dung dịch được lưu trong nháp nhưng không in lên video. Vùng **Giữ** loại trừ các phát hiện trùng. Nếu đã quét thủ công, hãy đặt các dòng cần xử lý thành **Xóa** trước vì mặc định chúng đang ở **Giữ**.
 
@@ -47,12 +47,18 @@ Sau mỗi đoạn quét tối đa 600 khung, ứng dụng cập nhật một b�
 
 ## Kiểm tra và xuất
 
-**Nhanh · OpenCV** phù hợp với nền đơn giản. **Chi tiết · LaMa** cần trọng số Big-LaMa, có thể chậm hơn và dùng nhiều bộ nhớ. **LaMa tiết kiệm** gom các vùng chữ gần nhau và giới hạn kích thước ảnh đưa vào mô hình. Cách này giữ độ phân giải video nhưng có thể làm mềm chi tiết trong vùng xóa. Cả ba chế độ phục hồi theo từng khung, có thể nhấp nháy trên nền phức tạp. **Xem kết quả** dựng một khung bằng phương pháp đang chọn. Bấm **Xem gốc** để chỉnh tiếp.
+**Nhanh · OpenCV** phù hợp với nền đơn giản. **Chi tiết · LaMa** cần trọng số Big-LaMa, có thể chậm hơn và dùng nhiều bộ nhớ. **LaMa tiết kiệm** gom các vùng chữ gần nhau và giới hạn kích thước ảnh đưa vào mô hình. Cách này giữ độ phân giải video nhưng có thể làm mềm chi tiết trong vùng xóa. Ba chế độ này vẽ bù theo từng khung, có thể nhấp nháy khi có người hoặc vật cử động sau chữ. **Đẹp nhất · ProPainter** đọc nhiều khung liền nhau nên nền ổn định và giữ chi tiết hơn. Chế độ này cần GPU NVIDIA và chạy lâu hơn. **Xem kết quả** dựng một khung bằng phương pháp đang chọn. Riêng **Đẹp nhất** xem thử bằng LaMa tiết kiệm, nên video xuất ra sẽ đẹp hơn ảnh xem thử. Bấm **Xem gốc** để chỉnh tiếp.
 
 Bấm **Lưu nháp** trước khi đóng. Để tiếp tục, mở cùng video rồi **Mở nháp**. Tệp JSON lưu văn bản, tọa độ, thời gian và lựa chọn của từng dòng. Bản nháp kiểm tra tên, dung lượng và thời điểm sửa video. Không chia sẻ bản nháp nếu nội dung riêng tư.
 
 **Xuất MP4** dùng H.264. Khi FFprobe xác nhận các luồng âm thanh đều là AAC, ứng dụng sao chép trực tiếp âm thanh. Các trường hợp khác dùng bộ mã hóa AAC. Ứng dụng ưu tiên tốc độ khung hình dạng phân số của nguồn nếu khớp với tốc độ OpenCV đọc được. Với video có tốc độ khung hình thay đổi, hãy kiểm tra đồng bộ tiếng sau xuất. Ứng dụng ghi vào thư mục tạm rồi mới thay tệp đích. Có thể bấm **Dừng** trong lúc xử lý. Một lượt suy luận đang chạy có thể cần hoàn thành trước khi dừng.
 
+
+## Lấy nền thật khi xuất
+
+Trừ **Chỉ chèn chữ**, mọi chế độ đều tìm điểm ảnh nền ở những khung mà chữ đã rời khỏi chỗ đó, bù chuyển động máy quay rồi mới dùng. Ứng dụng nhìn trước tối đa 24 khung và giữ các mốc cũ trong khoảng 60 khung. Video 4K dùng ít khung hơn để tiết kiệm bộ nhớ. Chỗ có người hoặc vật cử động không đủ tin cậy nên được giao cho mô hình đang chọn.
+
+Kết quả đẹp nhất khi vùng chữ ôm sát và phủ đủ viền, bóng chữ. Chữ đứng yên suốt cảnh không để lộ nền thật, nên phần đó luôn do mô hình vẽ lại.
 
 ## Giảm nháy khi xuất
 

@@ -16,6 +16,10 @@ class Cancelled(Exception):
     pass
 
 
+# Frames kept away from both ends of a track when borrowing background.
+FADE_MARGIN = 4
+
+
 def check_stop(stop):
     if stop is not None and stop.is_set():
         raise Cancelled()
@@ -471,7 +475,7 @@ def _draw_translations(out,pending,index,original):
     return out
 
 
-def render(frame, tracks, index, lama=None, *, overlay_only=False, history=None):
+def _pending(tracks, index, overlay_only=False):
     pending = []
     for t in tracks:
         if t.action == "keep" or (overlay_only and t.action=="erase" and not t.touchup):
@@ -484,6 +488,62 @@ def render(frame, tracks, index, lama=None, *, overlay_only=False, history=None)
         if not cv2.isContourConvex(q) or cv2.contourArea(q) < 6:
             raise ValueError(f"Vùng chữ bị gập ở khung {index+1}. Hãy chỉnh lại các góc.")
         pending.append((t, q))
+    return pending
+
+
+def removal_mask(shape, tracks, index):
+    """Mask of the lettering removed at this frame and mask of pixels never usable as background."""
+    pending = _pending(tracks, index)
+    hole = np.zeros(shape[:2], np.uint8)
+    for t,q in pending:
+        if t.action != "protect":
+            cv2.fillConvexPoly(hole, np.rint(q).astype(np.int32), 255)
+    if hole.any():
+        hole = cv2.dilate(hole, np.ones((5,5), np.uint8))
+    blocked = hole.copy()
+    for t,q in pending:
+        if t.action == "protect":
+            cv2.fillConvexPoly(hole, np.rint(q).astype(np.int32), 0)
+            cv2.fillConvexPoly(blocked, np.rint(q).astype(np.int32), 255)
+    # Lettering can fade in before OCR sees it and out after OCR loses it.
+    for t in tracks:
+        if t.action in ("erase","replace") and not t.start <= index <= t.end:
+            if t.start-FADE_MARGIN <= index <= t.end+FADE_MARGIN:
+                edge = np.rint(t.quad(t.start if index < t.start else t.end)).astype(np.int32)
+                cv2.fillConvexPoly(blocked, edge, 255)
+    return hole, blocked
+
+
+def fill_region(frame, mask, lama=None):
+    """Paint every hole of one frame from its surroundings."""
+    out = frame.copy()
+    for roi,_ in _mask_groups(mask, lama):
+        region, part = frame[roi], mask[roi]
+        clean = lama.inpaint(region, part) if lama else cv2.inpaint(region, part, 3, cv2.INPAINT_NS)
+        cv2.copyTo(clean, part, out[roi])
+    return out
+
+
+def _mask_groups(mask, lama):
+    gap = getattr(lama, "group_gap", 0)
+    groups = cv2.dilate(mask, np.ones((gap,gap),np.uint8)) if gap else mask
+    contours, _ = cv2.findContours(groups, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    pad = 96 if lama else 12
+    for contour in contours:
+        x,y,w,h = cv2.boundingRect(contour)
+        yield np.s_[max(0,y-pad):y+h+pad, max(0,x-pad):x+w+pad], (x,y)
+
+
+def compose(original, background, tracks, index):
+    """Draw translations and protected pixels over an already restored background."""
+    pending = _pending(tracks, index)
+    if not pending:
+        return background
+    return _draw_translations(background.copy(), pending, index, original)
+
+
+def render(frame, tracks, index, lama=None, *, overlay_only=False, history=None):
+    pending = _pending(tracks, index, overlay_only)
     if not any(t.action!="protect" for t,_ in pending):
         return frame
     if overlay_only and not any(t.touchup for t,_ in pending):
@@ -499,13 +559,7 @@ def render(frame, tracks, index, lama=None, *, overlay_only=False, history=None)
             cv2.fillConvexPoly(mask,np.rint(q).astype(np.int32),0)
     # Restrict reconstruction to the selected quadrilaterals, including a small stroke margin.
     out = frame.copy()
-    gap = getattr(lama, "group_gap", 0)
-    groups = cv2.dilate(mask, np.ones((gap,gap),np.uint8)) if gap else mask
-    contours, _ = cv2.findContours(groups, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    for contour in contours:
-        x,y,w,h = cv2.boundingRect(contour)
-        pad = 96 if lama else 12
-        roi = np.s_[max(0,y-pad):y+h+pad, max(0,x-pad):x+w+pad]
+    for roi,(x,y) in _mask_groups(mask, lama):
         region = frame[roi]
         part = mask[roi]
         if lama:
