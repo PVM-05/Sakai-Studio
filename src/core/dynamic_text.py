@@ -166,37 +166,38 @@ def _trace(images, anchors, stop):
     return paths
 
 
+def _linger(images, start, q, direction):
+    """Count further frames where the same lettering is still there, only fainter.
+
+    Fades defeat optical flow and OCR, but the pattern of the strokes stays in place.
+    """
+    x,y,w,h = cv2.boundingRect(np.rint(q).astype(np.int32))
+    H,W = images[0].shape
+    x0,y0,x1,y1 = max(0,x),max(0,y),min(W,x+w),min(H,y+h)
+    if x1-x0 < 12 or y1-y0 < 6:
+        return 0
+    pattern = images[start][y0:y1,x0:x1]
+    if pattern.std() < 6:
+        return 0
+    count, k = 0, start+direction
+    while 0 <= k < len(images):
+        patch = images[k][y0:y1,x0:x1]
+        if patch.std() < 1 or cv2.matchTemplate(patch,pattern,cv2.TM_CCOEFF_NORMED)[0,0] < .6:
+            break
+        count, k = count+1, k+direction
+    return count
+
+
 def scan_motion(frames, detect, step=6, stop=None, progress=None, count=None, repair=None, *, cuts=None):
     """Buffer only one interval. Track new detections backwards as well as forwards."""
     tracks, active, images = [], [], []
     colors = []
     prev = None
     last = -1
-    for i, frame in enumerate(frames):
-        check_stop(stop)
-        h, w = frame.shape[:2]
-        size = (min(960, w), max(1, round(h*min(960,w)/w)))
-        scale = np.float32([w/size[0], h/size[1]])
-        small = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
-        thumb = cv2.resize(small, (64,36), interpolation=cv2.INTER_AREA)
-        cut = prev is None or cv2.absdiff(thumb, prev).mean() > 45
-        prev = thumb
-        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-        if cut:
-            if cuts is not None:
-                cuts.add(i)
-            if active and len(images)>1:
-                paths = _trace(images, {t:t.samples[last]/scale for t in active}, stop)
-                for t, path in paths.items():
-                    for k,q in enumerate(path[1:],1):
-                        t.add(last+k,q*scale)
-            images, active, colors = [], [], []
-        images.append(gray)
-        if repair:
-            colors.append(small)
-        if not cut and i%step and i != count-1:
-            continue
-        found = detect(i,frame)
+
+    def anchor(i, found):
+        """Join the text read at frame i to the tracks of the buffered interval."""
+        nonlocal active, images, colors, last
         forward = _trace(images, {t:t.samples[last]/scale for t in active}, stop)
         predicted = {t:p[-1]*scale for t,p in forward.items() if len(p)==len(images)}
         assigned = _match(active, predicted, found)
@@ -211,7 +212,9 @@ def scan_motion(frames, detect, step=6, stop=None, progress=None, count=None, re
         for t,path in forward.items():
             if t in backward:
                 continue
-            for k,q in enumerate(path[1:len(images)-1],1):
+            path = path[:max(1,len(images)-1)]
+            path += [path[-1]]*min(_linger(images,len(path)-1,path[-1],1), len(images)-1-len(path))
+            for k,q in enumerate(path[1:],1):
                 t.add(last+k,q*scale)
         for t,(_,q) in zip(new,found):
             back = backward[t]
@@ -230,7 +233,9 @@ def scan_motion(frames, detect, step=6, stop=None, progress=None, count=None, re
                     t.add(last+k,pos*scale)
                 t.add(i,q)
             else:
-                for j,pos in enumerate(back[1:len(images)-1],1):
+                back = back[:max(1,len(images)-1)]
+                back += [back[-1]]*min(_linger(images,len(images)-len(back),back[-1],-1), len(images)-1-len(back))
+                for j,pos in enumerate(back[1:],1):
                     # A changed price or caption must never share a frame with its predecessor.
                     if any(old.end >= i-j and cv2.pointPolygonTest(old.samples[i-j],
                            tuple(map(float, pos.mean(0)*scale)), False)>=0 for old in active
@@ -241,8 +246,37 @@ def scan_motion(frames, detect, step=6, stop=None, progress=None, count=None, re
                 t.start = t.keys[0]
         if repair and active and new and len(images)>2:
             repair(last,colors,scale,forward,backward,tracks)
-        active, images, last = new, [gray], i
-        colors = [small] if repair else []
+        active, images, last = new, images[-1:], i
+        colors = colors[-1:]
+
+    for i, frame in enumerate(frames):
+        check_stop(stop)
+        h, w = frame.shape[:2]
+        size = (min(960, w), max(1, round(h*min(960,w)/w)))
+        scale = np.float32([w/size[0], h/size[1]])
+        small = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+        thumb = cv2.resize(small, (64,36), interpolation=cv2.INTER_AREA)
+        cut = prev is None or cv2.absdiff(thumb, prev).mean() > 45
+        prev = thumb
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        if cut:
+            if cuts is not None:
+                cuts.add(i)
+            if repair and len(images)>1:
+                # Read the last frame of the scene, or lettering lost since the last reading stays visible.
+                anchor(i-1, [(text,q*scale) for text,q in detect(i-1,colors[-1])])
+            elif active and len(images)>1:
+                paths = _trace(images, {t:t.samples[last]/scale for t in active}, stop)
+                for t, path in paths.items():
+                    for k,q in enumerate(path[1:],1):
+                        t.add(last+k,q*scale)
+            images, active, colors = [], [], []
+        images.append(gray)
+        if repair:
+            colors.append(small)
+        if not cut and i%step and i != count-1:
+            continue
+        anchor(i, detect(i,frame))
         if progress:
             progress(i+1,len(tracks))
     return tracks
@@ -277,6 +311,15 @@ def settle_static(tracks, gap=12):
         resting[t] = np.where(middle<center,low,high).astype(np.float32), line
         t.samples = {k:resting[t][0].copy() for k in (t.start,t.end)}
         t.keys = sorted(t.samples)
+    # A reading that dropped the last letters leaves them visible. Take the box of the full reading.
+    for t,(place,line) in list(resting.items()):
+        for full,(wide,_) in resting.items():
+            if (full is not t and t.text!=full.text and t.text in full.text and
+                    t.start<=full.end+2 and full.start<=t.end+2 and
+                    np.abs(place[[0,3]]-wide[[0,3]]).max() <= 0.35*line):
+                resting[t] = wide.copy(), line
+                t.samples = {k:wide.copy() for k in (t.start,t.end)}
+                break
     result = []
     for t in sorted(tracks,key=lambda u:u.start):
         for p in reversed(result):

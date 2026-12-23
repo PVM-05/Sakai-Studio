@@ -79,3 +79,7 @@ Kết quả đẹp nhất khi vùng chữ ôm sát và phủ đủ viền, bóng
 Khi dùng **Chỉ chèn chữ**, bật **Ổn định nền** trước khi bấm **Chạy**. Sakai so sánh khung hiện tại với khung liền trước và liền sau trong phần giao của ba vùng chữ. Bộ lọc bỏ qua vùng bảo vệ, vùng đang xóa sót, đầu và cuối cụm chữ, cũng như các điểm có dấu hiệu chuyển động rõ. Bản dịch được vẽ sau bước này. Xem trước một khung không áp dụng bộ lọc. Tùy chọn này dùng cho lần xuất và không lưu trong bản nháp.
 
 Nếu nền đã sạch hoặc có hiệu ứng nhấp nháy cố ý, để tùy chọn này tắt. Nếu còn nét chữ gốc, dùng **Rà chữ sót** và chỉnh vùng xóa trước khi ổn định nền.
+
+Trước khi lấy nền từ khung khác, ứng dụng xét riêng từng đoạn chữ. Nếu nét chữ ở khung đó vẫn y nguyên thì chỗ đó được giao cho mô hình, vì bước nhận diện có thể đã bỏ sót. Khung cuối của mỗi cảnh luôn được đọc chữ. Chữ mờ dần được xóa cả trong những khung mà bước nhận diện chưa đọc ra, tối đa 6 khung mỗi đầu.
+
+Chữ lớn trên vật xoay hoặc phóng nhanh, chẳng hạn tờ giấy kín chữ, vẫn có thể để lại vệt lem. Khi đó, đặt các dòng ấy thành **Giữ**, hoặc chọn **Chỉ phụ đề phía dưới**.

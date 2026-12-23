@@ -101,3 +101,39 @@ def test_video_painter_shrinks_after_running_out_of_memory():
     painter.area = 60_000
     restore([(frame, hole)]*4, painter)
     assert len(areas) == 2 and areas[1] < areas[0]
+
+
+def test_one_missed_line_next_to_an_erased_line_is_not_borrowed():
+    """Hai dòng sát nhau: dòng trên đã rời đi, dòng dưới còn nguyên nhưng bị bỏ sót ở khung sau."""
+    plain = texture(W)
+    both, top = lettered(plain, 60, 70)
+    both, bottom = lettered(both, 60, 108)
+    only_bottom, _ = lettered(plain, 60, 108)
+    hole, none = top | bottom, np.zeros((H, W), np.uint8)
+    quads = [np.float32([[54, y-30], [185, y-30], [185, y+12], [54, y+12]]) for y in (70, 108)]
+    background = MovingBackground(FramePainter(lambda image, mask: np.full_like(image, 130)))
+    out = []
+    for i in range(8):
+        frame, mask, where = (both, hole, quads) if i < 4 else (only_bottom, none, [])
+        out.extend(f for _, f in background.push(frame, mask, payload=i, quads=where))
+    out.extend(f for _, f in background.flush())
+    strokes = (np.abs(both.astype(int)-plain).max(axis=2) > 60) & (bottom > 0) & (top == 0)
+    for clean in out[:4]:
+        assert (np.abs(clean.astype(int)-both).max(axis=2)[strokes] > 25).mean() > .9
+
+
+def test_video_painter_masks_lettering_that_is_only_blocked():
+    """Khung bên cạnh còn chữ mờ thì mô hình không được dùng chữ đó làm mẫu."""
+    seen = []
+
+    def inpaint(images, masks):
+        seen.extend(m.max() for m in masks)
+        return images
+    frame, hole = lettered(texture(W), 60, 90)
+    background = MovingBackground(VideoPainter(inpaint))
+    out = []
+    for i in range(6):
+        out.extend(background.push(frame, hole if i < 3 else np.zeros_like(hole), hole, i))
+    out.extend(background.flush())
+    assert seen == [255]*6
+    assert all(np.array_equal(f, frame) for i, f in out if i >= 3)
