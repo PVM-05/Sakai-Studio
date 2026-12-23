@@ -15,6 +15,7 @@ Hệ thống cung cấp hai tầng xử lý chuyên biệt nhằm đáp ứng c�
   - **STTN**: Tải mô hình PyTorch tại `models/sttn/infer_model.pth`, sử dụng cơ chế chú ý theo thời gian trên chuỗi khung hình lân cận.
   - **ProPainter**: Tích hợp chuỗi mạng học sâu bao gồm mạng luồng quang học RAFT (`raft-things.pth`), mạng hoàn thiện luồng quang học lặp (`recurrent_flow_completion.pth`) và mạng sinh ảnh không-thời gian (`ProPainter.pth`).
 - **Chữ chuyển động**: `src/core/tools/moving_background.py` lấy nền thật từ khung lân cận có bù chuyển động máy quay. Phần còn lại giao cho ProPainter theo đoạn 32 khung, thêm tối đa 8 khung ngữ cảnh mỗi phía, vùng xử lý tối đa 230.000 điểm ảnh. Khi hết bộ nhớ đồ họa, vùng xử lý giảm một nửa rồi chạy lại. Máy không có GPU NVIDIA dùng LaMa từng khung.
+- **Giữ chi tiết kỹ**: `src/ai_engines/text_strokes.py` nạp mô hình tách nét chữ cùng lúc với ProPainter. Mô hình này chuyển sang RAM trong lúc ProPainter chạy và bộ nhớ đệm được trả lại sau mỗi đoạn, vì Windows đẩy phần thiếu sang RAM thay vì báo lỗi.
 - **Tối ưu hóa bộ nhớ đồ họa**:
   - Tự động kích hoạt chế độ tính toán dấu phẩy động 16 bit trên các bộ xử lý đồ họa NVIDIA nhằm tiết kiệm 50% dung lượng bộ nhớ.
   - Tự động tính toán kích thước lô khung hình an toàn dựa trên dung lượng bộ nhớ khả dụng đo đạc thực tế trước khi nạp mô hình.

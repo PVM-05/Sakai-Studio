@@ -533,7 +533,7 @@ def _style_tracks(tracks,shape,samples):
             t.outline = False
 
 
-def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_corner=True,overlay=False,stabilize=False,quality="compact",scope="chinese"):
+def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_corner=True,overlay=False,stabilize=False,quality="compact",scope="chinese",careful=False):
     """Translate before loading LaMa. An incomplete translation never replaces the destination."""
     dt.check_stop(stop)
     if Path(draft).exists() or Path(draft).resolve()==Path(destination).resolve():
@@ -583,11 +583,11 @@ def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_co
             raise ValueError(f"Còn {count} dòng chưa dịch được. Mở bản nháp để bổ sung trước khi xuất.")
     dt.check_stop(stop)
     jobs.export(source,destination,result,mode,stop,
-                lambda n,msg:progress((total+n)//2,msg),stabilize=stabilize)
+                lambda n,msg:progress((total+n)//2,msg),stabilize=stabilize,careful=careful)
     return str(destination),str(draft),result
 
 
-def run(source, destination, tracks, stop, progress, *, protect_corner=True, batch_size=600, draft=None, quality="compact", scope="chinese"):
+def run(source, destination, tracks, stop, progress, *, protect_corner=True, batch_size=600, draft=None, quality="compact", scope="chinese", careful=False):
     """Retain existing decisions and use translated geometry as erase-only anchors."""
     dt.check_stop(stop)
     path = Path(destination)
@@ -646,7 +646,7 @@ def run(source, destination, tracks, stop, progress, *, protect_corner=True, bat
 
     batches = groups()
     try:
-        jobs.export(source,path,[],quality,stop,report,batches=batches)
+        jobs.export(source,path,[],quality,stop,report,batches=batches,careful=careful)
     finally:
         batches.close()
     return str(path),str(draft),sorted(result,key=lambda t:t.start)

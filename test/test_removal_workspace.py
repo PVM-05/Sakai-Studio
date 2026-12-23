@@ -166,7 +166,7 @@ def test_reviewed_list_is_erased_without_inserting_translation(space, clips, mon
     editor._show_tracks([dt.Track("字幕", {0: box()}, "Chữ", "replace"), dt.Track("logo", {0: box(80)})])
     monkeypatch.setattr(rw.DynamicTextInterface, "_run", lambda self, task, worker: worker(None, None))
     from src.desktop.ui import dynamic_text_interface as ui
-    monkeypatch.setattr(ui.jobs, "export", lambda path, dest, tracks, *a: seen.extend(tracks))
+    monkeypatch.setattr(ui.jobs, "export", lambda path, dest, tracks, *a, **k: seen.extend(tracks))
     space.home.run_button.click()
     assert [t.action for t in seen] == ["erase", "keep"]
     assert editor.tracks[0].action == "replace"

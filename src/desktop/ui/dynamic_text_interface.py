@@ -16,6 +16,7 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, CheckBox, Combo
                             InfoBar, LineEdit, MessageBox, ProgressBar, PushButton,
                             Slider, TableWidget, TransparentPushButton)
 
+from src.ai_engines import text_strokes
 from src.core import dynamic_text as dt, dynamic_text_auto as auto
 from src.core import dynamic_text_video as jobs
 from src.core.tools.folder_memory import FolderMemoryDialog
@@ -294,6 +295,11 @@ class DynamicTextInterface(QWidget):
         self.stabilize = CheckBox("Ổn định nền",self)
         self.stabilize.setToolTip("Khi xuất, so sánh khung trước và sau để giảm nháy trong vùng chữ trên nền đã xóa. Xem trước một khung không áp dụng bộ lọc này.")
         b.addWidget(self.stabilize)
+        self.careful = CheckBox("Giữ chi tiết kỹ",self)
+        self.no_careful = text_strokes.problem()
+        self.careful.setToolTip(self.no_careful or "Dùng thêm mô hình tách nét chữ để giữ ngôi sao, hình vẽ và viền biển hiệu nằm sát chữ. "
+                                "Xuất lâu hơn và cần GPU NVIDIA.")
+        b.addWidget(self.careful)
         self.note = CaptionLabel("", self)
         self.note.setWordWrap(True)
         b.addWidget(self.note)
@@ -438,6 +444,8 @@ class DynamicTextInterface(QWidget):
         overlay = self._model()=="overlay"
         self.stabilize.setVisible(overlay)
         self.stabilize.setEnabled(loaded and overlay)
+        self.careful.setVisible(not overlay)
+        self.careful.setEnabled(loaded and not overlay and not self.no_careful)
         self.touchup.setVisible(overlay)
         self.touchup.setEnabled(bool(t))
         if overlay:
@@ -823,7 +831,8 @@ class DynamicTextInterface(QWidget):
             return
         self._seek()
         raw, tracks, index, lama = self.raw, self._goal_tracks(), self.index, self._model()
-        self._run("preview", lambda stop, report: jobs.preview(raw,tracks,index,lama,stop))
+        careful = self._careful()
+        self._run("preview", lambda stop, report: jobs.preview(raw,tracks,index,lama,stop,careful))
 
     def _scope(self):
         return list(SCOPES)[self.scope.currentIndex()]
@@ -880,24 +889,27 @@ class DynamicTextInterface(QWidget):
             not t.companion and t.text.strip() and not t.vi.strip() and (t.action=="replace" or (t.action=="erase" and not t.touchup))
             for t in self.tracks))
 
+    def _careful(self):
+        return self.careful.isChecked() and not self.no_careful and self._model()!="overlay"
+
     def start(self, destination, config=None):
         """Xử lý trọn video hiện tại và ghi ra tệp đích, dùng danh sách chữ nếu đã có."""
         path,tracks = self.path,self.processing_tracks()
         overlay,protect,quality = self._model()=="overlay",self.corner.isChecked(),self._model()
-        scope = self._scope()
+        scope,careful = self._scope(),self._careful()
         if self.translating:
             self.auto_draft = draft = auto.draft_path(destination)
             stabilize = overlay and self.stabilize.isChecked()
             self._run("localize",lambda stop,report:auto.localize(path,destination,tracks,config or {},stop,report,
-                      draft=draft,protect_corner=protect,overlay=overlay,stabilize=stabilize,quality=quality,scope=scope))
+                      draft=draft,protect_corner=protect,overlay=overlay,stabilize=stabilize,quality=quality,scope=scope,careful=careful))
         elif self.tracks:
             # Danh sách đã được xem lại: chỉ xóa đúng những dòng đó, không chèn bản dịch.
             erased = self._goal_tracks()
-            self._run("export",lambda stop,report:jobs.export(path,destination,erased,quality,stop,report))
+            self._run("export",lambda stop,report:jobs.export(path,destination,erased,quality,stop,report,careful=careful))
         else:
             self.auto_draft = draft = auto.draft_path(destination)
             self._run("auto",lambda stop,report:auto.run(path,destination,tracks,stop,report,
-                                                         protect_corner=protect,draft=draft,quality=quality,scope=scope))
+                                                         protect_corner=protect,draft=draft,quality=quality,scope=scope,careful=careful))
 
     def _run(self, task, worker):
         if self.stop is not None:

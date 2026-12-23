@@ -13,6 +13,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from src.ai_engines.text_strokes import refiner
 from src.core import dynamic_text as dt
 from src.core.tools.moving_background import FramePainter, MovingBackground, VideoPainter
 from src.core.tools.temporal_stability import BackgroundHistory, neighbor_frames, stabilize_backdrop
@@ -149,11 +150,27 @@ def model(use_lama):
             torch.cuda.empty_cache()
 
 
-def preview(frame, tracks, index, use_lama, stop):
+def preview(frame, tracks, index, use_lama, stop, careful=False):
     dt.check_stop(stop)
     # Mô hình video cần nhiều khung liền nhau. Xem một khung dùng LaMa để có kết quả nhanh.
-    with model("compact" if use_lama=="video" else use_lama) as engine:
-        return dt.render(frame, tracks, index, engine,overlay_only=use_lama=="overlay")
+    with model("compact" if use_lama=="video" else use_lama) as engine, refiner(careful and use_lama!="overlay") as refine:
+        return dt.render(frame, tracks, index, engine,overlay_only=use_lama=="overlay",refine=refine)
+
+
+def _roomy(inpaint, refine):
+    """Let the stroke model leave the graphics memory during each run of the video model.
+
+    Windows moves what does not fit to system memory instead of failing, which is many times slower.
+    """
+    import torch
+
+    def run(images, masks):
+        refine.find.rest()
+        try:
+            return inpaint(images,masks)
+        finally:
+            torch.cuda.empty_cache()
+    return run
 
 
 def _media_options(cli, source, fps):
@@ -180,8 +197,11 @@ def _media_options(cli, source, fps):
     return rate,audio
 
 
-def export(source, destination, tracks, use_lama, stop, progress, *, batches=None, stabilize=False):
-    """Optional chronological (exclusive end, tracks) batches support long scans in progress."""
+def export(source, destination, tracks, use_lama, stop, progress, *, batches=None, stabilize=False, careful=False):
+    """Optional chronological (exclusive end, tracks) batches support long scans in progress.
+
+    `careful` narrows the mask with the stroke model, which shares the graphics memory with the painter.
+    """
     from src.core.tools.ffmpeg_cli import FFmpegCLI
     from src.core.tools.process_manager import ProcessManager
     path = Path(destination)
@@ -210,7 +230,8 @@ def export(source, destination, tracks, use_lama, stop, progress, *, batches=Non
                "veryfast" if use_lama in ("compact","overlay") else "fast",
                "-crf", "17", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p",
                *audio, "-movflags", "+faststart", str(target)]
-        with video(source) as cap, model(use_lama) as engine, tempfile.TemporaryFile() as errors:
+        with (video(source) as cap, model(use_lama) as engine, refiner(careful and use_lama!="overlay") as refine,
+              tempfile.TemporaryFile() as errors):
             dt.check_stop(stop)
             proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors,
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -224,7 +245,7 @@ def export(source, destination, tracks, use_lama, stop, progress, *, batches=Non
                 recent = []
                 history = BackgroundHistory()
                 halt = lambda: dt.check_stop(stop)
-                painter = (VideoPainter(engine.inpaint,stop=halt) if use_lama=="video" else
+                painter = (VideoPainter(_roomy(engine.inpaint,refine) if refine else engine.inpaint,stop=halt) if use_lama=="video" else
                            FramePainter(lambda image,hole:dt.fill_region(image,hole,engine),history))
                 background = MovingBackground(painter,stop=halt)
 
@@ -234,7 +255,8 @@ def export(source, destination, tracks, use_lama, stop, progress, *, batches=Non
                     proc.stdin.write(processed.tobytes())
                     written += 1
                     if written % 5 == 1:
-                        progress(written, f"Đang xuất {written}/{total}")
+                        note = f" · {refine.skipped} lượt thiếu bộ nhớ, tách nét thường" if refine and refine.skipped else ""
+                        progress(written, f"Đang xuất {written}/{total}{note}")
 
                 stream = neighbor_frames(frames(cap, stop), stabilize and use_lama=="overlay")
                 for i, (before,frame,after) in enumerate(stream):
@@ -259,7 +281,7 @@ def export(source, destination, tracks, use_lama, stop, progress, *, batches=Non
                         write(dt.render(frame, current, i, engine,overlay_only=True,history=history))
                         continue
                     near = recent+current+[t for t in reversed(starts) if t.start<=i+dt.FADE_MARGIN]
-                    hole,blocked = dt.removal_mask(frame.shape,near,i,frame)
+                    hole,blocked = dt.removal_mask(frame.shape,near,i,frame,refine)
                     for (k,source_frame,drawn),clean in background.push(
                             frame,hole,blocked,(i,frame,list(current)),
                             [t.quad(i) for t in current if t.action!="protect"]):

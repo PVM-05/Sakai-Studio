@@ -84,13 +84,21 @@ Trước khi lấy nền từ khung khác, ứng dụng xét riêng từng đo�
 
 Với chữ do máy nhận diện, ứng dụng chỉ xóa nét chữ và viền chữ, không xóa cả khung. Nhờ vậy mép biển hiệu, khuôn mặt hoặc khung cửa nằm giữa các chữ được giữ nguyên. Chữ đen hoặc trắng trên biển màu rực còn được tách theo màu mực để giữ viền màu của biển. Khi chữ quá mờ, bị che hoặc nằm trên nét gạch cùng độ sáng, ứng dụng quay về xóa cả khung. Khung do bạn tự khoanh hoặc đã chỉnh tay luôn được xóa toàn bộ.
 
-Đường viền khung, mép cờ và đốm nền chạy qua khung chữ được giữ lại. Chữ khác màu trong cùng một dòng vẫn được xóa. Chữ trong suốt đổi màu theo nền phía sau cũng được bổ sung khi bước tách nét bỏ trống cả chữ. Nếu tên kênh ở góc bị nhận diện dính vào dòng chữ bên cạnh, ứng dụng tách tên kênh ra khi mục Bỏ qua góc trên trái đang bật và tên đó đã được đọc riêng ở khung trước. Hình nhỏ nằm cùng dòng với chữ, chẳng hạn ngôi sao hoặc phong bì, vẫn có thể bị xóa. Khi đó, dùng vùng bảo vệ. Chữ li ti trên trang báo mà bộ nhận diện đọc mỗi lần một khác được tự đặt Giữ, vì xóa sẽ làm nhòe cả trang. Muốn xóa, đổi dòng đó sang Xóa.
+Đường viền khung, mép cờ và đốm nền chạy qua khung chữ được giữ lại. Chữ khác màu trong cùng một dòng vẫn được xóa. Chữ trong suốt đổi màu theo nền phía sau cũng được bổ sung khi bước tách nét bỏ trống cả chữ. Nếu tên kênh ở góc bị nhận diện dính vào dòng chữ bên cạnh, ứng dụng tách tên kênh ra khi mục Bỏ qua góc trên trái đang bật và tên đó đã được đọc riêng ở khung trước. Hình nhỏ nằm cùng dòng với chữ, chẳng hạn ngôi sao hoặc phong bì, vẫn có thể bị xóa. Khi đó, bật **Giữ chi tiết kỹ** hoặc dùng vùng bảo vệ. Chữ li ti trên trang báo mà bộ nhận diện đọc mỗi lần một khác được tự đặt Giữ, vì xóa sẽ làm nhòe cả trang. Muốn xóa, đổi dòng đó sang Xóa.
 
 Chữ lớn trên vật xoay hoặc phóng nhanh, chẳng hạn tờ giấy kín chữ, vẫn có thể để lại vệt lem. Khi đó, đặt các dòng ấy thành **Giữ**, hoặc chọn **Chỉ phụ đề phía dưới**.
 
 ## Tự tìm tên kênh
 
 Khi mục **Bỏ qua góc trên trái** đang bật và video dài từ 20 giây, ứng dụng xem trước 12 khung trải đều cả video. Tên kênh hiện ở cùng một chỗ gần mép trong nhiều khung được giữ lại, dù nằm ở góc nào. Chữ khác xuất hiện ở góc trên trái khi đó vẫn được xóa. Nếu không tìm thấy tên kênh, ứng dụng bỏ qua góc trên trái như trước. Tắt mục này nếu muốn xóa cả tên kênh.
+
+## Giữ chi tiết kỹ
+
+Mục này mặc định tắt. Khi bật, ứng dụng dùng thêm một mô hình tách nét chữ để thu hẹp vùng xóa quanh từng nét. Nhờ vậy ngôi sao, hình vẽ nhỏ và viền biển hiệu nằm sát chữ được giữ lại nhiều hơn. Chỗ nào mô hình không đọc rõ chữ thì giữ nguyên vùng xóa thường. Khung tự khoanh hoặc đã chỉnh tay vẫn được xóa toàn bộ.
+
+Mỗi dòng chữ cần thêm khoảng nửa giây. Dòng đứng yên hoặc trôi đều dùng lại kết quả trong tối đa 12 khung. Nếu thiếu bộ nhớ đồ họa, dòng đó dùng cách tách thường và thanh tiến độ ghi số lượt. Hình cùng màu và cùng độ dày với nét chữ, chẳng hạn tia sét, vẫn có thể bị xóa. Huy hiệu mà bước nhận diện đọc nhầm thành chữ còn bị xóa nhiều hơn khi bật mục này. Hãy đặt dòng đó sang Giữ.
+
+Mục này cần GPU NVIDIA và tệp `src/ai_engines/models/hi-sam/tach-net.safetensors` nặng 203 MB. Tệp không nằm trong kho mã. Lệnh `python -m scripts.tao_mo_hinh_tach_net thu_muc` tạo tệp này từ hai tệp gốc, địa chỉ tải ghi ở đầu tệp lệnh. Mô hình rút gọn từ Hi-SAM, giấy phép Apache 2.0.
 
 ## Chấm điểm sau mỗi lần sửa
 

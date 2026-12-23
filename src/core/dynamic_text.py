@@ -794,13 +794,13 @@ def _plain_ink(crop, box, mask, line):
     return tight if vivid >= 0.6 else mask
 
 
-def _erase_area(mask, track, q, frame):
+def _erase_area(mask, track, q, frame, refine=None):
     """Automatic readings lose only their strokes. A box drawn or adjusted by hand is erased whole."""
     if frame is not None and track.text and not track.corrections and not track.touchup:
         found = lettering(frame,q)
         if found is not None:
             roi,strokes = found
-            mask[roi] |= strokes
+            mask[roi] |= strokes if refine is None else refine(frame,track,q,roi,strokes)
             return
     box = np.zeros_like(mask)
     cv2.fillConvexPoly(box,np.rint(q).astype(np.int32),255)
@@ -812,13 +812,16 @@ def _close_slivers(mask, size=9):
     return cv2.morphologyEx(padded,cv2.MORPH_CLOSE,_disc(size))[size:-size,size:-size]
 
 
-def removal_mask(shape, tracks, index, frame=None):
-    """Mask of the lettering removed at this frame and mask of pixels never usable as background."""
+def removal_mask(shape, tracks, index, frame=None, refine=None):
+    """Mask of the lettering removed at this frame and mask of pixels never usable as background.
+
+    `refine` may narrow the mask of an automatic line, see src/ai_engines/text_strokes.py.
+    """
     pending = _pending(tracks, index)
     hole = np.zeros(shape[:2], np.uint8)
     for t,q in pending:
         if t.action != "protect":
-            _erase_area(hole,t,q,frame)
+            _erase_area(hole,t,q,frame,refine)
     if frame is not None and hole.any():
         # Slivers left between two lines would survive as specks on the repainted face.
         hole = _close_slivers(hole)
@@ -865,7 +868,7 @@ def compose(original, background, tracks, index):
     return _draw_translations(background.copy(), pending, index, original)
 
 
-def render(frame, tracks, index, lama=None, *, overlay_only=False, history=None):
+def render(frame, tracks, index, lama=None, *, overlay_only=False, history=None, refine=None):
     pending = _pending(tracks, index, overlay_only)
     if not any(t.action!="protect" for t,_ in pending):
         return frame
@@ -875,7 +878,7 @@ def render(frame, tracks, index, lama=None, *, overlay_only=False, history=None)
     for t, q in pending:
         if t.action=="protect" or (overlay_only and not t.touchup):
             continue
-        _erase_area(mask,t,q,frame)
+        _erase_area(mask,t,q,frame,refine)
     for t,q in pending:
         if t.action=="protect":
             cv2.fillConvexPoly(mask,np.rint(q).astype(np.int32),0)
