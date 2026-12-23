@@ -12,13 +12,14 @@ from PySide6.QtCore import Qt, Signal, Slot, QRectF, QPointF, QTimer, QItemSelec
 from PySide6.QtGui import QImage, QPainter, QColor, QPen, QPolygonF
 from PySide6.QtWidgets import (QWidget, QFormLayout, QHBoxLayout, QVBoxLayout, QAbstractItemView,
                                QHeaderView, QTableWidgetItem, QSizePolicy, QColorDialog)
-from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, CheckBox, ComboBox, FlowLayout, FluentIcon,
+from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, CheckBox, ComboBox, FluentIcon,
                             InfoBar, LineEdit, MessageBox, ProgressBar, PushButton,
                             Slider, TableWidget, TransparentPushButton)
 
 from src.core import dynamic_text as dt, dynamic_text_auto as auto
 from src.core import dynamic_text_video as jobs
 from src.core.tools.folder_memory import FolderMemoryDialog
+from src.desktop.ui.component.design import Fold, MoreToolButton, ToolFlow
 from src.desktop.ui.translation_interface import load_translation_api_config
 
 ACTIONS = {"keep": "Giữ", "erase": "Xóa", "replace": "Việt hóa", "protect":"Bảo vệ"}
@@ -219,10 +220,7 @@ class DynamicTextInterface(QWidget):
         body = QVBoxLayout(self.tools)
         body.setContentsMargins(10, 6, 10, 8)
         body.setSpacing(4)
-        flow = FlowLayout()
-        flow.setContentsMargins(0, 0, 0, 0)
-        flow.setHorizontalSpacing(4)
-        flow.setVerticalSpacing(4)
+        flow = ToolFlow()
         body.addLayout(flow)
 
         def tool(label, callback, icon, tip):
@@ -232,6 +230,7 @@ class DynamicTextInterface(QWidget):
 
         self.scan_btn = tool("Quét chữ", self._scan, FluentIcon.SEARCH,
                              "Quét toàn video và lập danh sách chữ để bạn xem lại trước khi chạy.")
+        self.draw = tool("Khoanh thêm", self._drawing, FluentIcon.ADD, "Tự khoanh vùng chữ mà bước quét bỏ sót")
         self.review_btn = tool("Rà chữ sót", self._review, FluentIcon.ZOOM_IN,
                                "Đọc từng khung từ một giây trước đến một giây sau vị trí này. Giữ các mốc đã chỉnh.")
         self.prev = tool("Khung trước", lambda: self._jump(self.index-1), FluentIcon.LEFT_ARROW, "Lùi một khung")
@@ -243,6 +242,9 @@ class DynamicTextInterface(QWidget):
         self.undo = tool("Bỏ mốc", self._reset_point, FluentIcon.CANCEL, "Bỏ điều chỉnh vị trí tại khung này")
         self.restore = tool("Mở nháp", self._restore, FluentIcon.FOLDER, "Mở danh sách chữ đã lưu của video này")
         self.save = tool("Lưu nháp", self._save, FluentIcon.SAVE, "Lưu danh sách chữ, mốc và bản dịch ra tệp")
+        self.more_tools = MoreToolButton("Công cụ khác", (
+            self.review_btn, self.start_btn, self.end_btn, self.undo, self.restore, self.save), self)
+        flow.addWidget(self.more_tools)
         info = row(body)
         self.hint = CaptionLabel("Kéo khung để di chuyển, kéo từng góc để chỉnh phối cảnh.", self)
         self.hint.setWordWrap(True)
@@ -263,11 +265,29 @@ class DynamicTextInterface(QWidget):
         b = QVBoxLayout(self.panel)
         b.setContentsMargins(16, 14, 16, 14)
         b.setSpacing(8)
-        form = QFormLayout()
-        form.setContentsMargins(0, 0, 0, 0)
-        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
-        form.setSpacing(8)
-        b.addLayout(form)
+        def new_form(parent):
+            form = QFormLayout()
+            form.setContentsMargins(0, 0, 0, 0)
+            form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+            form.setSpacing(8)
+            parent.addLayout(form)
+            return form
+
+        def group(parent):
+            box = QWidget(self)
+            lay = QVBoxLayout(box)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(8)
+            parent.addWidget(box)
+            return box, lay
+
+        # Chỉ loại chữ là lựa chọn ai cũng cần, cách quét và phục hồi nền nằm trong mục Tinh chỉnh
+        basic_form = new_form(b)
+        fine_tuning = QWidget(self)
+        fine = QVBoxLayout(fine_tuning)
+        fine.setContentsMargins(0, 0, 0, 0)
+        fine.setSpacing(8)
+        form = new_form(fine)
         holder = QHBoxLayout()
         self.mode = combo(holder, ["Nhanh · OpenCV", "Chi tiết · LaMa", "LaMa tiết kiệm", "Chỉ chèn chữ", "Đẹp nhất · ProPainter"],
                           "Đẹp nhất xử lý nhiều khung liền nhau để nền không nháy và giữ chi tiết, cần GPU NVIDIA và chạy lâu hơn. "
@@ -280,7 +300,7 @@ class DynamicTextInterface(QWidget):
         self.scope = combo(holder, list(SCOPES.values()),
                            "Dòng dịch là dòng nằm sát chữ Trung, ví dụ phụ đề song ngữ. "
                            "Chỉ phụ đề phía dưới giữ nguyên biểu trưng, biển hiệu và chữ trên quần áo, đồng thời chạy nhanh hơn.")
-        form.addRow(BodyLabel("Chữ cần xử lý:", self), holder)
+        basic_form.addRow(BodyLabel("Chữ cần xử lý:", self), holder)
         holder = QHBoxLayout()
         self.speed = combo(holder, ["Quét mỗi 5 khung", "Quét từng khung", "Quét mỗi 10 khung", "Bám hai chiều"],
                            "Áp dụng cho nút Quét chữ. Bám hai chiều đọc chữ mỗi 6 khung rồi dò tới và lui giữa các mốc. "
@@ -290,17 +310,20 @@ class DynamicTextInterface(QWidget):
         self.corner = CheckBox("Bỏ qua góc trên trái",self)
         self.corner.setChecked(True)
         self.corner.setToolTip("Bỏ qua chữ mới nhận diện trong vùng thường có logo. Áp dụng cả khi chọn Chữ Trung.")
-        b.addWidget(self.corner)
+        fine.addWidget(self.corner)
         self.stabilize = CheckBox("Ổn định nền",self)
         self.stabilize.setToolTip("Khi xuất, so sánh khung trước và sau để giảm nháy trong vùng chữ trên nền đã xóa. Xem trước một khung không áp dụng bộ lọc này.")
-        b.addWidget(self.stabilize)
+        fine.addWidget(self.stabilize)
+        b.addWidget(Fold("Tinh chỉnh", fine_tuning, self))
         self.note = CaptionLabel("", self)
         self.note.setWordWrap(True)
         b.addWidget(self.note)
 
+        # Danh sách chỉ hiện khi đã có chữ, phần sửa chỉ hiện khi đang chọn dòng
+        self.list_box, listing = group(b)
         self.count = BodyLabel("Chưa có cụm chữ", self)
         self.count.setWordWrap(True)
-        b.addWidget(self.count)
+        listing.addWidget(self.count)
         self.table = TableWidget(self)
         self.table.setColumnCount(3)
         self.table.setHorizontalHeaderLabels(["Bắt đầu", "Nội dung", "Xử lý"])
@@ -315,13 +338,14 @@ class DynamicTextInterface(QWidget):
         self.table.itemSelectionChanged.connect(self._selection)
         self.table.cellClicked.connect(self._locate)
         self.table.setToolTip("Bấm vào thời gian để đến đầu đoạn. Giữ Ctrl hoặc Shift để chọn nhiều dòng.")
-        b.addWidget(self.table,1)
-        picks = row(b)
+        listing.addWidget(self.table,1)
+        picks = row(listing)
         self.all_btn = button(picks,"Chọn hết",self.table.selectAll)
         self.han_btn = button(picks,"Chọn chữ Trung",self._select_chinese)
         self.han_btn.setToolTip("Chọn các dòng chứa chữ Hán theo tùy chọn bỏ qua góc trên trái. "
                                 "Bỏ qua ký tự đơn dễ nhầm với hình ảnh.")
-        actions = row(b)
+        self.edit_box, edit = group(listing)
+        actions = row(edit)
         self.keep = button(actions,"Giữ",lambda: self._action("keep"))
         self.erase = button(actions,"Xóa",lambda: self._action("erase"))
         self.replace = button(actions,"Việt hóa",lambda: self._action("replace"))
@@ -330,7 +354,7 @@ class DynamicTextInterface(QWidget):
         self.source = LineEdit(self)
         self.source.setPlaceholderText("Chữ gốc · có thể sửa khi nhận diện sai")
         self.source.textEdited.connect(self._source_changed)
-        b.addWidget(self.source)
+        edit.addWidget(self.source)
 
         # Chỉ dùng khi chèn tiếng Việt
         self.translation_box = QWidget(self)
@@ -343,19 +367,24 @@ class DynamicTextInterface(QWidget):
         c.addWidget(self.vi)
         self.translate = button(row(c),"Dịch các dòng đã chọn",self._translate,FluentIcon.LANGUAGE)
         self.translate.setToolTip("Chỉ dịch dòng chưa có bản dịch. Dùng cấu hình đã lưu ở thẻ Dịch phụ đề.")
-        styles = row(c)
+        style_box = QWidget(self)
+        look = QVBoxLayout(style_box)
+        look.setContentsMargins(0, 0, 0, 0)
+        look.setSpacing(8)
+        c.addWidget(Fold("Kiểu chữ", style_box, self))
+        styles = row(look)
         self.style = combo(styles, list(STYLES.values()),
                            "Chỉ chèn chữ, giữ nền cảnh. Dùng dấu | có khoảng trắng hai bên để xuống dòng.")
         self.style.currentIndexChanged.connect(self._graphic_changed)
         self.face = combo(styles, ["Segoe đậm","Segoe thường","Times đậm","Arial hẹp","Consolas","Arial đậm"])
         self.face.currentIndexChanged.connect(self._face_changed)
-        colors = row(c)
+        colors = row(look)
         self.color = combo(colors, ["Chữ trắng", "Chữ đen"])
         self.color.currentIndexChanged.connect(self._style_changed)
         self.ink_btn = button(colors,"Màu",self._ink)
         self.sample_btn = button(colors,"Lấy màu",self._sample)
         self.sample_btn.setToolTip("Ước lượng màu nét chữ ở khung hiện tại. Dùng video gốc khi nền đã sạch.")
-        marks = row(c)
+        marks = row(look)
         self.outline = CheckBox("Viền chữ",self)
         self.outline.clicked.connect(self._outline_changed)
         marks.addWidget(self.outline)
@@ -364,18 +393,17 @@ class DynamicTextInterface(QWidget):
         self.touchup.clicked.connect(self._touchup)
         marks.addWidget(self.touchup)
         marks.addStretch()
-        backs = row(c)
+        backs = row(listing)
         self.backdrop = button(backs,"Dùng nền đã xóa",self._backdrop,FluentIcon.VIDEO)
         self.backdrop.setToolTip("Mở video đã xóa cùng thời lượng và kích thước, giữ lại vị trí và bản dịch.")
         self.use_output = button(backs, "Dùng kết quả xóa", self._use_output)
         self.use_output.hide()
-        b.addWidget(self.translation_box)
+        edit.addWidget(self.translation_box)
+        b.addStretch(1)
 
         # Các lệnh chính
         self.commands = QWidget(self)
         main = QHBoxLayout(self.commands)
-        self.draw = button(main, "Khoanh thêm", self._drawing, FluentIcon.ADD)
-        self.draw.setToolTip("Tự khoanh vùng chữ mà bước quét bỏ sót")
         self.preview = button(main, "Xem kết quả", self._preview, FluentIcon.VIEW)
 
         self.status = BodyLabel("Chọn video rồi bấm Chạy, hoặc quét chữ để xem lại từng dòng trước.", self)
@@ -393,6 +421,7 @@ class DynamicTextInterface(QWidget):
         if not on and self._model()=="overlay":
             self._restore_backdrop()
         self.translation_box.setVisible(on)
+        self.backdrop.setVisible(on)
         self.replace.setVisible(on)
         self._mode_changed()
 
@@ -424,6 +453,11 @@ class DynamicTextInterface(QWidget):
             widget.setEnabled(idle)
         for widget in (self.slider,self.canvas,self.draw,self.scan_btn,self.corner,self.review_btn):
             widget.setEnabled(loaded)
+        self.list_box.setVisible(bool(self.tracks))
+        self.edit_box.setVisible(bool(rows))
+        for widget in (self.prev,self.next,self.hint,self.span,self.clock):
+            widget.setVisible(bool(self.tracks))
+        self.note.setVisible(not self.tracks or self._model()=="overlay")
         self.prev.setEnabled(loaded and self.index > 0)
         self.next.setEnabled(loaded and self.index < self.total-1)
         self.table.setEnabled(loaded)
@@ -432,7 +466,7 @@ class DynamicTextInterface(QWidget):
         self.all_btn.setEnabled(loaded and bool(self.tracks))
         self.han_btn.setEnabled(loaded and bool(self.tracks))
         self.backdrop.setEnabled(loaded and bool(self.tracks))
-        self.use_output.setVisible(bool(self.queue_output and self.queue_output != self.path))
+        self.use_output.setVisible(bool(self.translating and self.queue_output and self.queue_output != self.path))
         self.use_output.setEnabled(loaded and bool(self.tracks))
         self.use_output.setToolTip(str(self.queue_output) if self.tracks else "Quét chữ trên video gốc trước khi đổi nền.")
         overlay = self._model()=="overlay"

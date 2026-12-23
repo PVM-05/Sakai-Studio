@@ -129,7 +129,8 @@ from qfluentwidgets import (
 
 )
 
-from src.desktop.ui.component.design import ROW_REVIEW, ROW_UNASSIGNED, PAGE_MARGINS, PAGE_SPACING, PageHeader, set_tone, style_step, tone_color
+from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ROW_REVIEW, ROW_UNASSIGNED, MoreButton, PageHeader,
+                                             set_tone, show_when_enabled, style_step, tone_color)
 from src.core.config import config, app_config, BASE_DIR
 
 from src.core.tools.folder_memory import FolderMemoryDialog
@@ -1294,7 +1295,9 @@ class OmniVoiceInterface(ScrollArea):
         self.btn_cancel_task.setEnabled(False)
         self.btn_free_vram = PushButton(FluentIcon.BROOM, "Giải phóng card đồ họa", header)
         self.btn_free_vram.setToolTip("Gỡ mô hình khỏi bộ nhớ card đồ họa khi cần chạy việc khác")
-        header.add(self.btn_free_vram, self.btn_cancel_task)
+        self.more_button = MoreButton("Thêm", (self.btn_free_vram,), header)
+        header.add(self.more_button, self.btn_cancel_task)
+        show_when_enabled(self.btn_cancel_task)
         root_layout.addWidget(header)
 
         # Năm bước theo thứ tự. Bước đang mở được tô màu, bước đã xong đổi màu chữ.
@@ -2103,6 +2106,7 @@ class OmniVoiceInterface(ScrollArea):
 
         sub_top_row.addWidget(self.combo_sub_tag)
         sub_top_row.addWidget(self.btn_insert_tag_to_sub)
+        show_when_enabled(self.btn_insert_tag_to_sub, self.combo_sub_tag)
         sub_top_row.addWidget(self.btn_export_subtitles)
 
         sub_layout.addLayout(sub_top_row)
@@ -2124,14 +2128,13 @@ class OmniVoiceInterface(ScrollArea):
         self.btn_batch_lock.setIcon(FluentIcon.PIN)
         self.btn_batch_lock.setToolTip("Đánh dấu khóa cho tất cả các câu đang chọn để bảo vệ không bị ghi đè")
         self.btn_batch_lock.clicked.connect(lambda: self._batch_set_locked_state(True))
-        batch_row.addWidget(self.btn_batch_lock)
 
         self.btn_batch_unlock = PushButton("Mở khóa câu", sub_page_card)
         self.btn_batch_unlock.setIcon(FluentIcon.SYNC)
         self.btn_batch_unlock.setToolTip("Mở khóa các câu đang chọn để cho phép nhận diện lại tự động")
         self.btn_batch_unlock.clicked.connect(lambda: self._batch_set_locked_state(False))
-        batch_row.addWidget(self.btn_batch_unlock)
         batch_row.addWidget(self.btn_preview_selected_row)
+        batch_row.addWidget(MoreButton("Khóa", (self.btn_batch_lock, self.btn_batch_unlock), sub_page_card))
 
         batch_row.addStretch(1)
         sub_layout.addLayout(batch_row)
@@ -2364,9 +2367,7 @@ class OmniVoiceInterface(ScrollArea):
 
         param_grid.addWidget(self.spin_speed, 0, 1)
 
-        param_grid.addWidget(BodyLabel("Thời lượng cố định theo giây:", audio_card), 0, 2)
-
-        self.spin_duration = DoubleSpinBox(audio_card)
+        self.spin_duration = DoubleSpinBox(self.page_step_3)
 
         self.spin_duration.setRange(0.0, 120.0)
 
@@ -2374,9 +2375,7 @@ class OmniVoiceInterface(ScrollArea):
 
         self.spin_duration.setValue(0.0)
 
-        param_grid.addWidget(self.spin_duration, 0, 3)
-
-        param_grid.addWidget(BodyLabel("Âm lượng video gốc:", audio_card), 1, 0)
+        param_grid.addWidget(BodyLabel("Âm lượng video gốc:", audio_card), 0, 2)
 
         self.spin_duck_vol = DoubleSpinBox(audio_card)
 
@@ -2386,9 +2385,9 @@ class OmniVoiceInterface(ScrollArea):
 
         self.spin_duck_vol.setValue(0.15)
 
-        param_grid.addWidget(self.spin_duck_vol, 1, 1)
+        param_grid.addWidget(self.spin_duck_vol, 0, 3)
 
-        param_grid.addWidget(BodyLabel("Chế độ hòa trộn nhạc nền:", audio_card), 1, 2)
+        param_grid.addWidget(BodyLabel("Nhạc nền:", audio_card), 1, 0)
 
         self.combo_ducking_mode = ComboBox(audio_card)
 
@@ -2400,7 +2399,7 @@ class OmniVoiceInterface(ScrollArea):
 
         ])
 
-        param_grid.addWidget(self.combo_ducking_mode, 1, 3)
+        param_grid.addWidget(self.combo_ducking_mode, 1, 1, 1, 3)
 
         audio_layout.addLayout(param_grid)
 
@@ -2412,39 +2411,38 @@ class OmniVoiceInterface(ScrollArea):
 
         self.chk_sync_sub_duration.setChecked(True)
 
-        chk_grid.addWidget(self.chk_sync_sub_duration, 0, 0)
+        audio_layout.addWidget(self.chk_sync_sub_duration)
 
         self.chk_denoise = CheckBox("Khử nhiễu giọng đọc đầu ra", audio_card)
 
         self.chk_denoise.setChecked(True)
 
-        chk_grid.addWidget(self.chk_denoise, 0, 1)
+        chk_grid.addWidget(self.chk_denoise, 0, 0)
 
         self.chk_preprocess_prompt = CheckBox("Tiền xử lý cắt khoảng lặng giọng mẫu", audio_card)
 
         self.chk_preprocess_prompt.setChecked(True)
 
-        chk_grid.addWidget(self.chk_preprocess_prompt, 1, 0)
+        chk_grid.addWidget(self.chk_preprocess_prompt, 0, 1)
 
         self.chk_postprocess_output = CheckBox("Hậu xử lý làm mượt âm thanh đầu ra", audio_card)
 
         self.chk_postprocess_output.setChecked(True)
 
-        chk_grid.addWidget(self.chk_postprocess_output, 1, 1)
+        chk_grid.addWidget(self.chk_postprocess_output, 1, 0)
 
         self.chk_normalize_text = CheckBox("Chuẩn hóa chữ số và ngày tháng thành chữ", audio_card)
 
         self.chk_normalize_text.setChecked(True)
 
-        chk_grid.addWidget(self.chk_normalize_text, 2, 0)
+        chk_grid.addWidget(self.chk_normalize_text, 1, 1)
 
         self.chk_flashinfer = CheckBox("Tăng tốc phần cứng FlashInfer trên card đồ họa", audio_card)
 
         self.chk_flashinfer.setChecked(False)
 
-        chk_grid.addWidget(self.chk_flashinfer, 2, 1)
+        chk_grid.addWidget(self.chk_flashinfer, 2, 0)
 
-        audio_layout.addLayout(chk_grid)
 
         p3_layout.addWidget(audio_card)
 
@@ -2457,7 +2455,7 @@ class OmniVoiceInterface(ScrollArea):
         adv_layout.setSpacing(8)
 
         adv_header_row = QHBoxLayout()
-        adv_header_row.addWidget(StrongBodyLabel("Phần cứng và tham số nâng cao", adv_card))
+        adv_header_row.addWidget(StrongBodyLabel("Tinh chỉnh âm thanh và phần cứng", adv_card))
         adv_header_row.addStretch(1)
 
         self.btn_reset_adv_defaults = PushButton("Đặt lại mặc định", adv_card)
@@ -2465,10 +2463,11 @@ class OmniVoiceInterface(ScrollArea):
         self.btn_reset_adv_defaults.setToolTip("Khôi phục toàn bộ tham số kỹ thuật khuếch tán và chia đoạn về giá trị mặc định tối ưu")
         self.btn_reset_adv_defaults.clicked.connect(self._reset_advanced_parameters_to_default)
 
-        self.btn_toggle_adv = PushButton("Ẩn hoặc hiện", adv_card)
+        self.btn_toggle_adv = PushButton("Mở", adv_card)
         self.btn_toggle_adv.setIcon(FluentIcon.CHEVRON_RIGHT)
 
         adv_header_row.addWidget(self.btn_reset_adv_defaults)
+        self.btn_reset_adv_defaults.hide()
         adv_header_row.addWidget(self.btn_toggle_adv)
         adv_layout.addLayout(adv_header_row)
 
@@ -2503,6 +2502,7 @@ class OmniVoiceInterface(ScrollArea):
 
         hw_row.addWidget(self.combo_hardware_selector, 1)
 
+        adv_content_layout.addLayout(chk_grid)
         adv_content_layout.addLayout(hw_row)
 
         diff_grid = QGridLayout()
@@ -2627,6 +2627,9 @@ class OmniVoiceInterface(ScrollArea):
 
         diff_grid.addWidget(self.spin_fade_dur, 4, 3)
 
+        diff_grid.addWidget(BodyLabel("Thời lượng cố định theo giây:", self.adv_content_widget), 5, 0)
+        diff_grid.addWidget(self.spin_duration, 5, 1)
+
         adv_content_layout.addLayout(diff_grid)
 
         adv_layout.addWidget(self.adv_content_widget)
@@ -2666,7 +2669,7 @@ class OmniVoiceInterface(ScrollArea):
 
         qc_row = QHBoxLayout()
 
-        self.btn_run_qc = PrimaryPushButton("Kiểm tra chất lượng trước xuất", qc_card)
+        self.btn_run_qc = PushButton("Kiểm tra chất lượng trước xuất", qc_card)
 
         self.btn_run_qc.setIcon(FluentIcon.ACCEPT)
 
@@ -5062,7 +5065,9 @@ class OmniVoiceInterface(ScrollArea):
 
         vis = not self.adv_content_widget.isVisible()
         self.adv_content_widget.setVisible(vis)
+        self.btn_reset_adv_defaults.setVisible(vis)
         if hasattr(self, "btn_toggle_adv"):
+            self.btn_toggle_adv.setText("Thu gọn" if vis else "Mở")
             self.btn_toggle_adv.setIcon(FluentIcon.CHEVRON_DOWN_MED if vis else FluentIcon.CHEVRON_RIGHT_MED)
 
     def _reset_advanced_parameters_to_default(self):

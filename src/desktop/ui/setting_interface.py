@@ -8,10 +8,11 @@ from qfluentwidgets import (FluentWindow, PushButton, Slider, ProgressBar, Plain
                           PushSettingCard, PrimaryPushSettingCard, OptionsSettingCard,
                           FolderListSettingCard, HyperlinkCard, ColorSettingCard, 
                           CustomColorSettingCard, SettingCard, ComboBox, SwitchButton, 
-                          BodyLabel, StrongBodyLabel, CaptionLabel, FlowLayout, TransparentPushButton,
+                          BodyLabel, StrongBodyLabel, CaptionLabel, TransparentPushButton,
                           TransparentTogglePushButton)
 from PySide6.QtCore import Qt
 from src.core.config import config, tr, HARDWARD_ACCELERATION_OPTION
+from src.desktop.ui.component.design import Fold, MoreToolButton, ToolFlow
 from src.core.tools.constant import InpaintMode, SubtitleDetectMode
 
 
@@ -55,12 +56,23 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         ai_title = StrongBodyLabel("Nhận diện và xóa chữ", parent)
         ai_title.setWordWrap(True)
         ai_layout.addWidget(ai_title)
-        
-        ai_form = QtWidgets.QFormLayout()
-        ai_form.setContentsMargins(0, 0, 0, 0)
-        ai_form.setFieldGrowthPolicy(QtWidgets.QFormLayout.ExpandingFieldsGrow)
-        ai_form.setSpacing(12)
-        ai_layout.addLayout(ai_form)
+
+        def create_form(holder=None):
+            form = QtWidgets.QFormLayout(holder)
+            form.setContentsMargins(0, 0, 0, 0)
+            form.setFieldGrowthPolicy(QtWidgets.QFormLayout.ExpandingFieldsGrow)
+            form.setSpacing(12)
+            return form
+
+        # Hai lựa chọn ai cũng cần hiện sẵn, phần còn lại nằm trong mục Tinh chỉnh
+        basic_form = create_form()
+        ai_layout.addLayout(basic_form)
+        fine_tuning = QtWidgets.QWidget(ai_card)
+        fine_layout = QtWidgets.QVBoxLayout(fine_tuning)
+        fine_layout.setContentsMargins(0, 0, 0, 0)
+        fine_layout.setSpacing(12)
+        ai_form = create_form()
+        fine_layout.addLayout(ai_form)
 
         # Bộ cấu hình mẫu nhanh
         self.preset_combo = ComboBox(parent)
@@ -75,7 +87,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         self.preset_combo.setCurrentIndex(0)
         self.preset_combo.currentIndexChanged.connect(self._apply_quality_preset)
         self.preset_combo.setToolTip("Áp dụng nhanh bộ thông số tối ưu cho từng loại video")
-        ai_form.addRow(create_label("Bộ cấu hình mẫu:"), self.preset_combo)
+        basic_form.addRow(create_label("Loại video:"), self.preset_combo)
 
         # Inpaint Mode
         self.inpaint_combo = ComboBox(parent)
@@ -108,7 +120,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         self.ocr_language_combo.setCurrentIndex(get_idx(config.ocrLanguage.value, config.ocrLanguage.validator.options))
         self.ocr_language_combo.currentIndexChanged.connect(lambda idx: config.set(config.ocrLanguage, list(config.ocrLanguage.validator.options)[idx]))
         config.ocrLanguage.valueChanged.connect(lambda val: _set_combo_index_silent(self.ocr_language_combo, get_idx(val, config.ocrLanguage.validator.options)))
-        ai_form.addRow(create_label("Ngôn ngữ chữ:"), self.ocr_language_combo)
+        basic_form.addRow(create_label("Ngôn ngữ chữ:"), self.ocr_language_combo)
 
         # OCR Speed
         self.ocr_mode_combo = ComboBox(parent)
@@ -130,16 +142,10 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         self.sam2_switch.setToolTip("Sử dụng mô hình phân đoạn thông minh để cắt mặt nạ ôm sát viền đối tượng, giảm vùng xóa thừa")
         ai_form.addRow(create_label("Tinh chỉnh bằng SAM 2:"), self.sam2_switch)
 
-        self.addWidget(ai_card)
-
         # ==========================================
         # Khối 2: Tùy chỉnh Mặt nạ
         # ==========================================
-        mask_card = CardWidget(parent)
-        mask_layout = QtWidgets.QVBoxLayout(mask_card)
-        mask_layout.setContentsMargins(16, 16, 16, 16)
-        mask_layout.setSpacing(12)
-        
+        mask_layout = fine_layout
         mask_title = StrongBodyLabel("Vùng xóa", parent)
         mask_title.setWordWrap(True)
         mask_layout.addWidget(mask_title)
@@ -227,7 +233,9 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         fade_padding_layout.addWidget(self.fade_padding_label)
         mask_form.addRow(create_label("Bù trừ khung hình mờ:"), fade_padding_layout)
 
-        self.addWidget(mask_card)
+        self.fine_tuning = Fold("Tinh chỉnh", fine_tuning, ai_card)
+        ai_layout.addWidget(self.fine_tuning)
+        self.addWidget(ai_card)
 
         # ==========================================
         # Khối 3: Công cụ và Tương tác
@@ -237,10 +245,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         tools_layout = QtWidgets.QVBoxLayout(self.tools_card)
         tools_layout.setContentsMargins(10, 6, 10, 8)
         tools_layout.setSpacing(4)
-        self.tools_flow = FlowLayout()
-        self.tools_flow.setContentsMargins(0, 0, 0, 0)
-        self.tools_flow.setHorizontalSpacing(4)
-        self.tools_flow.setVerticalSpacing(4)
+        self.tools_flow = ToolFlow()
         tools_layout.addLayout(self.tools_flow)
 
         def add_tool(text, icon, tip, checkable=False):
@@ -262,6 +267,11 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         self.ab_start_btn = add_tool("Điểm đầu", FluentIcon.FLAG, "Chỉ xử lý từ khung hình này. Phím tắt [")
         self.ab_end_btn = add_tool("Điểm cuối", FluentIcon.CHECKBOX, "Chỉ xử lý đến khung hình này. Phím tắt ]")
         self.ab_clear_btn = add_tool("Bỏ đoạn", FluentIcon.CANCEL, "Bỏ mọi đoạn đã đặt và xử lý toàn bộ video")
+
+        self.more_tools = MoreToolButton("Công cụ khác", (
+            self.brush_mode_btn, self.clear_brush_btn, self.red_mask_btn, self.moving_subtitle_card,
+            self.ab_start_btn, self.ab_end_btn, self.ab_clear_btn), self.tools_card)
+        self.tools_flow.addWidget(self.more_tools)
 
         status_row = QtWidgets.QHBoxLayout()
         self.tool_mode_status_label = CaptionLabel("Chế độ: Khoanh hộp vùng xóa", self.tools_card)
@@ -287,7 +297,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         if hasattr(self.open_advanced_card, 'contentLabel'):
             self.open_advanced_card.contentLabel.setWordWrap(True)
         self.open_advanced_card.clicked.connect(self._on_open_advanced_settings)
-        self.addWidget(self.open_advanced_card)
+        self.open_advanced_card.hide()  # Cài đặt nâng cao đã có ở thanh bên
 
         self.addStretch(1)
 

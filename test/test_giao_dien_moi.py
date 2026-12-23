@@ -12,12 +12,15 @@ from PySide6.QtWidgets import QApplication
 from qfluentwidgets import SettingCard, Theme, setTheme
 
 from src.desktop.main import MainWindow
+from src.desktop.ui.home_interface import HomeInterface
 from src.desktop.ui.tools_interface import TOOLS
 
 
 @pytest.fixture(scope="module")
 def window():
     QApplication.instance() or QApplication([])
+    recovery = HomeInterface._check_session_recovery
+    HomeInterface._check_session_recovery = lambda self: None  # Hộp hỏi khôi phục phiên cũ sẽ chặn kiểm thử
     view = MainWindow()
     view.showNormal()
     view.resize(960, 600)
@@ -25,6 +28,7 @@ def window():
     yield view
     setTheme(Theme.AUTO)
     view.close()
+    HomeInterface._check_session_recovery = recovery
 
 
 def test_each_tool_opens_from_sidebar_and_stays_marked(window):
@@ -107,3 +111,44 @@ def test_unassigned_lines_do_not_fill_the_casting_progress():
     assert (bar.ratio_high, bar.ratio_unassigned) == (0.25, 0.75)
     assert "3 câu chưa xác định" in bar.lbl_details.text()
     bar.close()
+
+
+def test_rare_actions_live_in_menus_and_still_work(window):
+    window.open_tool(3)
+    home = window.toolsInterface.homeInterface
+    settings = home.setting_interface
+    assert settings.brush_mode_btn.isHidden() and home.btn_save_config.isHidden()
+    texts = [action.text() for action in settings.more_tools.build_menu().actions()]
+    assert texts == [button.text() for button in settings.more_tools.sources]
+    log = next(a for a in home.more_button.build_menu().actions() if a.text() == "Xem nhật ký")
+    log.trigger()
+    assert not home.log_panel.isHidden()
+    next(a for a in home.more_button.build_menu().actions() if a.text() == "Thu gọn nhật ký").trigger()
+    assert home.log_panel.isHidden()
+
+
+def test_fine_tuning_starts_closed_and_fits_when_open(window):
+    window.resize(960, 600)
+    window.open_tool(3)
+    home = window.toolsInterface.homeInterface
+    fold = home.setting_interface.fine_tuning
+    assert not home.setting_interface.inpaint_combo.isVisible()
+    fold.button.click()
+    QTest.qWait(200)
+    assert home.setting_interface.inpaint_combo.isVisible()
+    assert home.settings_container.minimumSizeHint().width() <= home.settings_scroll.viewport().width()
+    fold.button.click()
+
+
+def test_dubbing_options_appear_only_when_usable(window):
+    page = window.mmoSettingInterface
+    window.switchTo(page)
+    page.enableTTSCard.setChecked(False)
+    assert page.ttsModeCard.isHidden() and page.cloneGroup.isHidden() and page.advancedTTSGroup.isHidden()
+    page.enableTTSCard.setChecked(True)
+    assert not page.ttsModeCard.isHidden() and not page.previewCard.isHidden()
+    assert page.advancedTTSGroup.isHidden()
+    page.advancedCard.button.click()
+    assert not page.advancedTTSGroup.isHidden()
+    page.advancedCard.button.click()
+    page.enableTTSCard.setChecked(False)

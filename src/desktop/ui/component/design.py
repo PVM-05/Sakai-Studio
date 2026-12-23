@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 """Bộ thành phần dùng chung cho mọi màn hình: màu, đầu trang, thanh tác vụ, ô chọn và thẻ cài đặt."""
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer, QTranslator
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer, QTranslator, Slot
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
-from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, SettingCard, SettingCardGroup, SubtitleLabel, ThemeColor,
-                            isDarkTheme, setCustomStyleSheet, setFont)
+from qfluentwidgets import (Action, BodyLabel, CaptionLabel, CardWidget, CheckableMenu, DropDownPushButton, FlowLayout,
+                            FluentIcon, SettingCard, SettingCardGroup, SubtitleLabel, ThemeColor,
+                            TransparentDropDownPushButton, TransparentPushButton, isDarkTheme, setCustomStyleSheet,
+                            setFont)
 
 ACCENT = "#0E7C86"          # Màu nhấn của nút chính, thẻ đang chọn và tiến trình
 SUBTITLE_YELLOW = "#FFD84D"  # Vàng phụ đề, chỉ dùng trên khung video
@@ -151,6 +153,126 @@ class Field(QWidget):
     def setContent(self, text):
         self.contentLabel.setText(text)
         self.contentLabel.setVisible(bool(text))
+
+
+class Fold(QWidget):
+    """Mục thu gọn cho tùy chọn ít dùng. Mặc định đóng để màn hình chỉ còn việc chính."""
+
+    def __init__(self, title, content, parent=None):
+        super().__init__(parent)
+        self.content = content
+        body = QVBoxLayout(self)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(6)
+        self.button = TransparentPushButton(title, self)
+        self.button.clicked.connect(lambda: self.set_open(self.content.isHidden()))
+        body.addWidget(self.button, 0, Qt.AlignLeft)
+        body.addWidget(content)
+        self.set_open(False)
+
+    def set_open(self, on):
+        self.content.setVisible(on)
+        self.button.setIcon(FluentIcon.CHEVRON_DOWN_MED if on else FluentIcon.CHEVRON_RIGHT_MED)
+
+
+class ToolFlow(FlowLayout):
+    """Hàng công cụ tự xuống dòng và không chừa chỗ cho nút đang ẩn."""
+
+    def __init__(self, spacing=4):
+        super().__init__()
+        self.setContentsMargins(0, 0, 0, 0)
+        self.setHorizontalSpacing(spacing)
+        self.setVerticalSpacing(spacing)
+
+    def _doLayout(self, rect, move):
+        items = self._items
+        self._items = [item for item in items if not item.widget().isHidden()]
+        try:
+            return super()._doLayout(rect, move)
+        finally:
+            self._items = items
+
+
+class _MoreActions:
+    """Gom các nút ít dùng vào một nút thả xuống.
+
+    Nút gốc vẫn giữ chữ, trạng thái khóa và tín hiệu, chỉ không chiếm chỗ trên màn hình.
+    """
+
+    def set_sources(self, buttons):
+        self.sources = list(buttons)
+        for button in self.sources:
+            button.hide()
+
+    def build_menu(self):
+        menu = CheckableMenu(parent=self)
+        for source in self.sources:
+            action = Action(source.icon(), source.text())
+            action.setToolTip(source.toolTip())
+            action.setEnabled(source.isEnabled())
+            action.setCheckable(source.isCheckable())
+            action.setChecked(source.isChecked())
+            action.triggered.connect(source.click)
+            menu.addAction(action)
+        return menu
+
+    def _showMenu(self):
+        # Dựng lại mỗi lần mở để chữ, dấu chọn và trạng thái khóa luôn đúng
+        if self.menu():
+            self.menu().deleteLater()
+        self.setMenu(self.build_menu())
+        super()._showMenu()
+
+
+class MoreButton(_MoreActions, DropDownPushButton):
+    def __init__(self, title, buttons, parent):
+        super().__init__(parent)
+        self.setText(title)
+        self.set_sources(buttons)
+
+
+class MoreToolButton(_MoreActions, TransparentDropDownPushButton):
+    def __init__(self, title, buttons, parent):
+        super().__init__(parent)
+        self.setText(title)
+        self.set_sources(buttons)
+
+
+class _HideDisabled(QObject):
+    def eventFilter(self, widget, event):
+        if event.type() == QEvent.EnabledChange:
+            for each in (widget, *self.partners):
+                each.setVisible(widget.isEnabled())
+        return False
+
+
+def show_when_enabled(widget, *partners):
+    """Chỉ hiện nút khi dùng được, để màn hình trống không đầy nút mờ."""
+    widget._hide_disabled = _HideDisabled(widget)
+    widget._hide_disabled.partners = partners
+    widget.installEventFilter(widget._hide_disabled)
+    for each in (widget, *partners):
+        each.setVisible(widget.isEnabled())
+
+
+class _RowWatcher(QObject):
+    """Là con của khối danh sách nên tự ngắt tín hiệu khi khối đó bị xóa."""
+
+    def __init__(self, widget, model, minimum):
+        super().__init__(widget)
+        self.model, self.minimum = model, minimum
+        for signal in (model.rowsInserted, model.rowsRemoved, model.modelReset):
+            signal.connect(self.sync)
+        self.sync()
+
+    @Slot()
+    def sync(self, *_):
+        self.parent().setVisible(self.model.rowCount() >= self.minimum)
+
+
+def show_with_rows(widget, table, minimum=1):
+    """Chỉ hiện khối danh sách khi bảng có đủ số dòng."""
+    _RowWatcher(widget, table.model(), minimum)
 
 
 class _CardFitter(QObject):

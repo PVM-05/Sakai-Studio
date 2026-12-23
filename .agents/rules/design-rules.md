@@ -34,3 +34,5 @@ Tài liệu này quy định các tiêu chuẩn bắt buộc về thiết kế g
 - Mỗi màn hình có đầu trang gồm tên việc, một dòng hướng dẫn và các nút chọn nguồn ở bên phải. Video hoặc bảng nằm ở giữa. Thanh tác vụ nằm dưới cùng, nút chính luôn ở góc dưới bên phải.
 - Mỗi màn hình chỉ có một nút chính màu nhấn cho bước tiếp theo. Màu vàng phụ đề chỉ dùng trên khung video.
 - Chữ trên nút, tiêu đề và nhãn chỉ viết hoa chữ đầu câu và tên riêng.
+- Màn hình mở ra chỉ hiện việc chính. Tùy chọn ít dùng nằm trong mục Tinh chỉnh thu gọn, thao tác ít dùng nằm trong nút Thêm hoặc Công cụ khác.
+- Ẩn nút, bảng và thẻ chưa dùng được thay vì để mờ hoặc trống. Giữ nút chính luôn hiện để người dùng biết bước tiếp theo.

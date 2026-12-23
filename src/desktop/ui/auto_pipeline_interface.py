@@ -35,7 +35,8 @@ from qfluentwidgets import (
 from src.core.config import config, tr
 from src.ai_engines.translator import SubtitleTranslator, SubtitleBlock
 from src.core.tools.subtitle_exporter import SubtitleExporter
-from src.desktop.ui.component.design import PAGE_MARGINS, PAGE_SPACING, ActionBar, PageHeader, caption
+from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ActionBar, Field, MoreButton, PageHeader,
+                                             caption, show_when_enabled)
 from src.desktop.ui.component.stepper import StepperWidget
 from src.core.tools.folder_memory import FolderMemoryDialog
 from src.core.tools.common_tools import is_video_file
@@ -1161,7 +1162,17 @@ class AutoPipelineInterface(QWidget):
         self._update_settings_summary()
         self._set_video_queue([])
 
+    def _show_progress(self, on: bool):
+        """Đổi cột phải giữa thiết lập và tiến trình của lượt chạy."""
+        self.progress_page.setVisible(on)
+        self.setup_page.setVisible(not on)
+        self.side_title.setText("Tiến trình" if on else "Thiết lập")
+        self.btn_side.setText("Xem thiết lập" if on else "Xem tiến trình")
+
     def _set_pipeline_busy(self, busy: bool):
+        if busy:
+            self._show_progress(True)
+        self.setup_page.setEnabled(not busy)
         self.setAcceptDrops(not busy)
         self.btn_select_video.setEnabled(not busy)
         self.btn_select_folder.setEnabled(not busy)
@@ -1222,34 +1233,44 @@ class AutoPipelineInterface(QWidget):
         self.btn_view_queue.setEnabled(False)
         self.btn_select_folder = PushButton(FluentIcon.FOLDER, "Chọn thư mục", self)
         self.btn_select_video = PushButton(FluentIcon.VIDEO, "Chọn video", self)
-        header.add(self.btn_nav_ytdlp, self.btn_view_queue, self.btn_select_folder, self.btn_select_video)
+        self.more_button = MoreButton("Thêm", (self.btn_select_folder, self.btn_nav_ytdlp), self)
+        header.add(self.btn_view_queue, self.more_button, self.btn_select_video)
+        show_when_enabled(self.btn_view_queue)
         main_layout.addWidget(header)
 
-        # Hai thẻ tóm tắt thiết lập đang dùng, bấm Sửa để sang đúng công cụ
+        # Trước khi chạy, cột phải là thiết lập. Khi chạy, cột này đổi thành tiến trình.
         self.lbl_summary_translate = caption(parent=self)
         self.btn_nav_translate = TransparentPushButton(FluentIcon.EDIT, "Sửa", self)
         self.lbl_summary_remover = caption(parent=self)
         self.btn_nav_remover = TransparentPushButton(FluentIcon.EDIT, "Sửa", self)
         self.style_combo = ComboBox(self)
         self.style_combo.addItems(["TikTok Vàng Nổi Bật", "Phụ Đề Trắng Viền Đen"])
-        self.style_combo.setToolTip("Kiểu chữ của phụ đề mới")
-        summary_row = QHBoxLayout()
-        summary_row.setSpacing(PAGE_SPACING)
-        for name, summary, extra in (
-                ("Nhận diện và dịch", self.lbl_summary_translate, (self.btn_nav_translate,)),
-                ("Xóa và ghép phụ đề", self.lbl_summary_remover, (self.style_combo, self.btn_nav_remover))):
-            card = CardWidget(self)
-            row = QHBoxLayout(card)
-            row.setContentsMargins(14, 8, 8, 8)
+        self.conflict_mode_combo = ComboBox(self)
+        self.conflict_mode_combo.addItems([
+            "Tự đổi tên",
+            "Dừng và cảnh báo",
+            "Bỏ qua video đó",
+            "Ghi đè tệp cũ",
+        ])
+        self.pause_review_checkbox = CheckBox("Duyệt phụ đề trước khi ghép", self)
+        self.setup_page = QWidget(self)
+        setup = QVBoxLayout(self.setup_page)
+        setup.setContentsMargins(0, 0, 0, 0)
+        setup.setSpacing(PAGE_SPACING)
+        for name, summary, edit in (("Nhận diện và dịch", self.lbl_summary_translate, self.btn_nav_translate),
+                                    ("Xóa phụ đề gốc", self.lbl_summary_remover, self.btn_nav_remover)):
+            row = QHBoxLayout()
             text = QVBoxLayout()
             text.setSpacing(2)
-            text.addWidget(StrongBodyLabel(name, card))
+            text.addWidget(StrongBodyLabel(name, self))
             text.addWidget(summary)
             row.addLayout(text, 1)
-            for widget in extra:
-                row.addWidget(widget)
-            summary_row.addWidget(card, len(extra) + 1)
-        main_layout.addLayout(summary_row)
+            row.addWidget(edit)
+            setup.addLayout(row)
+        setup.addWidget(Field("Kiểu phụ đề mới", self.style_combo, parent=self))
+        setup.addWidget(Field("Khi tệp kết quả đã có", self.conflict_mode_combo, parent=self))
+        setup.addWidget(self.pause_review_checkbox)
+        setup.addStretch(1)
 
         # Các hộp chọn đồng bộ trực tiếp với danh sách ngôn ngữ của Tab Dịch Phụ Đề
         self.ocr_lang_combo = ComboBox(self)
@@ -1287,8 +1308,20 @@ class AutoPipelineInterface(QWidget):
         monitor_layout.setContentsMargins(14, 12, 14, 12)
         monitor_layout.setSpacing(6)
 
-        monitor_layout.addWidget(StrongBodyLabel("Tiến trình", self))
+        monitor_title = QHBoxLayout()
+        self.side_title = StrongBodyLabel(self)
+        self.btn_side = TransparentPushButton(self)
+        self.btn_side.clicked.connect(lambda: self._show_progress(self.progress_page.isHidden()))
+        monitor_title.addWidget(self.side_title, 1)
+        monitor_title.addWidget(self.btn_side)
+        monitor_layout.addLayout(monitor_title)
         monitor_layout.addWidget(self.lbl_video_status)
+        monitor_layout.addWidget(self.setup_page, 1)
+        self.progress_page = QWidget(self)
+        progress_layout = QVBoxLayout(self.progress_page)
+        progress_layout.setContentsMargins(0, 0, 0, 0)
+        progress_layout.setSpacing(6)
+        monitor_layout.addWidget(self.progress_page, 1)
 
         steps = [
             "Nhận diện chữ và mốc thời gian",
@@ -1296,14 +1329,15 @@ class AutoPipelineInterface(QWidget):
             "Ghép phụ đề và xuất video",
         ]
         self.stepper_widget = StepperWidget(steps, self)
-        monitor_layout.addWidget(self.stepper_widget)
+        progress_layout.addWidget(self.stepper_widget)
 
         self.log_console = TextEdit(self)
         self.log_console.setReadOnly(True)
         self.log_console.setMinimumHeight(56)
         self.log_console.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         self.log_console.setPlaceholderText("Nhật ký hiện ở đây khi bắt đầu xử lý.")
-        monitor_layout.addWidget(self.log_console, 1)
+        progress_layout.addWidget(self.log_console, 1)
+        self._show_progress(False)
 
         workspace_layout.addWidget(monitor_card, 2)
         main_layout.addLayout(workspace_layout, 1)
@@ -1314,23 +1348,14 @@ class AutoPipelineInterface(QWidget):
         self.progress_bar.setValue(0)
         self.status_label = BodyLabel("Sẵn sàng.", self)
         self.status_label.setWordWrap(True)
-        action_bar.body.insertWidget(0, self.status_label)
-        action_bar.body.insertWidget(1, self.progress_bar)
+        action_bar.body.insertWidget(0, self.progress_bar)
 
-        self.pause_review_checkbox = CheckBox("Duyệt phụ đề trước khi ghép", self)
-        self.conflict_mode_combo = ComboBox(self)
-        self.conflict_mode_combo.addItems([
-            "Tự đổi tên khi trùng đầu ra",
-            "Chặn và cảnh báo khi trùng",
-            "Bỏ qua video đã có đầu ra",
-            "Ghi đè tệp đầu ra cũ",
-        ])
         self.btn_cancel_pipeline = PushButton(FluentIcon.CLOSE, "Hủy tác vụ", self)
         self.btn_cancel_pipeline.setEnabled(False)
         self.btn_run_pipeline = PrimaryPushButton(FluentIcon.PLAY, "Bắt đầu xử lý", self)
-        action_bar.add(self.pause_review_checkbox, self.conflict_mode_combo)
-        action_bar.row.addStretch(1)
+        action_bar.add(self.status_label, stretch=1)
         action_bar.add(self.btn_cancel_pipeline, self.btn_run_pipeline)
+        show_when_enabled(self.btn_cancel_pipeline)
         footer = QVBoxLayout()
         footer.setContentsMargins(left, PAGE_SPACING, right, bottom)
         footer.addWidget(action_bar)
@@ -1526,6 +1551,7 @@ class AutoPipelineInterface(QWidget):
         if first != self.current_video_path or not first or not os.path.isfile(first):
             self._select_video_file_by_path(first)
         self._set_pipeline_busy(False)
+        self._show_progress(False)
         self.stepper_widget.set_current_step(0)
         self.progress_bar.setValue(0)
         self.status_label.setText("Sẵn sàng xử lý" if self.current_video_path else "Chờ video nguồn")

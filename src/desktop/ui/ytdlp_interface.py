@@ -19,7 +19,8 @@ try:
     import yt_dlp
 except ImportError:
     yt_dlp = None
-from src.desktop.ui.component.design import PAGE_MARGINS, PAGE_SPACING, PageHeader, set_tone
+from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, Fold, PageHeader, set_tone,
+                                             show_when_enabled, show_with_rows)
 from src.core.config import config, tr, PROJECT_ROOT
 from src.core.tools.folder_memory import FolderMemoryDialog
 
@@ -654,7 +655,9 @@ class YtdlpInterface(ScrollArea):
                 lbl.setToolTip(name.capitalize())
                 self.platforms_layout.addWidget(lbl)
         self.platforms_layout.addStretch()
-        self.card_layout.addLayout(self.platforms_layout)
+        platforms = QtWidgets.QWidget(self.card)
+        platforms.setLayout(self.platforms_layout)
+        self.card_layout.addWidget(platforms)
 
         # Metadata Card (Thumbnail & Text Details)
         self.meta_card = SimpleCardWidget(self.card)
@@ -891,15 +894,18 @@ class YtdlpInterface(ScrollArea):
         format_column.addWidget(self.format_label)
         format_column.addWidget(self.format_combo)
         self.settings_row_layout.addLayout(format_column, 3)
-        self.settings_row_layout.addWidget(self.container_container, 1)
-        self.settings_row_layout.addWidget(self.audio_format_container, 1)
-        self.settings_row_layout.addWidget(self.threads_container, 1)
+        self.settings_row_layout.addWidget(self.save_dir_container, 3)
         self.card_layout.addLayout(self.settings_row_layout)
-        place_row = QHBoxLayout()
-        place_row.setSpacing(12)
-        place_row.addWidget(self.save_dir_container, 1)
-        place_row.addWidget(self.cookies_container, 1)
-        self.card_layout.addLayout(place_row)
+
+        options = QtWidgets.QWidget(self.card)
+        options_row = QHBoxLayout(options)
+        options_row.setContentsMargins(0, 0, 0, 0)
+        options_row.setSpacing(12)
+        for box, stretch in ((self.container_container, 1), (self.audio_format_container, 1),
+                             (self.threads_container, 1), (self.cookies_container, 2)):
+            options_row.addWidget(box, stretch)
+        self.options = Fold("Tùy chọn tải", options, self.card)
+        self.card_layout.addWidget(self.options)
 
         # Progress elements
         self.progress_layout = QHBoxLayout()
@@ -934,6 +940,8 @@ class YtdlpInterface(ScrollArea):
         self.cancel_btn = PushButton(self.card)
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self.cancel_download)
+        show_when_enabled(self.cancel_btn)
+        show_when_enabled(self.add_queue_btn)
         
         self.open_folder_btn = PushButton(self.card)
         self.open_folder_btn.setIcon(FluentIcon.FOLDER)
@@ -1003,6 +1011,7 @@ class YtdlpInterface(ScrollArea):
         self.queue_card_layout.addLayout(self.queue_title_layout)
         self.queue_card_layout.addWidget(self.queue_table)
         self.main_layout.addWidget(self.queue_card)
+        show_with_rows(self.queue_card, self.queue_table)
 
         # 4. Download History Card
         self.history_card = CardWidget(self.scrollWidget)
@@ -1035,15 +1044,17 @@ class YtdlpInterface(ScrollArea):
         self.history_card_layout.addLayout(self.history_title_layout)
         self.history_card_layout.addWidget(self.history_table)
         self.main_layout.addWidget(self.history_card)
+        show_with_rows(self.history_card, self.history_table)
 
         # 5. Log Console
         self.log_console_label = BodyLabel(self.scrollWidget)
-        self.main_layout.addWidget(self.log_console_label)
 
         self.log_console = PlainTextEdit(self.scrollWidget)
         self.log_console.setReadOnly(True)
         self.log_console.setMinimumHeight(150)
-        self.main_layout.addWidget(self.log_console)
+        self.log_console_label.hide()
+        self.main_layout.addWidget(Fold("Nhật ký tải", self.log_console, self.scrollWidget))
+        self.main_layout.addStretch(1)
 
         # Connect URL input changed signal at the very end to prevent triggering before UI is fully built
         self.url_input.textChanged.connect(self.on_url_changed)

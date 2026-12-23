@@ -4,12 +4,13 @@ import cv2
 import json
 import numpy as np
 from pathlib import Path
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QFileDialog
+from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QFileDialog, QSizePolicy
 from PySide6.QtCore import Slot, Signal, Qt, QThread, QTimer
 from PySide6 import QtWidgets
 from qfluentwidgets import (PushButton, PrimaryPushButton, CardWidget, ComboBox, FluentIcon, HyperlinkButton, InfoBar)
 
-from src.desktop.ui.component.design import PAGE_MARGINS, PAGE_SPACING, ActionBar, Field, PageHeader, caption
+from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ActionBar, Field, MoreButton, PageHeader,
+                                             caption, show_when_enabled, show_with_rows)
 from src.desktop.ui.component.video_display_component import VideoDisplayComponent
 from src.desktop.ui.component.task_list_component import TaskListComponent, TaskStatus, TaskOptions
 from src.core.config import config, tr
@@ -169,6 +170,7 @@ class ExtractorInterface(QWidget):
         self.typo_card.clicked.connect(self._on_open_typo_map)
         settings_layout.addWidget(self.typo_card)
 
+        settings_card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         right_layout.addWidget(settings_card)
 
         # Danh sách tệp video xử lý hàng loạt
@@ -185,11 +187,13 @@ class ExtractorInterface(QWidget):
         self.video_display_component.selections_changed.connect(self._store_areas)
         task_layout.addWidget(self.task_list_component)
         right_layout.addWidget(task_container, 1)
+        show_with_rows(task_container, self.task_list_component.table, 2)
         self.btn_restore = PushButton("Khôi phục hàng đợi trích xuất", self)
         self.btn_restore.setIcon(FluentIcon.HISTORY)
         self.btn_restore.setVisible(self.task_list_component.has_saved_session())
         self.btn_restore.clicked.connect(self._restore_queue)
         right_layout.addWidget(self.btn_restore)
+        right_layout.addStretch(0)
 
         main_layout.addWidget(side)
 
@@ -198,13 +202,15 @@ class ExtractorInterface(QWidget):
         self.btn_save_config = PushButton(FluentIcon.SAVE, "Lưu cài đặt", self)
         self.btn_save_config.setToolTip("Dùng các thiết lập này cho cả màn hình Tự động")
         self.btn_save_config.clicked.connect(self._save_extractor_config)
-        header.add(self.btn_save_config, self.btn_open)
+        self.more_button = MoreButton("Thêm", (self.btn_save_config,), self)
+        header.add(self.more_button, self.btn_open)
 
         self.status_label = caption(READY, self)
         self.btn_add_area = PushButton(FluentIcon.ADD, "Thêm vùng chọn", self)
         self.btn_add_area.clicked.connect(self._add_area)
         self.btn_jump_translate = PushButton(FluentIcon.LANGUAGE, "Dịch phụ đề này", self)
         self.btn_jump_translate.setEnabled(False)
+        show_when_enabled(self.btn_jump_translate)
         self.btn_jump_translate.clicked.connect(self._jump_to_translate)
         self.btn_extract = PrimaryPushButton(FluentIcon.DOCUMENT, "Trích xuất phụ đề", self)
         self.btn_extract.clicked.connect(self._start_extraction)

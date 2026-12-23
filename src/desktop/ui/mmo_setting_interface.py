@@ -330,6 +330,12 @@ class MMOSettingInterface(ScrollArea):
         self.ttsGroup.addSettingCard(self.duckingCard)
         self.ttsGroup.addSettingCard(self.ttsSpeedCard)
         self.ttsGroup.addSettingCard(self.syncDurationCard)
+        self.advancedCard = PushSettingCard(
+            "Hiện", FluentIcon.SETTING, "Tham số chuyên sâu",
+            "Số bước giải mã, khử nhiễu và tăng tốc. Giá trị mặc định phù hợp với hầu hết video.", parent=self.ttsGroup)
+        self.advancedCard.clicked.connect(self._toggle_advanced)
+        self._advanced_open = False
+        self.ttsGroup.addSettingCard(self.advancedCard)
         self.expandLayout.addWidget(self.ttsGroup)
 
         # =====================================================================
@@ -439,7 +445,7 @@ class MMOSettingInterface(ScrollArea):
         # =====================================================================
         # NHÓM 5: THAM SỐ KHUẾCH TÁN CHUYÊN SÂU & NGHE THỬ
         # =====================================================================
-        self.advancedTTSGroup = SettingCardGroup("Tham số giải mã khuếch tán và kiểm thử", self.scrollWidget)
+        self.advancedTTSGroup = SettingCardGroup("Tham số chuyên sâu", self.scrollWidget)
 
         self.numStepCard = RangeSettingCard(
             config.mmoTTSNumStep,
@@ -499,7 +505,7 @@ class MMOSettingInterface(ScrollArea):
             parent=self.advancedTTSGroup,
         )
 
-        self.previewCard = TTSPreviewCard(self.advancedTTSGroup)
+        self.previewCard = TTSPreviewCard(self.ttsGroup)
         self.previewCard.previewRequested.connect(self._run_preview_synthesis)
 
         self.advancedTTSGroup.addSettingCard(self.numStepCard)
@@ -509,7 +515,7 @@ class MMOSettingInterface(ScrollArea):
         self.advancedTTSGroup.addSettingCard(self.postprocessOutputCard)
         self.advancedTTSGroup.addSettingCard(self.normalizeTextCard)
         self.advancedTTSGroup.addSettingCard(self.flashInferCard)
-        self.advancedTTSGroup.addSettingCard(self.previewCard)
+        self.ttsGroup.addSettingCard(self.previewCard)
         self.expandLayout.addWidget(self.advancedTTSGroup)
 
         # Kết nối tín hiệu tự động khóa/mở khóa các công cụ liên quan
@@ -646,9 +652,27 @@ class MMOSettingInterface(ScrollArea):
             self.previewCard,
         ]:
             card.setEnabled(tts_enabled)
+        self.advancedCard.setEnabled(tts_enabled)
+        self._show_usable_cards()
+
+    def _toggle_advanced(self):
+        self._advanced_open = not self._advanced_open
+        self.advancedCard.button.setText("Ẩn" if self._advanced_open else "Hiện")
+        self._show_usable_cards()
+
+    def _show_usable_cards(self):
+        """Ẩn thẻ đang bị khóa để màn hình chỉ còn những gì dùng được với lựa chọn hiện tại."""
+        for group in (self.ttsGroup, self.cloneGroup, self.designGroup, self.advancedTTSGroup):
+            cards = group.findChildren(SettingCard)
+            for card in cards:
+                card.setVisible(card.isEnabledTo(group))
+            group.setVisible(any(not card.isHidden() for card in cards) and
+                             (group is not self.advancedTTSGroup or self._advanced_open))
+            group.adjustSize()
 
     def _on_sync_duration_changed(self, checked: bool):
         self.ttsSpeedCard.setEnabled(self.enableTTSCard.isChecked() and not checked)
+        self._show_usable_cards()
 
     def retranslateUi(self):
         """Cập nhật văn bản khi đổi ngôn ngữ."""

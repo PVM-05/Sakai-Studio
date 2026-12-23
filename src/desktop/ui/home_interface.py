@@ -12,9 +12,10 @@ from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtCore import Slot, QRect, Signal, Qt, QThread, QTimer
 from PySide6 import QtWidgets, QtCore
 from datetime import datetime
-from qfluentwidgets import (PushButton, PrimaryPushButton, CardWidget, TextEdit, FluentIcon, InfoBar, InfoBarPosition, ScrollArea, SubtitleLabel, CaptionLabel, BodyLabel, ProgressBar)
+from qfluentwidgets import (PushButton, PrimaryPushButton, CardWidget, TextEdit, FluentIcon, InfoBar, InfoBarPosition, ScrollArea, SubtitleLabel, CaptionLabel, BodyLabel, ProgressBar, TransparentPushButton)
 from src.desktop.ui.setting_interface import SettingInterface
-from src.desktop.ui.component.design import PAGE_MARGINS, PAGE_SPACING, ActionBar, PageHeader, set_tone
+from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ActionBar, MoreButton, PageHeader, set_tone,
+                                             show_when_enabled, show_with_rows)
 from src.desktop.ui.component.video_display_component import VideoDisplayComponent
 from src.desktop.ui.component.task_list_component import TaskListComponent, TaskStatus, TaskOptions
 from src.desktop.ui.icon.my_fluent_icon import MyFluentIcon
@@ -604,6 +605,7 @@ class HomeInterface(QWidget):
         self.btn_compare_preview.setEnabled(False)
         self.btn_compare_preview.setToolTip("Bật hoặc tắt màn kéo chia đôi so sánh trước và sau khi xem trước")
         self.btn_compare_preview.clicked.connect(self._toggle_compare_preview)
+        show_when_enabled(self.btn_compare_preview)
         summary_row.addWidget(self.btn_compare_preview)
 
         self.btn_open_last_output = PushButton("Mở kết quả", self)
@@ -611,6 +613,7 @@ class HomeInterface(QWidget):
         self.btn_open_last_output.setEnabled(False)
         self.btn_open_last_output.setToolTip("Mở thư mục chứa tệp vừa xuất")
         self.btn_open_last_output.clicked.connect(self._open_last_output_location)
+        show_when_enabled(self.btn_open_last_output)
         summary_row.addWidget(self.btn_open_last_output)
 
         self.btn_toggle_log = PushButton("Xem nhật ký", self)
@@ -618,7 +621,6 @@ class HomeInterface(QWidget):
         self.btn_toggle_log.setCheckable(True)
         self.btn_toggle_log.setChecked(False)
         self.btn_toggle_log.clicked.connect(self._toggle_log_panel)
-        self.header.add(self.btn_toggle_log)
 
         self.progress_detail_widget = QWidget(self)
         progress_detail_layout = QHBoxLayout(self.progress_detail_widget)
@@ -734,17 +736,19 @@ class HomeInterface(QWidget):
         task_list_layout.addWidget(self.task_list_component)
         task_list_container.setLayout(task_list_layout)
         task_list_container.setMinimumHeight(110)
-        right_layout.addWidget(task_list_container, 1)  # 占满剩余空间
+        right_layout.addWidget(task_list_container, 1)
+        show_with_rows(task_list_container, self.task_list_component.table, 2)
         
         self.file_button = PushButton(tr['SubtitleExtractorGUI']['Open'], self)
         self.file_button.setIcon(FluentIcon.FOLDER)
         self.file_button.clicked.connect(self.open_file)
         
-        self.add_area_button = PushButton(tr['Setting']['AddArea'], self)
+        self.add_area_button = TransparentPushButton(tr['Setting']['AddArea'], self)
         self.add_area_button.setIcon(FluentIcon.ADD)
         self.add_area_button.setToolTip(tr['Setting']['AddAreaTooltip'])
         self.add_area_button.clicked.connect(self.add_area_button_clicked)
-        summary_row.addWidget(self.add_area_button)
+        tools = self.setting_interface.tools_flow
+        tools.insertWidget(tools.count() - 1, self.add_area_button)
         
         self.mask_preview_button = PushButton(tr['Setting']['MaskPreview'], self)
         self.mask_preview_button.setIcon(FluentIcon.VIEW)
@@ -771,7 +775,8 @@ class HomeInterface(QWidget):
         self.btn_save_config = PushButton("Lưu cài đặt", self)
         self.btn_save_config.setIcon(FluentIcon.SAVE)
         self.btn_save_config.clicked.connect(self.save_remover_config)
-        self.header.add(self.btn_save_config, self.pause_resume_button, self.file_button)
+        self.more_button = MoreButton("Thêm", (self.btn_toggle_log, self.btn_save_config), self)
+        self.header.add(self.more_button, self.pause_resume_button, self.file_button)
 
 
         # Bảng cài đặt không có thanh cuộn ngang nên cột phải phải đủ rộng cho nội dung

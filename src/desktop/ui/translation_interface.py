@@ -23,7 +23,7 @@ from qfluentwidgets import (
 
 from src.ai_engines.translator import SubtitleTranslator, parse_srt, blocks_to_srt, SubtitleBlock, fetch_accessible_models
 from src.ai_engines.translator import blocks_to_bilingual_srt
-from src.desktop.ui.component.design import PAGE_MARGINS, PAGE_SPACING, ActionBar, Field, PageHeader
+from src.desktop.ui.component.design import PAGE_MARGINS, PAGE_SPACING, ActionBar, Field, PageHeader, caption
 from src.core.tools.folder_memory import FolderMemoryDialog
 
 # File cấu hình lưu API Settings người dùng
@@ -275,6 +275,7 @@ class TranslationInterface(QWidget):
         self._edit_triggers = self.table.editTriggers()
         self._load_saved_api_config()
         self._connect_signals()
+        self._sync_actions()
 
     def _init_ui(self):
         main_layout = QVBoxLayout(self)
@@ -402,7 +403,10 @@ class TranslationInterface(QWidget):
         self.keep_existing.setChecked(True)
         self.keep_existing.setToolTip("Bỏ chọn để dịch lại toàn bộ tệp, kể cả các câu đã sửa tay.")
         filter_layout.addWidget(self.keep_existing)
-        table_layout.addLayout(filter_layout)
+        self.filter_row = QWidget(self)
+        self.filter_row.setLayout(filter_layout)
+        filter_layout.setContentsMargins(0, 0, 0, 0)
+        table_layout.addWidget(self.filter_row)
 
         # Table Widget
         self.table = TableWidget(self)
@@ -416,6 +420,9 @@ class TranslationInterface(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
         table_layout.addWidget(self.table)
+        self.empty_label = caption("Chưa có phụ đề. Bấm Chọn tệp phụ đề hoặc thả tệp SRT, VTT, ASS vào đây.", self)
+        self.empty_label.setAlignment(Qt.AlignCenter)
+        table_layout.addWidget(self.empty_label, 1)
 
         main_layout.addWidget(self.table_card, 1)
 
@@ -485,6 +492,8 @@ class TranslationInterface(QWidget):
         self.src_lang_combo.currentIndexChanged.connect(lambda *_: self._save_api_config(show_toast=False))
         self.tgt_lang_combo.currentIndexChanged.connect(lambda *_: self._save_api_config(show_toast=False))
         self.engine_combo.currentIndexChanged.connect(self._on_engine_changed)
+        self.engine_combo.currentIndexChanged.connect(self._sync_api_button)
+        self._sync_api_button()
         self.engine_combo.currentIndexChanged.connect(lambda *_: self._save_api_config(show_toast=False))
         self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
         self.api_key_edit.textChanged.connect(self._on_api_key_typed)
@@ -788,6 +797,10 @@ class TranslationInterface(QWidget):
         except Exception as e:
             InfoBar.error("Lỗi nạp phụ đề", str(e), parent=self, duration=3500)
 
+    def _sync_api_button(self, *_):
+        """Google Translate không cần khóa nên chỉ hiện nút cấu hình khi dùng mô hình AI."""
+        self.btn_toggle_api.setVisible(self.engine_combo.currentIndex() == 1)
+
     def _sync_actions(self):
         idle = not self._is_translating
         for widget in (self.file_button, self.keep_existing, self.engine_combo, self.src_lang_combo,
@@ -799,7 +812,11 @@ class TranslationInterface(QWidget):
                        self.send_to_tts_button):
             button.setEnabled(idle and bool(self.subtitle_blocks))
             if button is not self.translate_btn:
-                button.setVisible(idle)
+                button.setVisible(idle and bool(self.subtitle_blocks))
+        loaded = bool(self.subtitle_blocks)
+        self.filter_row.setVisible(loaded)
+        self.table.setVisible(loaded)
+        self.empty_label.setVisible(not loaded)
 
     @staticmethod
     def _has_translation(block):

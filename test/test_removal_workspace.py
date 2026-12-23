@@ -72,9 +72,9 @@ def test_goal_switches_parts_without_second_page(space, clips):
     space.goal.setCurrentIndex(rw.ERASE)
     assert editor.canvas.isVisible() and editor.source_path == clips[0]
     assert not home.settings_scroll.isVisible() and home.run_button.isVisible()
-    assert not editor.translation_box.isVisible()
+    assert editor.translation_box.isHidden()
     space.goal.setCurrentIndex(rw.TRANSLATE)
-    assert editor.translation_box.isVisible()
+    assert not editor.translation_box.isHidden()
     space.goal.setCurrentIndex(rw.REGION)
     assert not editor.canvas.isVisible() and home.settings_scroll.isVisible()
 

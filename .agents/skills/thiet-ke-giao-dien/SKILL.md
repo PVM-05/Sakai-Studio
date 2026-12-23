@@ -28,7 +28,7 @@ Quy tắc về chữ, biểu tượng và phạm vi từng thẻ nằm trong `.a
 
 ## 2. Cách làm
 
-1. Tìm thành phần dùng chung trước khi tạo mới. Màn hình mới dùng `PageHeader`, `ActionBar` và `Field` trong `design.py`. Màu chữ trạng thái lấy từ `tone_color` hoặc `set_tone`, không ghi mã màu trực tiếp. Đặt tính năng vào thẻ đang phụ trách việc đó.
+1. Tìm thành phần dùng chung trước khi tạo mới. Màn hình mới dùng `PageHeader`, `ActionBar` và `Field` trong `design.py`. Màu chữ trạng thái lấy từ `tone_color` hoặc `set_tone`, không ghi mã màu trực tiếp. Tùy chọn ít dùng đặt trong `Fold`, thao tác ít dùng đặt trong `MoreButton` hoặc `MoreToolButton`, nút chỉ dùng được khi có dữ liệu thì bọc bằng `show_when_enabled`, danh sách bọc bằng `show_with_rows`. Đặt tính năng vào thẻ đang phụ trách việc đó.
 2. Ưu tiên thành phần của QFluentWidgets và biểu tượng `FluentIcon`.
 3. Chạy việc nặng ở luồng nền. Chỉ cập nhật giao diện qua tín hiệu của Qt.
 4. Xử lý đủ các trạng thái: trống, đang chạy, xong, xong một phần, lỗi và đã hủy.
