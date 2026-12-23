@@ -643,3 +643,49 @@ def test_companion_line_is_erased_not_translated(tmp_path,monkeypatch):
     auto.localize(source,dest,rows,{},Event(),lambda *_:None,draft=draft)
     assert sent==["中国"] and [t.action for t in drawn]==["replace","erase"]
     assert [t.companion for t in jobs.load_draft(draft,source,10)]==[False,True]
+
+
+def test_last_frame_before_a_cut_is_read_so_lost_lettering_is_covered(monkeypatch):
+    from src.core import dynamic_text_auto as auto
+    monkeypatch.setattr(dt,"_motion",lambda *_:{})
+    monkeypatch.setattr(dt,"_linger",lambda *_:0)
+    calls = []
+    def detect(i,frame):
+        calls.append(i)
+        return [("标志",box(20+i))] if i<5 else []
+    tracks = auto._scan([scene()]*5+[255-scene()]*2,detect,0,7,Event(),lambda *_:None)
+    assert 4 in calls
+    assert max(t.end for t in tracks)==4
+
+
+def test_fading_caption_is_covered_before_ocr_can_read_it(monkeypatch):
+    monkeypatch.setattr(dt,"_motion",lambda *_:{})
+    plain = np.full((112,270,3),60,np.uint8)
+    lettered = plain.copy()
+    cv2.putText(lettered,"ABC",(34,52),0,.8,(255,255,255),2)
+    frames = [cv2.addWeighted(lettered,a,plain,1-a,0) for a in (0,0,.1,.3,.6,.9,1)]
+    tracks = dt.scan_motion(frames,lambda i,f:[("中国",box())] if i==6 else [],count=7)
+    assert [(t.start,t.end) for t in tracks]==[(2,6)]
+
+
+def test_gap_between_different_readings_of_one_sign_is_covered():
+    from src.core import dynamic_text_auto as auto
+    def pair(text):
+        return [dt.Track("100000马克",{0:box(),10:box()}),dt.Track(text,{14:box(24),20:box(24)})]
+    a,b = auto._close_gaps(pair("50000马克"),set())
+    assert (a.end,b.start)==(12,13) and (a.text,b.text)==("100000马克","50000马克")
+    a,b = auto._close_gaps(pair("50000马克"),{12})
+    assert (a.end,b.start)==(10,14)
+    a,b = auto._close_gaps(pair("你好世界"),set())
+    assert (a.end,b.start)==(10,14)
+
+
+def test_static_line_read_without_its_last_letters_takes_the_full_box():
+    def wide(right):
+        return np.float32([[20,24],[right,24],[right,59],[20,59]])
+    short = dt.Track("密钥：123",{0:wide(150),5:wide(150)},action="erase")
+    full = dt.Track("密钥：1234",{6:wide(180),20:wide(180)},action="erase")
+    other = dt.Track("你好",{6:wide(180)+[0,45],20:wide(180)+[0,45]},action="erase")
+    dt.settle_static([short,full,other])
+    assert short.quad(3)[1,0]==180 and short.end==5
+    assert other.quad(10)[0,1]==69

@@ -1,5 +1,6 @@
 """Automatic Chinese text removal using the moving text editor's renderer."""
 from copy import copy
+from difflib import SequenceMatcher
 from itertools import islice
 from pathlib import Path
 from uuid import uuid4
@@ -216,7 +217,33 @@ def _scan(frames,detect,offset,count,stop,update):
 
     cuts = set()
     found = dt.scan_motion(frames,read,6,stop,update,count,repair,cuts=cuts)
-    return dt.settle_static(_bridge_same_text(found,cuts))
+    return dt.settle_static(_close_gaps(_bridge_same_text(found,cuts),cuts))
+
+
+def _close_gaps(tracks,cuts,limit=6):
+    """Cover the frames between two readings of one moving sign, even when OCR read it differently.
+
+    The readings stay separate. Only the erased area is extended, half from each side.
+    """
+    for t in tracks:
+        q = t.quad(t.start)
+        for p in tracks:
+            if (p is t or not 1<t.start-p.end<=limit+1 or not _overlap(p.quad(p.end),q) or
+                    SequenceMatcher(None,p.text,t.text).ratio()<.5 or
+                    any(k in cuts for k in range(p.end+1,t.start+1))):
+                continue
+            first,last,old = p.end,t.start,p.quad(p.end)
+            for k in range(first+1,last):
+                share = (k-first)/(last-first)
+                pos = old*(1-share)+q*share
+                if share<=.5:
+                    p.add(k,pos)
+                else:
+                    t.samples[k] = pos
+            t.keys = sorted(t.samples)
+            t.start = t.keys[0]
+            break
+    return tracks
 
 
 def _bridge_same_text(tracks,cuts):

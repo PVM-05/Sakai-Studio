@@ -260,7 +260,9 @@ def export(source, destination, tracks, use_lama, stop, progress, *, batches=Non
                         continue
                     near = recent+current+[t for t in reversed(starts) if t.start<=i+dt.FADE_MARGIN]
                     hole,blocked = dt.removal_mask(frame.shape,near,i)
-                    for (k,source_frame,drawn),clean in background.push(frame,hole,blocked,(i,frame,list(current))):
+                    for (k,source_frame,drawn),clean in background.push(
+                            frame,hole,blocked,(i,frame,list(current)),
+                            [t.quad(i) for t in current if t.action!="protect"]):
                         write(dt.compose(source_frame,clean,drawn,k))
                 for (k,source_frame,drawn),clean in background.flush():
                     write(dt.compose(source_frame,clean,drawn,k))

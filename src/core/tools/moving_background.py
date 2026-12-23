@@ -20,11 +20,26 @@ _IDENTITY = np.eye(3)
 
 
 class _Item:
-    __slots__ = ("index", "frame", "hole", "blocked", "payload", "pose", "scene")
+    __slots__ = ("index", "frame", "hole", "blocked", "payload", "pose", "scene", "quads")
 
-    def __init__(self, index, frame, hole, blocked, payload):
+    def __init__(self, index, frame, hole, blocked, payload, quads=None):
+        self.quads = quads
         self.index, self.frame, self.hole, self.blocked, self.payload = index, frame, hole, blocked, payload
         self.pose, self.scene = _IDENTITY, 0
+
+    def cells(self):
+        """Chia mỗi dòng chữ thành các đoạn ngắn, để nhận ra dòng chỉ còn sót một phần."""
+        if self.quads is None:
+            count, _, boxes, _ = cv2.connectedComponentsWithStats(self.hole)
+            self.quads = [np.float32([[x, y], [x+w, y], [x+w, y+h], [x, y+h]]) for x, y, w, h, _ in boxes[1:count]]
+        for q in self.quads:
+            wide, high = np.linalg.norm(q[1]-q[0]), np.linalg.norm(q[3]-q[0])
+            if high > wide:
+                q, wide, high = np.roll(q, -1, axis=0), high, wide
+            parts = max(1, round(wide/max(1., 2*high)))
+            for k in range(parts):
+                a, b = k/parts, (k+1)/parts
+                yield np.float32([q[0]+(q[1]-q[0])*a, q[0]+(q[1]-q[0])*b, q[3]+(q[2]-q[3])*b, q[3]+(q[2]-q[3])*a])
 
 
 def _fit(points_a, points_b, minimum):
@@ -80,11 +95,12 @@ class MovingBackground:
         self.pose, self.scene = _IDENTITY, 0
         self.stats = {"hidden": 0, "real": 0}
 
-    def push(self, frame, hole, blocked=None, payload=None):
-        """`hole` là vùng cần xóa. `blocked` là phần không được lấy làm nền ở khung này, mặc định bằng `hole`."""
+    def push(self, frame, hole, blocked=None, payload=None, quads=None):
+        """`hole` là vùng cần xóa. `blocked` là phần không được lấy làm nền ở khung này, mặc định bằng `hole`.
+        `quads` là bốn góc của từng dòng chữ, dùng để kiểm tra riêng từng dòng."""
         if self.count == 0:
             self._limit(frame)
-        item = _Item(self.count, frame, hole, hole if blocked is None else blocked, payload)
+        item = _Item(self.count, frame, hole, hole if blocked is None else blocked, payload, quads)
         self.count += 1
         self._locate(item)
         self.queue.append(item)
@@ -285,6 +301,26 @@ class _View:
         mean = cv2.blur(gray*clean, k) / safe
         return np.maximum(cv2.blur(gray*gray*clean, k)/safe - mean*mean, 0)
 
+    def _lettering_left(self, colour, trusted):
+        """Những đoạn chữ của khung này vẫn y nguyên ở khung kia, xét riêng từng dòng."""
+        left = np.zeros(self.inside.shape, np.uint8)
+        edges = cv2.morphologyEx(self.gray, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+        strokes = trusted & self.inside & (edges > 40)
+        same = strokes & (cv2.absdiff(colour, self.target).max(axis=2) <= 25)
+        for cell in self.item.cells():
+            place = np.rint(cell-[self.x, self.y]).astype(np.int32)
+            x, y, w, h = cv2.boundingRect(place)
+            x0, y0, x1, y1 = max(0, x), max(0, y), min(self.w, x+w), min(self.h, y+h)
+            if x1 <= x0 or y1 <= y0:
+                continue
+            part = np.zeros((y1-y0, x1-x0), np.uint8)
+            cv2.fillConvexPoly(part, place-np.int32([x0, y0]), 1)
+            area, part = np.s_[y0:y1, x0:x1], part > 0
+            total = np.count_nonzero(strokes[area] & part)
+            if total >= 20 and np.count_nonzero(same[area] & part) > .6*total:
+                left[area][part] = 1
+        return cv2.dilate(left, np.ones((7, 7), np.uint8)) > 0
+
     def look(self, other):
         """Màu nền của khung kia tại vùng này và những điểm đáng tin. None nếu không dùng được."""
         m = self._matrix(other)
@@ -314,6 +350,7 @@ class _View:
             return None
         colour = np.rint(np.clip(plate+shift, 0, 255)).astype(np.uint8)
         # Khung kia vẫn còn đúng dòng chữ này nhưng bộ nhận diện bỏ sót, nên không phải nền sạch.
+        trusted &= ~self._lettering_left(colour, trusted)
         seen = trusted & self.inside
         shown = np.count_nonzero(seen)
         if shown > .5*np.count_nonzero(self.inside):
@@ -408,7 +445,7 @@ class VideoPainter:
             area = self.area
             while True:
                 try:
-                    clean = self._call([(work[roi], None if rest is None else rest[roi]) for _, work, rest in steps], area)
+                    clean = self._call([(work[roi], self._unusable(item, rest, roi)) for item, work, rest in steps], area)
                     break
                 except RuntimeError as exc:
                     if "out of memory" not in str(exc).lower() or area < 60_000:
@@ -417,6 +454,14 @@ class VideoPainter:
             for (item, work, rest), painted in list(zip(steps, clean))[first:first+count]:
                 if rest is not None and rest[roi].any():
                     _soft_paste(work[roi], painted, rest[roi], item.hole[roi])
+
+    @staticmethod
+    def _unusable(item, rest, roi):
+        """Chữ đang hiện hoặc mờ dần mà chưa được xóa cũng không được làm mẫu cho khung bên cạnh."""
+        faint = (item.blocked[roi] > 0) & (item.hole[roi] == 0)
+        if rest is None:
+            return faint if faint.any() else None
+        return rest[roi] | faint
 
     def _call(self, parts, area):
         h, w = parts[0][0].shape[:2]
