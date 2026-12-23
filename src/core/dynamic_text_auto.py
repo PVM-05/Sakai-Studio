@@ -28,6 +28,33 @@ def _flag_uncertain(tracks):
                 t.action = "keep"
 
 
+def _keep_body_text(tracks, shape):
+    """Leave the fine print of a page alone when OCR reads it differently every time.
+
+    Erasing such lines smears the page, and their readings are too poor to translate.
+    """
+    small = [t for t in tracks if t.action=="erase" and
+             min(dt._dimensions(t.quad(t.start))) < 0.045*shape[0]]
+    if len(small) < 12:
+        return
+
+    def rereads(t):
+        for u in small:
+            if u is t or u.start > t.end+4 or t.start > u.end+4:
+                continue
+            k = min(max(t.start,u.start),t.end)
+            other = u.quad(min(max(k,u.start),u.end))
+            if _overlap(t.quad(k),other) and SequenceMatcher(None,t.text,u.text).ratio() < 0.6:
+                return True
+        return False
+
+    doubtful = {id(t) for t in small if rereads(t)}
+    for t in small:
+        page = [u for u in small if u.start<=t.end and u.end>=t.start]
+        if len(page) >= 12 and sum(id(u) in doubtful for u in page) >= 0.3*len(page):
+            t.action = "keep"
+
+
 def _beside(q, line):
     """Whether a small box continues a text line, measured along that line."""
     w,h = dt._dimensions(line)
@@ -108,9 +135,34 @@ def choose(tracks, shape, scope, protect_corner):
     return picked
 
 
+def _split_logo(readings, logos, shape):
+    """Take the channel name out of a line that OCR joined to the text beside it.
+
+    The name is known from the frames where it was read alone.
+    """
+    corner = [(text,q) for text,q in readings if dt.logo_corner(q,shape)]
+    names = [text for text,_ in corner if dt.is_chinese(text) and len(text) >= 4]
+    for name in names:
+        logos[name] = max(_bounds(q)[2] for _,q in corner)
+    result = []
+    for text,q in readings:
+        name = next((n for n in logos if text.startswith(n) and len(text) >= len(n)+2),None)
+        width,height = q[1,0]-q[0,0],q[3,1]-q[0,1]
+        if (name is None or dt.logo_corner(q,shape) or q[:,1].mean() > 0.1*shape[0]
+                or q[0,0] > logos[name] or logos[name] > q[1,0]-height):
+            result.append((text,q))
+            continue
+        share = max(0,(logos[name]-q[0,0])/width)
+        rest = q.copy()
+        rest[0],rest[3] = q[0]+(q[1]-q[0])*share,q[3]+(q[2]-q[3])*share
+        result += [(name,np.float32([q[0],rest[0],rest[3],q[3]])),(text[len(name):],rest)]
+    return result
+
+
 def _reader(protect_corner, stop, *, samples=None, scope="chinese"):
     primary = dt.read_ocr(832,dense=True)
     secondary = None
+    logos = {}
 
     def detect(index, frame):
         nonlocal secondary
@@ -124,6 +176,8 @@ def _reader(protect_corner, stop, *, samples=None, scope="chinese"):
         for engine in engines:
             dt.check_stop(stop)
             readings = engine(frame)
+            if protect_corner:
+                readings = _split_logo(readings,logos,frame.shape)
             for i in sorted(wanted(readings,frame.shape,scope)[0]):
                 text,q = readings[i]
                 if not cv2.isContourConvex(q):
@@ -403,6 +457,7 @@ def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_co
             found = _scan(jobs.frames(cap,stop),_reader(protect_corner,stop,samples=samples,scope=scope),0,total,stop,update)
             detected = list(_new_tracks(found,0,result,stop))
             _flag_uncertain(detected)
+            _keep_body_text(detected,first.shape)
             mark_companions(detected)
             _style_tracks(detected,first.shape,samples)
             result.extend(detected)
@@ -447,7 +502,8 @@ def run(source, destination, tracks, stop, progress, *, protect_corner=True, bat
         if anchor.action=="replace":
             anchor.action="erase"
     result = list(anchors)
-    total = jobs.read_frame(source,0)[2]
+    opening,_,total = jobs.read_frame(source,0)
+    shape = opening.shape
     furthest,notify = 0,progress
 
     def progress(n,msg):
@@ -471,6 +527,7 @@ def run(source, destination, tracks, stop, progress, *, protect_corner=True, bat
                 detected = _scan(islice(stream,length),detect,start,length,stop,update)
                 additions = list(_new_tracks(detected,start,existing,stop))
                 _flag_uncertain(additions)
+                _keep_body_text(additions,shape)
                 mark_companions(additions)
                 result.extend(additions)
                 dt.check_stop(stop)

@@ -584,6 +584,28 @@ def _disc(size):
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size,size))
 
 
+def _own_strokes(on, inside, core, line):
+    """Drop strokes that only pass by the text: frame lines, flag edges, specks of the scene.
+
+    A closing bracket also sits at the edge of the box, so a stroke that ends there is kept.
+    """
+    count,labels,stats,_ = cv2.connectedComponentsWithStats(on.astype(np.uint8),connectivity=8)
+    area = stats[:,cv2.CC_STAT_AREA].astype(np.float32)
+    within = np.bincount(labels[inside],minlength=count).astype(np.float32)
+    middle = np.bincount(labels[core],minlength=count)
+    tall = np.maximum(stats[:,cv2.CC_STAT_WIDTH],stats[:,cv2.CC_STAT_HEIGHT])
+    # A letter lies within its box. A line of the backdrop goes on beyond it.
+    leaves = (within < 0.7*area) & (middle < 0.5*within)
+    # A long line parallel to the text is mostly inside the box, yet it runs out at both ends.
+    leaves |= (within < 0.95*area) & (middle < 0.1*within) & (tall > 1.5*line)
+    drop = leaves | ((middle < 0.1*within) & (tall < 0.12*line))
+    drop[0] = True
+    # Losing much of the ink means that letters touch the backdrop. Keep everything then.
+    if within[1:][drop[1:]].sum() > 0.5*within[1:].sum():
+        return on
+    return ~drop[labels]
+
+
 def lettering(frame, q):
     """Mask of the strokes and their outline inside a text box, or None when they are unclear.
 
@@ -594,6 +616,8 @@ def lettering(frame, q):
     line = min(_dimensions(q))
     if line < 14:
         return None
+    if line > 130:
+        return _lettering_reduced(frame,q,96/line)
     x,y,bw,bh = cv2.boundingRect(np.rint(q).astype(np.int32))
     pad = int(line*0.4)+6
     x0,y0,x1,y1 = max(0,x-pad),max(0,y-pad),min(w,x+bw+pad),min(h,y+bh+pad)
@@ -616,6 +640,7 @@ def lettering(frame, q):
         relief = cv2.morphologyEx(light,operation,kernel)
         otsu = cv2.threshold(relief[inside].reshape(-1,1),0,255,cv2.THRESH_OTSU)[0]
         on = relief > min(60,max(14,otsu*0.8))
+        on = _own_strokes(on,inside,core,line)
         # Letters fill the middle of the box. Detail of the backdrop also crosses its border.
         centred = on[core].mean()-on[rim].mean()
         if centred < 0.12:
@@ -641,7 +666,58 @@ def lettering(frame, q):
     mask = min(masks,key=np.count_nonzero)
     if not 0.2 <= mask[inside].mean():
         return None
-    return roi,_plain_ink(frame[roi],box,mask,line)*np.uint8(255)
+    # Outlines may stick out of a tight box a little, never far.
+    mask &= cv2.dilate(box,_disc(2*max(4,int(line*0.14))+1))
+    mask = _plain_ink(frame[roi],box,mask,line)
+    return roi,_missed_letters(frame[roi],q-[x0,y0],inside,core,mask,line)*np.uint8(255)
+
+
+def _missed_letters(crop, q, inside, core, mask, line):
+    """Add the letters of a second colour, which the brightness of the main ones leaves out."""
+    along = q[1]-q[0] if np.linalg.norm(q[1]-q[0]) >= np.linalg.norm(q[3]-q[0]) else q[3]-q[0]
+    y,x = np.indices(mask.shape,np.float32)
+    along = along/np.linalg.norm(along)
+    cells = np.floor(((x-q[0,0])*along[0]+(y-q[0,1])*along[1])/line).astype(np.int32)
+    empty = [inside&(cells==n) for n in np.unique(cells[inside])]
+    empty = [c for c in empty if np.count_nonzero(c) > 0.4*line*line and mask[c].mean() < 0.2]
+    if not empty:
+        return mask
+    kernel = _disc(max(5,int(line*0.28)|1))
+    soft = cv2.GaussianBlur(crop,(3,3),0)
+    reliefs = [cv2.morphologyEx(soft,op,kernel).max(2) for op in (cv2.MORPH_TOPHAT,cv2.MORPH_BLACKHAT)]
+    own = [_own_strokes(r > 40,inside,core,line)&inside for r in reliefs]
+    mask = mask.copy()
+    for cell in empty:
+        middle,edge = cell&core,cell&~core
+        if not middle.any() or not edge.any():
+            continue
+        ink = max(own,key=lambda on:on[middle].mean()-on[edge].mean())
+        if 0.12 <= ink[middle].mean() <= 0.75 and ink[middle].mean() > ink[edge].mean()+0.1:
+            # Cells do not match glyphs, so take the whole strokes that enter this one.
+            _,labels = cv2.connectedComponents(ink.astype(np.uint8))
+            strokes = np.isin(labels,np.unique(labels[cell&ink]))
+            mask |= cv2.dilate(strokes.astype(np.uint8),_disc(2*max(3,int(line*0.14))+1))
+    return mask
+
+
+def _lettering_reduced(frame, q, scale):
+    """Large lettering is outlined just as well at a smaller size, many times faster."""
+    h,w = frame.shape[:2]
+    x,y,bw,bh = cv2.boundingRect(np.rint(q).astype(np.int32))
+    pad = int(min(_dimensions(q))*0.6)+8
+    x0,y0,x1,y1 = max(0,x-pad),max(0,y-pad),min(w,x+bw+pad),min(h,y+bh+pad)
+    if x1-x0 < 8 or y1-y0 < 8:
+        return None
+    crop = frame[y0:y1,x0:x1]
+    small = cv2.resize(crop,None,fx=scale,fy=scale,interpolation=cv2.INTER_AREA)
+    ratio = np.float32([small.shape[1]/crop.shape[1],small.shape[0]/crop.shape[0]])
+    found = lettering(small,((q-[x0,y0])*ratio).astype(np.float32))
+    if found is None:
+        return None
+    mask = np.zeros(small.shape[:2],np.uint8)
+    mask[found[0]] = found[1]
+    mask = cv2.resize(mask,crop.shape[1::-1],interpolation=cv2.INTER_LINEAR)
+    return np.s_[y0:y1,x0:x1],(mask > 60).astype(np.uint8)*np.uint8(255)
 
 
 def _plain_ink(crop, box, mask, line):
@@ -660,7 +736,7 @@ def _plain_ink(crop, box, mask, line):
     for operation in (cv2.MORPH_TOPHAT,cv2.MORPH_BLACKHAT):
         relief = cv2.morphologyEx(light,operation,kernel)
         otsu = cv2.threshold(relief[inside].reshape(-1,1),0,255,cv2.THRESH_OTSU)[0]
-        on = (relief > min(60,max(14,otsu*0.8))) & inside
+        on = relief > min(60,max(14,otsu*0.8))
         middle = on & core
         if np.count_nonzero(middle) < 20:
             continue
@@ -670,7 +746,8 @@ def _plain_ink(crop, box, mask, line):
             if not (middle&close).any():
                 break
             colour = np.median(lab[middle&close],0)
-        ink = on & close
+        # Colour parts the letters from the edges they touch, so look for passing lines after it.
+        ink = _own_strokes(on&close,inside,core,line) & inside
         score = (middle&ink).sum()/middle.sum()*(ink[core].mean()-ink[inside&~core].mean())
         if best is None or score > best[0]:
             best = score,ink.astype(np.uint8),colour

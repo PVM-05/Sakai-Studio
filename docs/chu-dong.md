@@ -84,4 +84,6 @@ Trước khi lấy nền từ khung khác, ứng dụng xét riêng từng đo�
 
 Với chữ do máy nhận diện, ứng dụng chỉ xóa nét chữ và viền chữ, không xóa cả khung. Nhờ vậy mép biển hiệu, khuôn mặt hoặc khung cửa nằm giữa các chữ được giữ nguyên. Chữ đen hoặc trắng trên biển màu rực còn được tách theo màu mực để giữ viền màu của biển. Khi chữ quá mờ, bị che hoặc nằm trên nét gạch cùng độ sáng, ứng dụng quay về xóa cả khung. Khung do bạn tự khoanh hoặc đã chỉnh tay luôn được xóa toàn bộ.
 
+Đường viền khung, mép cờ và đốm nền chạy qua khung chữ được giữ lại. Chữ khác màu trong cùng một dòng vẫn được xóa. Nếu tên kênh ở góc bị nhận diện dính vào dòng chữ bên cạnh, ứng dụng tách tên kênh ra khi mục Bỏ qua góc trên trái đang bật và tên đó đã được đọc riêng ở khung trước. Hình nhỏ nằm cùng dòng với chữ, chẳng hạn ngôi sao hoặc phong bì, vẫn có thể bị xóa. Khi đó, dùng vùng bảo vệ. Chữ li ti trên trang báo mà bộ nhận diện đọc mỗi lần một khác được tự đặt Giữ, vì xóa sẽ làm nhòe cả trang. Muốn xóa, đổi dòng đó sang Xóa.
+
 Chữ lớn trên vật xoay hoặc phóng nhanh, chẳng hạn tờ giấy kín chữ, vẫn có thể để lại vệt lem. Khi đó, đặt các dòng ấy thành **Giữ**, hoặc chọn **Chỉ phụ đề phía dưới**.

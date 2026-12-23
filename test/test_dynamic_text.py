@@ -768,3 +768,80 @@ def test_narrow_slivers_between_erased_lines_are_closed():
     mask[5:25,10:110] = mask[29:50,10:110] = 255
     closed = dt._close_slivers(mask)
     assert closed[5:50,15:105].all() and not closed[:5].any() and not closed[50:].any()
+
+
+def _line_of_glyphs(image, colours, left=40, top=50, step=50):
+    """Blocky glyphs 40 px tall, one colour each. Returns their mask and the text box."""
+    ink = np.zeros(image.shape[:2],np.uint8)
+    for n,colour in enumerate(colours):
+        x = left+n*step
+        one = np.zeros_like(ink)
+        cv2.rectangle(one,(x,top),(x+34,top+38),255,5)
+        cv2.line(one,(x+17,top),(x+17,top+38),255,5)
+        cv2.line(one,(x,top+19),(x+34,top+19),255,5)
+        image[one>0] = colour
+        ink |= one
+    right = left+len(colours)*step-step+42
+    return ink>0,np.float32([[left-8,top-8],[right,top-8],[right,top+46],[left-8,top+46]])
+
+
+def test_frame_line_next_to_the_text_is_not_erased():
+    image = np.full((150,320,3),190,np.uint8)
+    cv2.rectangle(image,(12,45),(300,130),(30,30,30),4)
+    frame_line = np.zeros(image.shape[:2],np.uint8)
+    cv2.rectangle(frame_line,(12,45),(300,130),255,4)
+    ink,q = _line_of_glyphs(image,[(25,25,25)]*4,top=68,step=62)
+    q[:2,1] -= 18
+    hole,_ = dt.removal_mask(image.shape,[dt.Track("我的奋斗",{0:q},action="erase")],0,image)
+    whole,_ = dt.removal_mask(image.shape,[dt.Track("我的奋斗",{0:q},action="erase")],0)
+    assert hole[ink].all()
+    assert whole[frame_line>0].any() and np.count_nonzero(hole[frame_line>0]) < 0.3*np.count_nonzero(whole[frame_line>0])
+
+
+@pytest.mark.parametrize("ground,colours",[
+    ((25,30,28),[(30,20,235)]*2+[(250,250,250)]*4),
+    ((150,150,150),[(245,245,245)]*4+[(25,25,25)]*2),
+])
+def test_letters_of_a_second_colour_on_the_same_line_are_erased(ground,colours):
+    image = np.full((150,360,3),ground,np.uint8)
+    ink,q = _line_of_glyphs(image,colours)
+    hole,_ = dt.removal_mask(image.shape,[dt.Track("巴巴罗萨计划",{0:q},action="erase")],0,image)
+    assert (hole[ink]>0).mean() > 0.97
+
+
+def test_channel_name_joined_to_a_line_is_split_off():
+    from src.core import dynamic_text_auto as auto
+    def row(x,r,y=40):
+        return np.float32([[x,y],[r,y],[r,y+36],[x,y+36]])
+    shape,logos = (1080,1920,3),{}
+    alone = [("果冻骑士刘剑神",row(40,300)),("bilibili",row(310,450))]
+    assert auto._split_logo(alone,logos,shape)==alone
+    name,rest = auto._split_logo([("果冻骑士刘剑神我是你爹",row(40,900))],logos,shape)
+    assert dt.logo_corner(name[1],shape) and not dt.logo_corner(rest[1],shape)
+    assert rest[0]=="我是你爹" and abs(rest[1][0,0]-450)<=2 and rest[1][1,0]==900
+    below = [("果冻骑士刘剑神我是你爹",row(40,900,600))]
+    assert auto._split_logo(below,logos,shape)==below
+
+
+def _page(rows, reread):
+    """Lines of small print, read again after six frames as the same or as another text."""
+    glyphs = "天地玄黄宇宙洪荒日月盈昃辰宿列张寒来暑往秋收冬藏"
+    tracks = []
+    for n in range(rows):
+        q = np.float32([[100,60+n*50],[500,60+n*50],[500,96+n*50],[100,96+n*50]])
+        text = glyphs[n]+glyphs[n+1]+glyphs[n+2]
+        again = glyphs[n+5]+glyphs[n+6]+glyphs[n+7] if reread else text
+        tracks += [dt.Track(text,{0:q,5:q},action="erase"),dt.Track(again,{7:q,12:q},action="erase")]
+    return tracks
+
+
+def test_fine_print_that_ocr_cannot_read_steadily_is_kept():
+    from src.core import dynamic_text_auto as auto
+    title = dt.Track("我的奋斗",{0:np.float32([[600,100],[1200,100],[1200,300],[600,300]]),12:
+                               np.float32([[600,100],[1200,100],[1200,300],[600,300]])},action="erase")
+    page = _page(14,True)
+    auto._keep_body_text([title,*page],(1080,1920,3))
+    assert title.action=="erase" and {t.action for t in page}=={"keep"}
+    for steady in (_page(14,False),_page(5,True)):
+        auto._keep_body_text(steady,(1080,1920,3))
+        assert {t.action for t in steady}=={"erase"}

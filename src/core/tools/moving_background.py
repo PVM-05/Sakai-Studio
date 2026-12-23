@@ -346,8 +346,6 @@ class _View:
         spread = self._spread(clean, k, safe)
         trusted = (valid & (share >= .06) & (np.abs(shift).max(axis=2) <= 14) & (outliers <= .05)
                    & (energy <= np.minimum(np.maximum(NOISE, MISMATCH*spread), 90)))
-        if not trusted.any():
-            return None
         colour = np.rint(np.clip(plate+shift, 0, 255)).astype(np.uint8)
         # Khung kia vẫn còn đúng dòng chữ này nhưng bộ nhận diện bỏ sót, nên không phải nền sạch.
         trusted &= ~self._lettering_left(colour, trusted)
@@ -443,9 +441,11 @@ class VideoPainter:
             x0, y0, x1, y1 = max(0, x-pad), max(0, y-pad), min(w, x+bw+pad), min(h, y+bh+pad)
             roi = np.s_[y0:y1, x0:x1]
             area = self.area
+            holes = _hide_passing_objects([work[roi] for _, work, _ in steps],
+                                          [self._unusable(item, rest, roi) for item, _, rest in steps])
             while True:
                 try:
-                    clean = self._call([(work[roi], self._unusable(item, rest, roi)) for item, work, rest in steps], area)
+                    clean = self._call([(work[roi], hole) for (_, work, _), hole in zip(steps, holes)], area)
                     break
                 except RuntimeError as exc:
                     if "out of memory" not in str(exc).lower() or area < 60_000:
@@ -472,6 +472,54 @@ class VideoPainter:
                  np.where(cv2.resize(rest.astype(np.uint8)*255, size, interpolation=cv2.INTER_AREA) > 0, 255, 0).astype(np.uint8)
                  for _, rest in parts]
         return [cv2.resize(image, (w, h), interpolation=cv2.INTER_CUBIC) for image in self.inpaint(images, masks)]
+
+
+def _hide_passing_objects(images, holes, limit=40):
+    """Che thêm chỗ có vật lướt ngang ở khung này nhưng là chữ cần xóa ở khung khác.
+
+    Mô hình video lấy màu ở chỗ không bị che để vẽ các khung còn lại. Nếu nền quanh đó đã đổi hẳn màu,
+    chẳng hạn con dấu đỏ vừa đè lên tiêu đề, màu ấy không phải nền của chữ.
+    """
+    h, w = images[0].shape[:2]
+    if not any(hole is not None and hole.any() for hole in holes):
+        return holes
+    s = min(1., 160/max(h, w))
+    size = (max(8, round(w*s)), max(8, round(h*s)))
+    k = max(5, int(96*s) | 1)
+    taken, tones = [], []
+    for image, hole in zip(images, holes):
+        near = np.zeros(size[::-1], np.float32) if hole is None else \
+            cv2.resize(hole.astype(np.float32), size, interpolation=cv2.INTER_AREA)
+        clear = (near == 0).astype(np.float32)
+        share = cv2.blur(clear, (k, k))
+        small = cv2.resize(image, size, interpolation=cv2.INTER_AREA).astype(np.float32)
+        tone = cv2.blur(small*clear[..., None], (k, k)) / np.maximum(share, 1e-3)[..., None]
+        tone[share < .03] = np.nan
+        taken.append(near)
+        tones.append(tone)
+    taken, tones = np.stack(taken), np.stack(tones)
+    # Chỉ xét chữ đứng yên. Khi cả biển chữ di chuyển, nền đổi màu là chuyện bình thường.
+    still = (taken > 0).mean(axis=0) >= .6
+    there = (taken > 0) & still
+    half = np.maximum(there.sum(axis=0), 1)
+    crossed = [(there & (np.nan_to_num(np.abs(tones-tone), nan=0).max(axis=3) > limit)).sum(axis=0)*2 > half
+               for tone in tones]
+    # Vật lướt ngang phủ một mảng đáng kể. Phần nhỏ hơn chỉ tính khi nó đang đến hoặc đang rời đi.
+    part = np.array([np.count_nonzero(c) for c in crossed]) / max(1, np.count_nonzero(still))
+    large = part >= .25
+    beside = np.convolve(large, np.ones(3), "same") > 0
+    out = []
+    for hole, mine, passing, use in zip(holes, taken, crossed, large | (beside & (part >= .12))):
+        if use and (passing & (mine == 0)).any():
+            # Mô hình khuếch đại cả một chấm màu lọt giữa vùng che, nên khép luôn các khe hẹp quanh đó.
+            around = cv2.dilate(passing.astype(np.uint8), np.ones((k, k), np.uint8)) > 0
+            full = cv2.dilate((passing | (still & around & (mine > 0))).astype(np.uint8), np.ones((3, 3), np.uint8))
+            bad = cv2.resize(full, (w, h), interpolation=cv2.INTER_NEAREST) > 0
+            hole = bad if hole is None else hole | bad
+            near = cv2.resize((still & around).astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST) > 0
+            hole = hole | near & (cv2.morphologyEx(hole.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((41, 41), np.uint8)) > 0)
+        out.append(hole)
+    return out
 
 
 def _boxes(union):
