@@ -29,7 +29,7 @@ Khu vực tích hợp bốn công cụ chuyên sâu thông qua thanh điều hư
   - **Chỉ hiện câu trống** và ô tìm kiếm chỉ lọc bảng. Khi lưu SRT hoặc chuyển sang lồng tiếng, ứng dụng dùng toàn bộ danh sách. Câu chưa dịch được xuất bằng văn bản gốc.
   - Nếu công cụ AI gặp lỗi, ứng dụng giữ các nhóm câu đã dịch xong và báo lỗi. Muốn dùng Google Dịch, hãy chọn trực tiếp trong danh sách mô hình. Lưu bản dịch trước khi mở tệp khác hoặc đóng ứng dụng.
 - **Xóa Phụ Đề Video:** Quét vùng chữ phụ đề, tự động theo dõi đối tượng chuyển động bằng mô hình SAM2, loại bỏ phụ đề gắn cứng và tái tạo khung hình video sắc nét bằng các thuật toán LaMa, STTN và ProPainter.
-- **Công cụ → Xóa phụ đề → Bám chữ và Việt hóa → Việt hóa tự động** quét chữ Trung, dịch và chèn tiếng Việt theo chuyển động. Nếu đã có video sạch và bản nháp vị trí, chọn **Dùng nền đã xóa** để chèn bản dịch mà không cần phục hồi nền lần nữa. [Hướng dẫn chỉnh mốc, kiểu chữ và xuất MP4](docs/chu-dong.md).
+- **Công cụ → Xóa phụ đề → Xóa chữ và chèn tiếng Việt** quét chữ Trung, dịch và chèn tiếng Việt theo chuyển động. Nếu đã có video sạch và bản nháp vị trí, chọn **Dùng nền đã xóa** để chèn bản dịch mà không cần phục hồi nền lần nữa. [Hướng dẫn chỉnh mốc, kiểu chữ và xuất MP4](docs/chu-dong.md).
 
 ### Thẻ Lồng Tiếng
 Phân hệ lồng tiếng đa nhân vật OmniVoice chất lượng cao:

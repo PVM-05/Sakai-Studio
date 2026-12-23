@@ -556,6 +556,7 @@ class HomeInterface(QWidget):
         left_layout = QVBoxLayout(left_container)
         left_layout.setContentsMargins(0, 0, 4, 0)
         left_layout.setSpacing(8)
+        self.left_layout = left_layout
 
         # Trình phát video
         self.video_display_component = VideoDisplayComponent(self)
@@ -586,10 +587,12 @@ class HomeInterface(QWidget):
         status_card_layout = QVBoxLayout(self.status_bar_card)
         status_card_layout.setContentsMargins(12, 8, 12, 8)
         status_card_layout.setSpacing(6)
+        self.status_card_layout = status_card_layout
 
         summary_row = QHBoxLayout()
         summary_row.setContentsMargins(0, 0, 0, 0)
         summary_row.setSpacing(8)
+        self.summary_row = summary_row
 
         self.status_summary_label = BodyLabel("Sẵn sàng xử lý video", self)
         # Một dòng, phần dài xem ở chú thích hoặc nhật ký để không đẩy lệch bố cục
@@ -673,6 +676,7 @@ class HomeInterface(QWidget):
         right_layout = QVBoxLayout(right_container)
         right_layout.setContentsMargins(4, 0, 0, 0)
         right_layout.setSpacing(10)
+        self.right_layout = right_layout
 
         self.settings_container = CardWidget(self)
         self.setting_interface = SettingInterface(self.settings_container)
@@ -683,10 +687,11 @@ class HomeInterface(QWidget):
         scroll_area = ScrollArea(self)
         scroll_area.setWidget(self.settings_container)
         scroll_area.setWidgetResizable(True)
-        scroll_area.setMinimumHeight(210)
+        scroll_area.setMinimumHeight(130)
         scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll_area.setStyleSheet("QScrollArea { background-color: transparent; border: none; }")
-        right_layout.addWidget(scroll_area, 1)
+        scroll_area.enableTransparentBackground()
+        right_layout.addWidget(scroll_area, 2)
+        self.settings_scroll = scroll_area
         
         # Kết nối các công cụ từ SettingInterface (bên phải) sang VideoDisplayComponent
         if hasattr(self.setting_interface, 'auto_detect_frame_btn'):
@@ -733,7 +738,7 @@ class HomeInterface(QWidget):
         self.task_list_component.selection_applied.connect(self._on_selection_applied_to_queue)
         task_list_layout.addWidget(self.task_list_component)
         task_list_container.setLayout(task_list_layout)
-        task_list_container.setMinimumHeight(140)
+        task_list_container.setMinimumHeight(110)
         right_layout.addWidget(task_list_container, 1)  # 占满剩余空间
         
         # Thẻ chứa các nút bấm hành động (3 hàng cân đối, chuẩn Fluent UI)
@@ -741,6 +746,7 @@ class HomeInterface(QWidget):
         button_layout = QGridLayout(button_container)
         button_layout.setContentsMargins(16, 16, 16, 16)
         button_layout.setSpacing(10)
+        self.button_layout = button_layout
         
         # Hàng 0: Mở tệp / Tạm dừng hàng đợi & Thêm vùng xóa
         self.file_button = PushButton(tr['SubtitleExtractorGUI']['Open'], self)

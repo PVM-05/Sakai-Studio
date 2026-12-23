@@ -104,10 +104,12 @@ class TaskListComponent(QWidget):
         
         # 设置表格样式
         self.table.setShowGrid(False)
+        self.table.verticalHeader().hide()
         self.table.setAlternatingRowColors(True)
         
         # 设置列宽模式
         header = self.table.horizontalHeader()
+        header.setMinimumSectionSize(84)  # Đủ chỗ cho tiêu đề Tiến trình
         header.setSectionResizeMode(0, QHeaderView.Stretch)           # 名称列拉伸填充
         header.setSectionResizeMode(1, QHeaderView.ResizeToContents)  # 进度列自适应内容宽度
         header.setSectionResizeMode(2, QHeaderView.ResizeToContents)  # 状态列自适应内容宽度

@@ -93,12 +93,7 @@ class ToolsInterface(QWidget):
         )
 
     def switch_to_sub_tab(self, index: int):
-        """Chuyển sang sub-tab theo index (0=yt-dlp, 1=extractor, 2=translation, 3=remover, 4=chữ động)."""
-        if index == 4:  # Legacy shortcut to the text editor.
-            self.removal.select(True)
-            index = 3
-        elif index == 3 and self.stacked_widget.currentIndex() == 3:
-            self.removal.select(False)
+        """Chuyển sang sub-tab theo index (0=yt-dlp, 1=extractor, 2=translation, 3=remover)."""
         if 0 <= index < self.stacked_widget.count():
             if self.stacked_widget.currentIndex() != index:
                 self._pause_inactive_players()
@@ -112,8 +107,6 @@ class ToolsInterface(QWidget):
     def open_video_in_remover(self, filepath: str):
         """Mở video đã tải trong công cụ xóa phụ đề."""
         if not filepath or not os.path.exists(filepath):
-            return
-        if not self.removal.select(False):
             return
         self.switch_to_sub_tab(3)
         if hasattr(self.homeInterface, 'open_downloaded_video'):

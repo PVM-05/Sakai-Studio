@@ -22,7 +22,74 @@ def _flag_uncertain(tracks):
             t.action = "keep"
 
 
-def _reader(protect_corner, stop, *, samples=None):
+def _bounds(q):
+    x,y,w,h = cv2.boundingRect(q)
+    return x,y,x+w,y+h
+
+
+def _attached(a, b):
+    """Two horizontal lines stacked like a caption and its translation."""
+    ax,ay,ar,ab = _bounds(a)
+    bx,by,br,bb = _bounds(b)
+    line = min(ab-ay,bb-by)
+    if ar-ax < ab-ay or br-bx < bb-by:
+        return False
+    return (max(ay,by)-min(ab,bb) < 0.8*line and abs((ay+ab)-(by+bb)) > line
+            and min(ar,br)-max(ax,bx) >= 0.6*min(ar-ax,br-bx))
+
+
+def _readable(text):
+    return sum(c.isalpha() for c in text) >= 2
+
+
+def wanted(readings, shape, scope="chinese"):
+    """Pick the readings to process and tell which ones only translate a Chinese line.
+
+    "chinese" takes Chinese text and the lines attached to it, "subtitle" only horizontal
+    lines near the bottom centre, "all" every readable line.
+    """
+    h,w = shape[:2]
+
+    def caption(q):
+        x,y,r,b = _bounds(q)
+        return (y+b)/2 > 0.75*h and r-x > 1.2*(b-y) and 0.25*w < (x+r)/2 < 0.75*w
+
+    chinese = {i for i,(text,_) in enumerate(readings) if dt.is_chinese(text)}
+    others = {i for i,(text,_) in enumerate(readings) if i not in chinese and _readable(text)}
+    companions,front = set(),chinese
+    while front:
+        front = {i for i in others-companions if any(_attached(readings[i][1],readings[j][1]) for j in front)}
+        companions |= front
+    picked = chinese|companions if scope=="chinese" else chinese|others
+    if scope=="subtitle":
+        picked = {i for i in picked if caption(readings[i][1])}
+    return picked,companions
+
+
+def mark_companions(tracks):
+    """Lines printed next to a Chinese caption repeat its meaning, so they are never translated."""
+    for t in tracks:
+        if dt.is_chinese(t.text) or not _readable(t.text):
+            continue
+        middle = (t.start+t.end)//2
+        group = [u for u in tracks if u.start<=middle<=u.end]
+        _,companions = wanted([(u.text,u.quad(middle)) for u in group],(1,1))
+        t.companion = group.index(t) in companions
+
+
+def choose(tracks, shape, scope, protect_corner):
+    """Rows of a finished scan that the automatic run would have processed."""
+    picked = []
+    for t in tracks:
+        group = [u for u in tracks if u.start<=t.start<=u.end]
+        rows,_ = wanted([(u.text,u.quad(t.start)) for u in group],shape,scope)
+        if (group.index(t) in rows and t.action!="protect" and not dt.ambiguous_glyph(t.text)
+                and not (protect_corner and dt.logo_corner(t.quad(t.start),shape))):
+            picked.append(t)
+    return picked
+
+
+def _reader(protect_corner, stop, *, samples=None, scope="chinese"):
     primary = dt.read_ocr(832,dense=True)
     secondary = None
 
@@ -37,8 +104,10 @@ def _reader(protect_corner, stop, *, samples=None):
         h,w = frame.shape[:2]
         for engine in engines:
             dt.check_stop(stop)
-            for text,q in engine(frame):
-                if not dt.is_chinese(text) or not cv2.isContourConvex(q):
+            readings = engine(frame)
+            for i in sorted(wanted(readings,frame.shape,scope)[0]):
+                text,q = readings[i]
+                if not cv2.isContourConvex(q):
                     continue
                 if cv2.contourArea(q) < max(10,120*w*h/(1920*1080)):
                     continue
@@ -147,7 +216,7 @@ def _scan(frames,detect,offset,count,stop,update):
 
     cuts = set()
     found = dt.scan_motion(frames,read,6,stop,update,count,repair,cuts=cuts)
-    return _bridge_same_text(found,cuts)
+    return dt.settle_static(_bridge_same_text(found,cuts))
 
 
 def _bridge_same_text(tracks,cuts):
@@ -242,7 +311,7 @@ def _style_tracks(tracks,shape,samples):
             t.outline = False
 
 
-def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_corner=True,overlay=False,stabilize=False,quality="compact"):
+def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_corner=True,overlay=False,stabilize=False,quality="compact",scope="chinese"):
     """Translate before loading LaMa. An incomplete translation never replaces the destination."""
     dt.check_stop(stop)
     if Path(draft).exists() or Path(draft).resolve()==Path(destination).resolve():
@@ -259,12 +328,13 @@ def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_co
             def update(n,count):
                 progress(n//3,f"Đang tìm chữ {n}/{total} · {count} cụm")
             samples = {}
-            found = _scan(jobs.frames(cap,stop),_reader(protect_corner,stop,samples=samples),0,total,stop,update)
+            found = _scan(jobs.frames(cap,stop),_reader(protect_corner,stop,samples=samples,scope=scope),0,total,stop,update)
             detected = list(_new_tracks(found,0,result,stop))
             _flag_uncertain(detected)
+            mark_companions(detected)
             _style_tracks(detected,first.shape,samples)
             result.extend(detected)
-    selected = [t for t in result if t.action in ("erase","replace") and
+    selected = [t for t in result if t.action in ("erase","replace") and not t.companion and
                 not (t.action=="erase" and t.touchup) and (t.vi.strip() or t.text.strip())]
     if any(t.action=="replace" and not t.text.strip() and not t.vi.strip() for t in result):
         raise ValueError("Vùng Việt hóa chưa có chữ gốc hoặc bản dịch. Hãy nhập nội dung trước.")
@@ -293,7 +363,7 @@ def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_co
     return str(destination),str(draft),result
 
 
-def run(source, destination, tracks, stop, progress, *, protect_corner=True, batch_size=600, draft=None, quality="compact"):
+def run(source, destination, tracks, stop, progress, *, protect_corner=True, batch_size=600, draft=None, quality="compact", scope="chinese"):
     """Retain existing decisions and use translated geometry as erase-only anchors."""
     dt.check_stop(stop)
     path = Path(destination)
@@ -315,7 +385,7 @@ def run(source, destination, tracks, stop, progress, *, protect_corner=True, bat
         notify(furthest,msg)
 
     def groups():
-        detect = _reader(protect_corner,stop)
+        detect = _reader(protect_corner,stop,scope=scope)
         with jobs.video(source) as cap:
             stream = jobs.frames(cap,stop)
             for start in range(0,total,batch_size):
@@ -329,6 +399,7 @@ def run(source, destination, tracks, stop, progress, *, protect_corner=True, bat
                 detected = _scan(islice(stream,length),detect,start,length,stop,update)
                 additions = list(_new_tracks(detected,start,existing,stop))
                 _flag_uncertain(additions)
+                mark_companions(additions)
                 result.extend(additions)
                 dt.check_stop(stop)
                 jobs.save_draft(draft,source,result,mode=quality)

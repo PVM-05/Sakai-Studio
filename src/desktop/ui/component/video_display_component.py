@@ -195,6 +195,8 @@ class VideoDisplayComponent(QWidget):
         
     def __init_widgets(self):
         """初始化组件"""
+        self.regions_locked = False
+        self.overlay = None  # Khung hình khác tạm thay khung xem, dùng khi bám chữ
         main_layout = QVBoxLayout(self)
         main_layout.setSpacing(0)
         main_layout.setContentsMargins(0, 0, 0, 0)
@@ -302,6 +304,7 @@ class VideoDisplayComponent(QWidget):
         self.ratio_container.setMinimumWidth(220)
 
         black_layout.addWidget(self.ratio_container, 1, Qt.AlignCenter)
+        self.black_layout = black_layout
 
         outer_self = self
         class RatioEventFilter(QObject):
@@ -464,6 +467,23 @@ class VideoDisplayComponent(QWidget):
 
         # Chưa chọn video thì vô hiệu hóa nút bấm
         self.set_controls_enabled(False)
+
+    def set_overlay(self, widget):
+        """Đặt một khung hình khác vào đúng chỗ của khung xem, ban đầu ẩn."""
+        self.overlay = widget
+        self.black_layout.insertWidget(1, widget, 1)
+        widget.hide()
+
+    def show_overlay(self, visible: bool):
+        """Đổi giữa khung xem và khung thay thế. Phím tắt sửa vùng tắt khi khung xem bị ẩn."""
+        self.ratio_container.setVisible(not visible)
+        self.overlay.setVisible(visible)
+
+    def set_regions_enabled(self, enabled: bool):
+        """Khóa thao tác vẽ, xóa vùng và đặt đoạn khi vùng không được dùng cho việc đang chọn."""
+        self.regions_locked = not enabled
+        for shortcut in (self.shortcut_ab_start, self.shortcut_ab_end, self.shortcut_ab_delete):
+            shortcut.setEnabled(enabled)
 
     def enable_fit_to_space(self):
         """Cho khung hình lớn nhỏ theo chỗ trống thay vì giữ cỡ cố định gây cắt hình khi thu nhỏ cửa sổ."""
@@ -864,11 +884,11 @@ class VideoDisplayComponent(QWidget):
             self.toggle_play_pause()
 
     def _shortcut_delete_selection(self):
-        if self._can_handle_shortcut() and getattr(self, 'enable_mouse_events', True):
+        if self._can_handle_shortcut() and self.enable_mouse_events and not self.regions_locked:
             self.__handle_delete_selection()
 
     def _shortcut_clear_selections(self):
-        if self._can_handle_shortcut() and getattr(self, 'enable_mouse_events', True):
+        if self._can_handle_shortcut() and self.enable_mouse_events and not self.regions_locked:
             self.clear_selections()
 
     def __init_shotcuts(self):
@@ -1389,7 +1409,7 @@ class VideoDisplayComponent(QWidget):
                     self._dragging_compare_divider = True
             return
 
-        if not self.enable_mouse_events:
+        if self.regions_locked or not self.enable_mouse_events:
             if event.button() == Qt.RightButton:
                 self.context_menu.exec(event.globalPosition().toPoint())
             return
@@ -1627,7 +1647,7 @@ class VideoDisplayComponent(QWidget):
             self.update_preview_with_rect(draw_selection=False)
             return
 
-        if not self.enable_mouse_events:
+        if self.regions_locked or not self.enable_mouse_events:
             if getattr(self, 'compare_mode', False):
                 self.update_cursor_shape(pos)
             return
@@ -1738,7 +1758,7 @@ class VideoDisplayComponent(QWidget):
             self._dragging_compare_divider = False
             return
 
-        if not self.enable_mouse_events:
+        if self.regions_locked or not self.enable_mouse_events:
             return
 
         if getattr(self, 'is_drawing_stroke', False) and getattr(self, 'current_stroke', None):

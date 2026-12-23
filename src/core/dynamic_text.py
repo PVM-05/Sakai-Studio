@@ -48,6 +48,7 @@ class Track:
     outline: bool = True
     fade_in: int = 0
     fade_out: int = 0
+    companion: bool = False  # Dòng dịch đi kèm chữ Trung: chỉ xóa, không dịch lại
     shared: bool = False  # Runtime link to the removal workspace, saved as a normal protection.
 
     def __post_init__(self):
@@ -247,6 +248,54 @@ def scan_motion(frames, detect, step=6, stop=None, progress=None, count=None, re
     return tracks
 
 
+def _same_caption(a, b):
+    return (re.findall(r"\d+",a) == re.findall(r"\d+",b) and
+            (a==b or (min(len(a),len(b)) >= 5 and SequenceMatcher(None,a,b).ratio() >= 0.86)))
+
+
+def settle_static(tracks, gap=12):
+    """Hold captions that never move, whatever the background behind them does.
+
+    Optical flow follows a moving background, and one short reading pulls the box off its
+    first letters. When most samples agree on a place, every frame takes that place. A short
+    gap between two identical captions at the same place is a missed reading, even when a
+    flash looked like a cut.
+    """
+    resting = {}
+    for t in tracks:
+        if len(t.keys) < 2 or t.corrections:
+            continue
+        quads = np.stack([t.samples[k] for k in t.keys])
+        middle = np.median(quads,axis=0)
+        line = min(np.linalg.norm(middle[3]-middle[0]),np.linalg.norm(middle[1]-middle[0]))
+        close = np.abs(quads-middle).max(axis=(1,2)) <= 0.25*line
+        if close.mean() < 0.7:
+            continue
+        # Cover the small spread of the readings that agree.
+        low,high = np.percentile(quads[close],[10,90],axis=0)
+        center = middle.mean(0)
+        resting[t] = np.where(middle<center,low,high).astype(np.float32), line
+        t.samples = {k:resting[t][0].copy() for k in (t.start,t.end)}
+        t.keys = sorted(t.samples)
+    result = []
+    for t in sorted(tracks,key=lambda u:u.start):
+        for p in reversed(result):
+            if not 0 < t.start-p.end <= gap+1 or p.action!=t.action or not _same_caption(p.text,t.text):
+                continue
+            place,line = resting.get(p) or resting.get(t) or (None,0)
+            if place is None or np.abs(p.quad(p.end)-t.quad(t.start)).max() > 0.35*line:
+                continue
+            p.samples.update(t.samples)
+            p.keys = sorted(p.samples)
+            p.end = t.end
+            if t in resting:
+                resting[p] = resting[t]
+            break
+        else:
+            result.append(t)
+    return result
+
+
 def _match(active, predicted, detections):
     pairs = []
     for t in active:
@@ -257,10 +306,7 @@ def _match(active, predicted, detections):
             delta = np.linalg.norm((points.mean(axis=0) - center) / size)
             if delta > 0.85:
                 continue
-            if re.findall(r"\d+",text) != re.findall(r"\d+",t.text):
-                continue
-            if text != t.text and (min(len(text), len(t.text)) < 5 or
-                                   SequenceMatcher(None, text, t.text).ratio() < 0.86):
+            if not _same_caption(text,t.text):
                 continue
             pairs.append((delta, idx, t))
     assigned = {}

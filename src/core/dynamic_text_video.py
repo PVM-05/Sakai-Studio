@@ -61,7 +61,7 @@ def scan(path, step, stop, progress, bidirectional=False):
                 progress(n, f"Đang quét {n}/{total} · {found} cụm chữ")
         if bidirectional:
             detect = dt.read_ocr(max_width=832)
-            return dt.scan_motion(frames(cap, stop), lambda _, f: detect(f), step, stop, update, total)
+            return dt.settle_static(dt.scan_motion(frames(cap, stop), lambda _, f: detect(f), step, stop, update, total))
         return dt.track_frames(frames(cap, stop), dt.read_ocr(), step, stop, update, total)
 
 
@@ -301,7 +301,7 @@ def save_draft(path, source, tracks, *, mode=None):
         raise ValueError("Không ghi bản nháp vào video gốc.")
     data = {"version":1, "video":_identity(source), "tracks":[
         {"text":t.text, "vi":t.vi, "action":t.action, "style":t.style, "light":t.light, "start":t.start, "end":t.end,
-         "fade_in":t.fade_in,"fade_out":t.fade_out,"touchup":t.touchup,"face":t.face,"ink":t.ink,"outline":t.outline,
+         "fade_in":t.fade_in,"fade_out":t.fade_out,"touchup":t.touchup,"companion":t.companion,"face":t.face,"ink":t.ink,"outline":t.outline,
          "samples":{i:q.tolist() for i,q in t.samples.items()},
          "corrections":{i:q.tolist() for i,q in t.corrections.items()}} for t in tracks]}
     if mode is not None:
@@ -332,6 +332,7 @@ def load_draft(path, source, total, *, with_mode=False):
                      bool(row["light"]),points(row["corrections"]),row.get("style","plain"),
                      row.get("touchup") is True,row.get("face","bold"),row.get("ink",""),
                      row.get("outline",True) is True)
+        t.companion = row.get("companion") is True
         for key in ("fade_in","fade_out"):
             value = row.get(key,0)
             if type(value) is not int or not 0<=value<=10000:
