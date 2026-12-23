@@ -668,35 +668,63 @@ def lettering(frame, q):
         return None
     # Outlines may stick out of a tight box a little, never far.
     mask &= cv2.dilate(box,_disc(2*max(4,int(line*0.14))+1))
-    mask = _plain_ink(frame[roi],box,mask,line)
-    return roi,_missed_letters(frame[roi],q-[x0,y0],inside,core,mask,line)*np.uint8(255)
+    tight = _plain_ink(frame[roi],box,mask,line)
+    return roi,_missed_letters(frame[roi],q-[x0,y0],inside,core,tight,mask,line)*np.uint8(255)
 
 
-def _missed_letters(crop, q, inside, core, mask, line):
-    """Add the letters of a second colour, which the brightness of the main ones leaves out."""
+def _missed_letters(crop, q, inside, core, mask, whole, line):
+    """Add the letters of a second colour, which the main ones leave out.
+
+    The colour also changes where a see-through letter lies over another part of the scene.
+    """
     along = q[1]-q[0] if np.linalg.norm(q[1]-q[0]) >= np.linalg.norm(q[3]-q[0]) else q[3]-q[0]
     y,x = np.indices(mask.shape,np.float32)
     along = along/np.linalg.norm(along)
-    cells = np.floor(((x-q[0,0])*along[0]+(y-q[0,1])*along[1])/line).astype(np.int32)
-    empty = [inside&(cells==n) for n in np.unique(cells[inside])]
-    empty = [c for c in empty if np.count_nonzero(c) > 0.4*line*line and mask[c].mean() < 0.2]
-    if not empty:
+    cells = np.floor(((x-q[0,0])*along[0]+(y-q[0,1])*along[1])/(line*0.5)).astype(np.int32)
+    names,share = [n for n in np.unique(cells[inside]) if (core&(cells==n)).any()],{}
+    for n in names:
+        share[n] = mask[core&(cells==n)].mean()
+    # A letter spans two halves, so a bare half is judged with the thin ones beside it.
+    runs,group = [],[]
+    for n in names+[None]:
+        if n is not None and share[n] < 0.65:
+            group.append(n)
+            continue
+        if group and min(share[g] for g in group) < 0.25:
+            runs.append(np.isin(cells,group))
+        group = []
+    if not runs:
         return mask
     kernel = _disc(max(5,int(line*0.28)|1))
     soft = cv2.GaussianBlur(crop,(3,3),0)
     reliefs = [cv2.morphologyEx(soft,op,kernel).max(2) for op in (cv2.MORPH_TOPHAT,cv2.MORPH_BLACKHAT)]
-    own = [_own_strokes(r > 40,inside,core,line)&inside for r in reliefs]
     mask = mask.copy()
-    for cell in empty:
-        middle,edge = cell&core,cell&~core
-        if not middle.any() or not edge.any():
+    beyond = cv2.dilate(inside.astype(np.uint8),_disc(2*int(line*0.1)+3)) == 0
+    for column in runs:
+        cell = column&inside
+        middle,edge,outer = cell&core,cell&~core,column&beyond
+        if not edge.any():
             continue
-        ink = max(own,key=lambda on:on[middle].mean()-on[edge].mean())
-        if 0.12 <= ink[middle].mean() <= 0.75 and ink[middle].mean() > ink[edge].mean()+0.1:
-            # Cells do not match glyphs, so take the whole strokes that enter this one.
-            _,labels = cv2.connectedComponents(ink.astype(np.uint8))
-            strokes = np.isin(labels,np.unique(labels[cell&ink]))
-            mask |= cv2.dilate(strokes.astype(np.uint8),_disc(2*max(3,int(line*0.14))+1))
+        own = []
+        for relief in reliefs:
+            otsu = cv2.threshold(relief[cell].reshape(-1,1),0,255,cv2.THRESH_OTSU)[0]
+            raw = relief > min(40,max(20,otsu*0.8))
+            ink = _own_strokes(raw,inside,core,line)&inside
+            # A pattern that carries on above and below the line is the backdrop, not a letter.
+            around = max(ink[edge].mean(),raw[outer].mean() if outer.any() else 0)
+            own.append((ink[middle].mean()-around,ink))
+        gain,ink = max(own,key=lambda pair:pair[0])
+        if gain <= 0.1 or not 0.12 <= ink[middle].mean() <= 0.75:
+            continue
+        # Strokes that are already covered are no missed letter, only a thin or sparse one.
+        if (ink&(mask==0))[middle].sum() < 0.3*ink[middle].sum():
+            continue
+        if whole[middle].mean() >= 0.25:
+            mask |= whole&cell.astype(np.uint8)
+        # Cells do not match glyphs, so take the whole strokes that enter this one.
+        _,labels = cv2.connectedComponents(ink.astype(np.uint8))
+        strokes = np.isin(labels,np.unique(labels[cell&ink]))
+        mask |= cv2.dilate(strokes.astype(np.uint8),_disc(2*max(3,int(line*0.14))+1))
     return mask
 
 
