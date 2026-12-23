@@ -4,7 +4,6 @@
 - Thẻ giám sát GPU/VRAM & Công cụ Benchmark hiệu năng GPU
 - Bộ cấu hình mẫu 1-click (Fast, Ultra Quality, Balanced)
 - Xuất / Nhập file cấu hình JSON
-- Đếm số lượng cài đặt từng sub-tab
 """
 
 import json
@@ -20,6 +19,7 @@ from src.core.config import config, tr, VERSION, PROJECT_HOME_URL, PROJECT_ISSUE
 from src.core.tools.folder_memory import FolderMemoryDialog
 from src.core.tools.version_service import VersionService
 from src.core.tools.concurrent import TaskExecutor
+from src.desktop.ui.component.design import PAGE_MARGINS, PAGE_SPACING, PageHeader, fit_setting_cards
 
 class AdvancedSettingInterface(QWidget):
     """Giao diện Cài Đặt Nâng Cao chia sub-tab chuyên biệt với thanh tìm kiếm & các cải tiến trải nghiệm:
@@ -38,25 +38,20 @@ class AdvancedSettingInterface(QWidget):
 
     def __init_widgets(self):
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(16, 16, 16, 16)
-        main_layout.setSpacing(12)
+        main_layout.setContentsMargins(*PAGE_MARGINS)
+        main_layout.setSpacing(PAGE_SPACING)
 
-        # 1. Thanh Header chứa Sub-Navigation Pivot bên trái & SearchLineEdit bên phải
-        header_layout = QHBoxLayout()
-        header_layout.setContentsMargins(0, 0, 0, 0)
-        
-        self.pivot = Pivot(self)
+        header = PageHeader("Cài đặt nâng cao", "Thông số kỹ thuật dùng chung cho mọi công cụ.", self)
         self.search_edit = SearchLineEdit(self)
-        self.search_edit.setPlaceholderText("Tìm kiếm")
+        self.search_edit.setPlaceholderText("Tìm cài đặt")
         self.search_edit.setClearButtonEnabled(True)
-        self.search_edit.setFixedWidth(320)
+        self.search_edit.setFixedWidth(260)
         self.search_edit.textChanged.connect(self._on_search_text_changed)
+        header.add(self.search_edit)
+        main_layout.addWidget(header)
 
-        header_layout.addWidget(self.pivot, 0, QtCore.Qt.AlignLeft)
-        header_layout.addStretch(1)
-        header_layout.addWidget(self.search_edit, 0, QtCore.Qt.AlignRight)
-
-        main_layout.addLayout(header_layout)
+        self.pivot = Pivot(self)
+        main_layout.addWidget(self.pivot, 0, QtCore.Qt.AlignLeft)
 
         # 2. QStackedWidget chứa 3 tab scrollable
         self.stackedWidget = QStackedWidget(self)
@@ -83,19 +78,19 @@ class AdvancedSettingInterface(QWidget):
         # Thêm các item vào Pivot bar (dùng && để Qt render thành & trên UI)
         self.pivot.addItem(
             routeKey="system_tab",
-            text=f"{tr['Setting'].get('SystemTab', 'Hệ Thống && Giao Diện')} ({self._count_cards_in_scroll(self.systemScrollWidget)})",
+            text="Chung",
             onClick=lambda: self.stackedWidget.setCurrentIndex(0),
             icon=FluentIcon.SETTING
         )
         self.pivot.addItem(
             routeKey="video_tab",
-            text=f"{tr['Setting'].get('VideoTab', 'Chỉnh Sửa Video && Xóa Phụ Đề')} ({self._count_cards_in_scroll(self.videoScrollWidget)})",
+            text="Xử lý video",
             onClick=lambda: self.stackedWidget.setCurrentIndex(1),
             icon=FluentIcon.VIDEO
         )
         self.pivot.addItem(
             routeKey="srt_tab",
-            text=f"{tr['Setting'].get('SrtTab', 'Tính Năng SRT && OCR')} ({self._count_cards_in_scroll(self.srtScrollWidget)})",
+            text="Phụ đề",
             onClick=lambda: self.stackedWidget.setCurrentIndex(2),
             icon=FluentIcon.DOCUMENT
         )
@@ -117,25 +112,18 @@ class AdvancedSettingInterface(QWidget):
         scroll.setAttribute(QtCore.Qt.WA_StyledBackground)
         return scroll
 
-    def _count_cards_in_scroll(self, scroll: ScrollArea) -> int:
-        """Đếm số lượng thẻ cài đặt trong scroll area"""
-        count = 0
-        for group in scroll.widget().findChildren(SettingCardGroup):
-            count += len(group.findChildren(SettingCard))
-        return count
-
     def setup_ui(self):
         """Khởi tạo tất cả các thẻ cài đặt phân nhóm theo 3 thẻ phụ"""
 
         # ==========================================
         # TAB 1: HỆ THỐNG && GIAO DIỆN
         # ==========================================
-        self.preset_group = SettingCardGroup("Bộ Cấu Hình Mẫu Nhanh", self.systemScrollWidget.widget())
+        self.preset_group = SettingCardGroup("Cấu hình có sẵn", self.systemScrollWidget.widget())
 
         self.preset_fast_card = PushSettingCard(
-            text="Kích Hoạt",
+            text="Kích hoạt",
             icon=FluentIcon.SPEED_HIGH,
-            title="Chế Độ Siêu Tốc",
+            title="Chế độ siêu tốc",
             content="Tối ưu tốc độ xử lý nhanh nhất, tắt các bộ lọc làm mượt tiêu tốn thời gian",
             parent=self.preset_group
         )
@@ -143,26 +131,26 @@ class AdvancedSettingInterface(QWidget):
         self.preset_fast_card.clicked.connect(lambda: self.apply_preset("fast"))
 
         self.preset_ultra_card = PushSettingCard(
-            text="Kích Hoạt",
+            text="Kích hoạt",
             icon=FluentIcon.BRUSH,
-            title="Chế Độ Chất Lượng Tối Đa",
-            content="Bật đầy đủ Poisson Blending, Temporal Smoothing, Sharpen, Whisper AI & Bảo tồn màu sắc HDR",
+            title="Chế độ chất lượng tối đa",
+            content="Hòa nền, khử nhấp nháy, làm nét, nghe thêm giọng nói và giữ màu HDR. Chạy chậm hơn.",
             parent=self.preset_group
         )
         self.preset_ultra_card.setToolTip("Click để tự động bật chế độ xóa phụ đề chất lượng video cao cấp nhất.")
         self.preset_ultra_card.clicked.connect(lambda: self.apply_preset("ultra"))
 
         self.preset_balanced_card = PushSettingCard(
-            text="Kích Hoạt",
+            text="Kích hoạt",
             icon=FluentIcon.SETTING,
-            title="Chế Độ Cân Bằng",
+            title="Chế độ cân bằng",
             content="Khôi phục về cấu hình cân bằng tối ưu giữa tốc độ và chất lượng ban đầu",
             parent=self.preset_group
         )
         self.preset_balanced_card.setToolTip("Click để tự động áp dụng cấu hình cân bằng mặc định.")
         self.preset_balanced_card.clicked.connect(lambda: self.apply_preset("balanced"))
 
-        self.system_interface_group = SettingCardGroup("Giao diện và Ngôn ngữ", self.systemScrollWidget.widget())
+        self.system_interface_group = SettingCardGroup("Ngôn ngữ giao diện", self.systemScrollWidget.widget())
         
         self.interface_combo = ComboBoxSettingCard(
             configItem=config.interface,
@@ -174,7 +162,7 @@ class AdvancedSettingInterface(QWidget):
         )
         self.interface_combo.setToolTip("Thay đổi ngôn ngữ hiển thị ứng dụng.")
 
-        self.system_storage_group = SettingCardGroup("Lưu trữ và Quản lý Cấu hình", self.systemScrollWidget.widget())
+        self.system_storage_group = SettingCardGroup("Lưu trữ và sao lưu", self.systemScrollWidget.widget())
         
         self.save_directory = PushSettingCard(
             text=tr["Setting"]["ChooseDirectory"],
@@ -196,7 +184,7 @@ class AdvancedSettingInterface(QWidget):
         self.check_update_on_startup.setToolTip("Tự động kiểm tra bản cập nhật mới từ GitHub mỗi khi khởi động ứng dụng.")
 
         self.export_config_card = PushSettingCard(
-            text="Xuất File",
+            text="Xuất tệp",
             icon=FluentIcon.SAVE,
             title="Xuất tệp cấu hình cài đặt JSON",
             content="Lưu toàn bộ tùy chỉnh cấu hình hiện tại ra tệp JSON để sao lưu hoặc chia sẻ",
@@ -206,7 +194,7 @@ class AdvancedSettingInterface(QWidget):
         self.export_config_card.clicked.connect(self.export_settings_json)
 
         self.import_config_card = PushSettingCard(
-            text="Nhập File",
+            text="Nhập tệp",
             icon=FluentIcon.FOLDER,
             title="Nhập tệp cấu hình cài đặt JSON",
             content="Nạp cấu hình từ tệp JSON sao lưu để áp dụng nhanh",
@@ -216,7 +204,7 @@ class AdvancedSettingInterface(QWidget):
         self.import_config_card.clicked.connect(self.import_settings_json)
 
         self.reset_defaults_card = PushSettingCard(
-            text="Khôi Phục",
+            text="Khôi phục",
             icon=FluentIcon.HISTORY,
             title="Khôi phục cài đặt mặc định",
             content="Đặt lại toàn bộ các tùy chọn cài đặt hệ thống về cấu hình tối ưu ban đầu",
@@ -259,7 +247,7 @@ class AdvancedSettingInterface(QWidget):
         # ==========================================
         # self.step1_group = SettingCardGroup("Khởi tạo và Khoanh vùng", self.videoScrollWidget.widget())
 
-        self.step2_group = SettingCardGroup("Lựa chọn Mô hình Trí tuệ Nhân tạo", self.videoScrollWidget.widget())
+        self.step2_group = SettingCardGroup("Mô hình và card đồ họa", self.videoScrollWidget.widget())
 
         # Thẻ thông tin GPU trực quan trong tab Video
         self.gpu_info_card = SettingCard(
@@ -271,7 +259,7 @@ class AdvancedSettingInterface(QWidget):
         self.gpu_info_card.setToolTip("Hiển thị tên GPU, VRAM thực tế và hạn mức số khung hình xử lý đồng thời.")
 
         self.gpu_benchmark_card = PushSettingCard(
-            text="Chạy Đo",
+            text="Chạy đo",
             icon=FluentIcon.SPEED_HIGH,
             title="Đánh giá hiệu năng đồ họa",
             content="Kiểm tra tốc độ xử lý tính toán thực tế của Card màn hình và tính toán số FPS ước tính",
@@ -555,7 +543,6 @@ class AdvancedSettingInterface(QWidget):
         self.subtitle_timeline_forward_frame_count.setToolTip("Số khung hình mở rộng tiến về phía sau dòng thời gian.")
 
         # Format word wrapping for all child labels across all tabs
-        self._format_card_labels()
 
     def setup_layout(self):
         """Thêm các SettingCardGroup vào ExpandLayout của 3 sub-tab"""
@@ -581,7 +568,7 @@ class AdvancedSettingInterface(QWidget):
         self.systemLayout.addWidget(self.about_group)
 
         self.systemLayout.setSpacing(16)
-        self.systemLayout.setContentsMargins(16, 16, 16, 48)
+        self.systemLayout.setContentsMargins(0, 4, 12, 24)
 
         # Tab 2: Video Editing
         # self.step1_group.addSettingCard(self.auto_tighten_card)
@@ -610,7 +597,7 @@ class AdvancedSettingInterface(QWidget):
 
 
         self.videoLayout.setSpacing(16)
-        self.videoLayout.setContentsMargins(16, 16, 16, 48)
+        self.videoLayout.setContentsMargins(0, 4, 12, 24)
 
         # Tab 3: SRT Features
         self.srt_feature_group.addSettingCard(self.export_srt_card)
@@ -632,13 +619,9 @@ class AdvancedSettingInterface(QWidget):
         self.srtLayout.addWidget(self.subtitle_detection_group)
 
         self.srtLayout.setSpacing(16)
-        self.srtLayout.setContentsMargins(16, 16, 16, 48)
+        self.srtLayout.setContentsMargins(0, 4, 12, 24)
 
-        # Cho phép tất cả các nhãn cài đặt tự động xuống dòng và tự động co giãn chiều cao
-        for child in self.findChildren(QtWidgets.QWidget):
-            if hasattr(child, 'contentLabel') and hasattr(child, 'titleLabel'):
-                child.contentLabel.setWordWrap(True)
-                child.titleLabel.setWordWrap(True)
+        fit_setting_cards(self)
 
 
     def apply_preset(self, preset_name: str):
@@ -730,7 +713,7 @@ class AdvancedSettingInterface(QWidget):
         def _on_done(ok: bool, text: str):
             self._benchmark_running = False
             self._bench_worker = None
-            title = "Kết Quả Kiểm Tra Hiệu Năng GPU" if ok else "Lỗi Kiểm Tra Hiệu Năng"
+            title = "Kết quả kiểm tra hiệu năng GPU" if ok else "Lỗi kiểm tra hiệu năng"
             self.show_message_box(title, text)
 
         worker.done.connect(_on_done)
@@ -895,7 +878,7 @@ class AdvancedSettingInterface(QWidget):
             "Bạn có chắc chắn muốn đặt lại toàn bộ cài đặt phần mềm về cấu hình mặc định tối ưu ban đầu không?",
             self
         )
-        w.yesButton.setText("Đồng ý Khôi Phục")
+        w.yesButton.setText("Khôi phục")
         w.cancelButton.setText("Hủy")
         if w.exec():
             config.set(config.hardwareAcceleration, bool(HARDWARD_ACCELERATION_OPTION))
@@ -960,7 +943,7 @@ class AdvancedSettingInterface(QWidget):
     def choose_srt_save_directory(self):
         """Chọn thư mục lưu file SRT mặc định"""
         folder = FolderMemoryDialog.getExistingDirectory(
-            self, tr['Setting'].get('ChooseSrtDirectory', "Chọn Thư Mục Lưu File SRT"), category="srt_default")
+            self, tr['Setting'].get('ChooseSrtDirectory', "Chọn thư mục lưu file SRT"), category="srt_default")
         if not folder:
             return
 
@@ -984,48 +967,8 @@ class AdvancedSettingInterface(QWidget):
         if hasattr(self, 'burn_translated_subtitles_card'):
             self.burn_translated_subtitles_card.setEnabled(checked)
 
-    def _format_card_labels(self):
-        """Cấu hình tự động xuống dòng và chiều cao hiển thị phù hợp cho tất cả SettingCards"""
-        # Cải tiến WordWrap cho nhãn cài đặt
-        for child in self.findChildren(QWidget):
-            if hasattr(child, 'contentLabel') and hasattr(child, 'titleLabel'):
-                child.contentLabel.setWordWrap(True)
-                child.titleLabel.setWordWrap(True)
-                
-                child.titleLabel.setMinimumWidth(180)
-                child.contentLabel.setMinimumWidth(220)
-                
-                content_text = child.contentLabel.text()
-                desc_len = len(content_text) if content_text else 0
-                
-                if desc_len > 80:
-                    child.contentLabel.setMinimumHeight(55)
-                    height = 105
-                elif desc_len > 40:
-                    child.contentLabel.setMinimumHeight(38)
-                    height = 85
-                else:
-                    child.contentLabel.setMinimumHeight(18)
-                    height = 70
-                    
-                if desc_len == 0:
-                    height = 55
-                    
-                child.setMinimumHeight(height)
-                child.setMaximumHeight(16777215)
-
     def retranslateUi(self):
         """Cập nhật lại văn bản hiển thị trên các SettingCard khi đổi ngôn ngữ nóng"""
-        try:
-            if "system_tab" in self.pivot.items:
-                self.pivot.items["system_tab"].setText(f"{tr['Setting'].get('SystemTab', 'Hệ Thống && Giao Diện')} ({self._count_cards_in_scroll(self.systemScrollWidget)})")
-            if "video_tab" in self.pivot.items:
-                self.pivot.items["video_tab"].setText(f"{tr['Setting'].get('VideoTab', 'Chỉnh Sửa Video && Xóa Phụ Đề')} ({self._count_cards_in_scroll(self.videoScrollWidget)})")
-            if "srt_tab" in self.pivot.items:
-                self.pivot.items["srt_tab"].setText(f"{tr['Setting'].get('SrtTab', 'Tính Năng SRT && OCR')} ({self._count_cards_in_scroll(self.srtScrollWidget)})")
-        except Exception:
-            pass
-
         self.subtitle_detection_group.titleLabel.setText(tr["Setting"]["SubtitleDetectionSetting"])
         self.about_group.titleLabel.setText(tr["Setting"]["AboutSetting"])
 
@@ -1086,4 +1029,3 @@ class AdvancedSettingInterface(QWidget):
         self.project_link.setContent(tr["Setting"]["ProjectLinkDesc"])
 
         self.update_gpu_info()
-        self._format_card_labels()

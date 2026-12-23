@@ -18,7 +18,6 @@ from qfluentwidgets import (
     RangeSettingCard,
     ComboBoxSettingCard,
     ComboBox,
-    TitleLabel,
     FluentIcon,
     SettingCard,
     DoubleSpinBox,
@@ -29,6 +28,7 @@ from qfluentwidgets import (
 )
 from src.core.config import config, tr
 from src.ai_engines.tts_engine import TTSEngine
+from src.desktop.ui.component.design import PAGE_MARGINS, PageHeader, fit_setting_cards
 
 
 class DoubleSpinBoxSettingCard(SettingCard):
@@ -103,7 +103,7 @@ class TTSPreviewCard(SettingCard):
     def __init__(self, parent=None):
         super().__init__(
             FluentIcon.PLAY,
-            "Chọn Giọng Đọc Mẫu Và Nghe Thử Tiếng Việt",
+            "Chọn giọng đọc mẫu và nghe thử tiếng Việt",
             "Chọn một trong 22 giọng đọc mẫu tiếng Việt hoặc dùng cấu hình hiện tại để tổng hợp và nghe thử trực tiếp trên card đồ họa.",
             parent,
         )
@@ -119,7 +119,7 @@ class TTSPreviewCard(SettingCard):
         self.previewEdit.setPlaceholderText("Nhập câu tiếng Việt cần nghe thử...")
         self.previewEdit.setText("Xin chào, đây là giọng lồng tiếng tự nhiên được tổng hợp trực tiếp trên card đồ họa.")
 
-        self.previewBtn = PrimaryPushButton("Nghe Thử Tiếng Việt", self)
+        self.previewBtn = PrimaryPushButton("Nghe thử tiếng Việt", self)
         self.previewBtn.setIcon(FluentIcon.VOLUME)
         self.previewBtn.clicked.connect(self._onPreviewClicked)
 
@@ -210,22 +210,26 @@ class MMOSettingInterface(ScrollArea):
     def _init_ui(self):
         self.setWidget(self.scrollWidget)
         self.setWidgetResizable(True)
+        self.enableTransparentBackground()
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scrollWidget.setObjectName("scrollWidget")
         self.expandLayout.setSpacing(20)
-        self.expandLayout.setContentsMargins(28, 20, 28, 28)
+        self.expandLayout.setContentsMargins(*PAGE_MARGINS)
 
-        self.title = TitleLabel("Cấu Hình Sản Xuất Video Và Lồng Tiếng", self)
+        self.title = PageHeader("Cấu hình MMO", "Kiểu phụ đề, biến đổi khung hình và giọng đọc cho lượt chạy hàng loạt.",
+                                self.scrollWidget)
+        self.title.setFixedHeight(self.title.sizeHint().height())
         self.expandLayout.addWidget(self.title)
 
     def _init_settings(self):
         # =====================================================================
         # NHÓM 1: BIẾN ĐỔI KHUNG HÌNH & PHỤ ĐỀ CHỐNG BẢN QUYỀN
         # =====================================================================
-        self.mmoGroup = SettingCardGroup("Biến Đổi Video Chống Bản Quyền", self.scrollWidget)
+        self.mmoGroup = SettingCardGroup("Khung hình và phụ đề", self.scrollWidget)
 
         self.flipCard = SwitchSettingCard(
             FluentIcon.SYNC,
-            "Lật Ngang Khung Hình Video",
+            "Lật ngang khung hình video",
             "Tự động lật ngược video theo chiều ngang để thay đổi bố cục hình ảnh gốc.",
             configItem=config.mmoHorizontalFlip,
             parent=self.mmoGroup,
@@ -233,7 +237,7 @@ class MMOSettingInterface(ScrollArea):
 
         self.speedCard = DoubleSpinBoxSettingCard(
             FluentIcon.SPEED_OFF,
-            "Tốc Độ Phát Video Và Âm Thanh",
+            "Tốc độ phát video và âm thanh",
             "Tăng hoặc giảm nhẹ tốc độ phát (ví dụ 1.05 hoặc 0.95) để thay đổi mã nhận diện thời gian.",
             configItem=config.mmoSpeedMultiplier,
             parent=self.mmoGroup,
@@ -242,7 +246,7 @@ class MMOSettingInterface(ScrollArea):
         self.cropCard = RangeSettingCard(
             config.mmoCropPercentage,
             FluentIcon.CUT,
-            "Tỷ Lệ Cắt Viền Khung Hình",
+            "Tỷ lệ cắt viền khung hình",
             "Cắt bớt phần trăm viền xung quanh khung hình từ 1% đến 50% để tránh trùng khớp khung hình.",
             self.mmoGroup,
         )
@@ -250,15 +254,15 @@ class MMOSettingInterface(ScrollArea):
         self.subStyleCard = ComboBoxSettingCard(
             config.mmoSubStyle,
             FluentIcon.FONT,
-            "Phong Cách Phụ Đề Chèn Lại",
+            "Phong cách phụ đề chèn lại",
             "Định dạng màu sắc và viền chữ nổi bật dành cho các nền tảng video ngắn.",
-            texts=["Phong cách Vàng Nổi Bật", "Phong cách Trắng Viền Đen", "Phong cách Điện Ảnh Cổ Điển", "Tùy Chỉnh"],
+            texts=["Vàng nổi bật", "Trắng viền đen", "Điện ảnh cổ điển", "Tùy chỉnh"],
             parent=self.mmoGroup,
         )
 
         self.smartMaskCard = SwitchSettingCard(
             FluentIcon.EDIT,
-            "Mặt Nạ Bám Sát Nét Chữ",
+            "Mặt nạ bám sát nét chữ",
             "Chỉ xóa đúng các điểm ảnh thuộc nét chữ phụ đề thay vì xóa cả khung chữ nhật, giữ lại tối đa chi tiết nền.",
             configItem=config.mmoSmartTextMask,
             parent=self.mmoGroup,
@@ -274,11 +278,11 @@ class MMOSettingInterface(ScrollArea):
         # =====================================================================
         # NHÓM 2: CẤU HÌNH CHÍNH LỒNG TIẾNG TRÍ TUỆ NHÂN TẠO
         # =====================================================================
-        self.ttsGroup = SettingCardGroup("Lồng Tiếng Trí Tuệ Nhân Tạo Trên Card Đồ Họa", self.scrollWidget)
+        self.ttsGroup = SettingCardGroup("Lồng tiếng tự động", self.scrollWidget)
 
         self.enableTTSCard = SwitchSettingCard(
             FluentIcon.MICROPHONE,
-            "Bật Lồng Tiếng Tự Động",
+            "Bật lồng tiếng tự động",
             "Tổng hợp giọng nói đa ngôn ngữ trực tiếp trên card đồ họa bằng mô hình khuếch tán và tự động hòa trộn vào video.",
             configItem=config.mmoEnableTTS,
             parent=self.ttsGroup,
@@ -287,15 +291,15 @@ class MMOSettingInterface(ScrollArea):
         self.ttsModeCard = ComboBoxSettingCard(
             config.mmoTTSMode,
             FluentIcon.PEOPLE,
-            "Chế Độ Tạo Giọng Đọc",
+            "Chế độ tạo giọng đọc",
             "Chọn nhân bản theo giọng mẫu, thiết kế giọng mới theo thuộc tính nhân vật, hoặc để mô hình tự chọn giọng.",
-            texts=["Nhân Bản Giọng Nói Từ Mẫu", "Thiết Kế Giọng Nói Theo Thuộc Tính", "Giọng Đọc Tự Động"],
+            texts=["Nhân bản giọng nói từ mẫu", "Thiết kế giọng nói theo thuộc tính", "Giọng đọc tự động"],
             parent=self.ttsGroup,
         )
 
         self.duckingCard = DoubleSpinBoxSettingCard(
             FluentIcon.VOLUME,
-            "Âm Lượng Âm Thanh Gốc Khi Lồng Tiếng",
+            "Âm lượng âm thanh gốc khi lồng tiếng",
             "Hạ nhỏ âm lượng gốc của video để làm nổi bật giọng đọc mới (0.15 tương ứng 15% âm lượng ban đầu).",
             configItem=config.mmoAudioDuckingVolume,
             parent=self.ttsGroup,
@@ -305,7 +309,7 @@ class MMOSettingInterface(ScrollArea):
 
         self.ttsSpeedCard = DoubleSpinBoxSettingCard(
             FluentIcon.SPEED_OFF,
-            "Tốc Độ Phát Ngôn",
+            "Tốc độ phát ngôn",
             "Điều chỉnh tốc độ đọc câu phụ đề từ 0.5 đến 2.0 (1.0 là tốc độ tiêu chuẩn).",
             configItem=config.mmoTTSSpeed,
             parent=self.ttsGroup,
@@ -315,7 +319,7 @@ class MMOSettingInterface(ScrollArea):
 
         self.syncDurationCard = SwitchSettingCard(
             FluentIcon.HISTORY,
-            "Tự Động Khớp Thời Lượng Phụ Đề",
+            "Tự động khớp thời lượng phụ đề",
             "Tự động điều chỉnh thời lượng phát âm của từng câu khớp chính xác với khoảng thời gian hiển thị phụ đề.",
             configItem=config.mmoTTSSyncDuration,
             parent=self.ttsGroup,
@@ -331,11 +335,11 @@ class MMOSettingInterface(ScrollArea):
         # =====================================================================
         # NHÓM 3: THIẾT LẬP NHÂN BẢN GIỌNG NÓI
         # =====================================================================
-        self.cloneGroup = SettingCardGroup("Thiết Lập Nhân Bản Giọng Nói", self.scrollWidget)
+        self.cloneGroup = SettingCardGroup("Thiết lập nhân bản giọng nói", self.scrollWidget)
 
         self.autoExtractRefCard = SwitchSettingCard(
             FluentIcon.VIDEO,
-            "Tự Động Trích Xuất Giọng Mẫu Từ Video Nguồn",
+            "Tự động trích xuất giọng mẫu từ video nguồn",
             "Tự động tách nhạc nền và lấy 8 giây giọng nói rõ nhất từ chính video đầu vào để nhân bản giọng gốc.",
             configItem=config.mmoTTSAutoExtractRef,
             parent=self.cloneGroup,
@@ -343,9 +347,9 @@ class MMOSettingInterface(ScrollArea):
 
         ref_path = config.mmoTTSRefAudioPath.value
         self.refAudioCard = PushSettingCard(
-            "Chọn Tệp Giọng Mẫu",
+            "Chọn tệp giọng mẫu",
             FluentIcon.MUSIC,
-            "Tệp Âm Thanh Hoặc Đặc Trưng Giọng Mẫu",
+            "Tệp âm thanh hoặc đặc trưng giọng mẫu",
             ref_path if ref_path else "Chọn tệp âm thanh 3 đến 10 giây hoặc tệp đặc trưng giọng đã lưu để nhân bản.",
             parent=self.cloneGroup,
         )
@@ -353,7 +357,7 @@ class MMOSettingInterface(ScrollArea):
 
         self.refTextCard = LineEditSettingCard(
             FluentIcon.DOCUMENT,
-            "Nội Dung Văn Bản Của Giọng Mẫu",
+            "Nội dung văn bản của giọng mẫu",
             "Nhập lời thoại của tệp giọng mẫu để tăng độ chính xác. Nếu để trống, hệ thống sẽ tự động nhận diện.",
             placeholder="Để trống để tự động nhận diện lời thoại giọng mẫu...",
             configItem=config.mmoTTSRefText,
@@ -361,9 +365,9 @@ class MMOSettingInterface(ScrollArea):
         )
 
         self.savePromptCard = PushSettingCard(
-            "Lưu Đặc Trưng Giọng",
+            "Lưu đặc trưng giọng",
             FluentIcon.SAVE,
-            "Lưu Mẫu Giọng Đã Mã Hóa Để Tái Sử Dụng",
+            "Lưu mẫu giọng đã mã hóa để tái sử dụng",
             "Trích xuất đặc trưng từ tệp âm thanh mẫu và lưu thành tệp riêng giúp các lần chạy sau nạp tức thì.",
             parent=self.cloneGroup,
         )
@@ -378,12 +382,12 @@ class MMOSettingInterface(ScrollArea):
         # =====================================================================
         # NHÓM 4: THIẾT KẾ GIỌNG NÓI THEO THUỘC TÍNH
         # =====================================================================
-        self.designGroup = SettingCardGroup("Thiết Kế Giọng Nói Theo Thuộc Tính", self.scrollWidget)
+        self.designGroup = SettingCardGroup("Thiết kế giọng nói theo thuộc tính", self.scrollWidget)
 
         self.genderCard = ComboBoxSettingCard(
             config.mmoTTSGender,
             FluentIcon.PEOPLE,
-            "Giới Tính Giọng Đọc",
+            "Giới tính giọng đọc",
             "Chỉ định giới tính cho giọng đọc được thiết kế tự động.",
             texts=["Tự động", "Giọng Nam", "Giọng Nữ"],
             parent=self.designGroup,
@@ -392,7 +396,7 @@ class MMOSettingInterface(ScrollArea):
         self.ageCard = ComboBoxSettingCard(
             config.mmoTTSAge,
             FluentIcon.CALENDAR,
-            "Độ Tuổi Giọng Đọc",
+            "Độ tuổi giọng đọc",
             "Chọn độ tuổi mong muốn của người phát ngôn.",
             texts=["Tự động", "Trẻ em", "Thiếu niên", "Thanh niên", "Trung niên", "Cao tuổi"],
             parent=self.designGroup,
@@ -401,7 +405,7 @@ class MMOSettingInterface(ScrollArea):
         self.pitchCard = ComboBoxSettingCard(
             config.mmoTTSPitch,
             FluentIcon.VOLUME,
-            "Cao Độ Giọng Đọc",
+            "Cao độ giọng đọc",
             "Điều chỉnh độ trầm bổng của âm sắc giọng nói.",
             texts=["Tự động", "Rất trầm", "Trầm", "Trung bình", "Cao", "Rất cao"],
             parent=self.designGroup,
@@ -410,7 +414,7 @@ class MMOSettingInterface(ScrollArea):
         self.styleCard = ComboBoxSettingCard(
             config.mmoTTSStyle,
             FluentIcon.MICROPHONE,
-            "Phong Cách Phát Âm",
+            "Phong cách phát âm",
             "Chọn phong cách phát ngôn bình thường hoặc giọng thì thầm.",
             texts=["Bình thường", "Giọng thì thầm"],
             parent=self.designGroup,
@@ -418,7 +422,7 @@ class MMOSettingInterface(ScrollArea):
 
         self.customInstructCard = LineEditSettingCard(
             FluentIcon.EDIT,
-            "Thuộc Tính Giọng Bổ Sung",
+            "Thuộc tính giọng bổ sung",
             "Nhập thêm thuộc tính khẩu âm hoặc phương ngữ cách nhau bằng dấu phẩy nếu cần.",
             placeholder="Nhập thuộc tính bổ sung...",
             configItem=config.mmoTTSInstructCustom,
@@ -435,19 +439,19 @@ class MMOSettingInterface(ScrollArea):
         # =====================================================================
         # NHÓM 5: THAM SỐ KHUẾCH TÁN CHUYÊN SÂU & NGHE THỬ
         # =====================================================================
-        self.advancedTTSGroup = SettingCardGroup("Tham Số Giải Mã Khuếch Tán Và Kiểm Thử", self.scrollWidget)
+        self.advancedTTSGroup = SettingCardGroup("Tham số giải mã khuếch tán và kiểm thử", self.scrollWidget)
 
         self.numStepCard = RangeSettingCard(
             config.mmoTTSNumStep,
             FluentIcon.SPEED_HIGH,
-            "Số Bước Giải Mã Khuếch Tán",
+            "Số bước giải mã khuếch tán",
             "Số bước lặp mở mặt nạ âm thanh từ 4 đến 64 (mặc định 32 cho chất lượng cao, giảm xuống 16 để tăng gấp đôi tốc độ).",
             self.advancedTTSGroup,
         )
 
         self.guidanceCard = DoubleSpinBoxSettingCard(
             FluentIcon.ALIGNMENT,
-            "Hệ Số Dẫn Hướng Phân Loại",
+            "Hệ số dẫn hướng phân loại",
             "Mức độ bám sát đặc trưng giọng mẫu và thuộc tính từ 0.0 đến 4.0 (mặc định 2.0).",
             configItem=config.mmoTTSGuidanceScale,
             parent=self.advancedTTSGroup,
@@ -457,7 +461,7 @@ class MMOSettingInterface(ScrollArea):
 
         self.denoiseCard = SwitchSettingCard(
             FluentIcon.BROOM,
-            "Khử Nhiễu Âm Thanh Khi Tổng Hợp",
+            "Khử nhiễu âm thanh khi tổng hợp",
             "Kích hoạt thẻ khử nhiễu nội bộ của mô hình để tạo ra giọng nói trong trẻo hơn.",
             configItem=config.mmoTTSDenoise,
             parent=self.advancedTTSGroup,
@@ -465,7 +469,7 @@ class MMOSettingInterface(ScrollArea):
 
         self.preprocessPromptCard = SwitchSettingCard(
             FluentIcon.CUT,
-            "Tiền Xử Lý Cắt Khoảng Lặng Giọng Mẫu",
+            "Tiền xử lý cắt khoảng lặng giọng mẫu",
             "Tự động loại bỏ các đoạn im lặng thừa trong tệp âm thanh mẫu và chuẩn hóa dấu câu trước khi nhân bản.",
             configItem=config.mmoTTSPreprocessPrompt,
             parent=self.advancedTTSGroup,
@@ -473,7 +477,7 @@ class MMOSettingInterface(ScrollArea):
 
         self.postprocessOutputCard = SwitchSettingCard(
             FluentIcon.COMPLETED,
-            "Hậu Xử Lý Làm Mượt Âm Thanh Đầu Ra",
+            "Hậu xử lý làm mượt âm thanh đầu ra",
             "Tự động cắt khoảng lặng dài và làm mượt biên độ đầu cuối để tránh tiếng nổ lách tách khi ghép câu.",
             configItem=config.mmoTTSPostprocessOutput,
             parent=self.advancedTTSGroup,
@@ -481,7 +485,7 @@ class MMOSettingInterface(ScrollArea):
 
         self.normalizeTextCard = SwitchSettingCard(
             FluentIcon.FONT,
-            "Chuẩn Hóa Chữ Số Và Ngày Tháng",
+            "Chuẩn hóa chữ số và ngày tháng",
             "Tự động chuyển đổi các con số trong câu phụ đề sang dạng chữ đọc tương ứng trước khi phát âm.",
             configItem=config.mmoTTSNormalizeText,
             parent=self.advancedTTSGroup,
@@ -489,7 +493,7 @@ class MMOSettingInterface(ScrollArea):
 
         self.flashInferCard = SwitchSettingCard(
             FluentIcon.DEVELOPER_TOOLS,
-            "Tăng Tốc Đồ Họa Chuyên Sâu",
+            "Tăng tốc đồ họa chuyên sâu",
             "Sử dụng nhân tính toán tối ưu và đồ thị phần cứng trên card đồ họa để tăng tốc độ tổng hợp lên gấp 2 lần.",
             configItem=config.mmoTTSFlashInfer,
             parent=self.advancedTTSGroup,
@@ -517,18 +521,13 @@ class MMOSettingInterface(ScrollArea):
 
     def _apply_word_wrap(self):
         """Đảm bảo tất cả các thẻ cài đặt tự động xuống dòng và điều chỉnh chiều cao theo độ dài văn bản."""
-        for card in self.findChildren(SettingCard):
-            if hasattr(card, "titleLabel"):
-                card.titleLabel.setWordWrap(True)
-            if hasattr(card, "contentLabel"):
-                card.contentLabel.setWordWrap(True)
-            card.setMinimumHeight(72)
+        fit_setting_cards(self)
 
     def _choose_ref_audio(self):
         """Mở hộp thoại chọn tệp âm thanh hoặc tệp đặc trưng giọng mẫu tùy chỉnh."""
         file_path, _ = QFileDialog.getOpenFileName(
             self,
-            "Chọn Tệp Giọng Mẫu Hoặc Đặc Trưng Giọng",
+            "Chọn tệp giọng mẫu hoặc đặc trưng giọng",
             "",
             "Tệp Giọng Mẫu (*.wav *.mp3 *.m4a *.flac *.ogg *.pt);;Tất cả tệp (*.*)",
         )
@@ -551,9 +550,9 @@ class MMOSettingInterface(ScrollArea):
 
         save_path, _ = QFileDialog.getSaveFileName(
             self,
-            "Lưu Tệp Đặc Trưng Giọng Mẫu",
+            "Lưu tệp đặc trưng giọng mẫu",
             os.path.splitext(os.path.basename(ref_path))[0] + ".pt",
-            "Tệp Đặc Trưng Giọng (*.pt)",
+            "Tệp đặc trưng giọng (*.pt)",
         )
         if not save_path:
             return
@@ -581,7 +580,7 @@ class MMOSettingInterface(ScrollArea):
             self.customInstructCard.lineEdit.setText(instruct)
 
         self.previewCard.previewBtn.setEnabled(False)
-        self.previewCard.previewBtn.setText("Đang Tổng Hợp...")
+        self.previewCard.previewBtn.setText("Đang tổng hợp...")
         InfoBar.info("Đang tổng hợp giọng đọc tiếng Việt", "Hệ thống đang chạy mô hình trên card đồ họa, vui lòng đợi...", parent=self, duration=3000)
 
         worker = TTSPreviewWorker(action="preview", text=text, instruct=instruct, parent=self)
@@ -593,7 +592,7 @@ class MMOSettingInterface(ScrollArea):
 
     def _on_worker_finished(self, success: bool, file_path: str, message: str):
         self.previewCard.previewBtn.setEnabled(True)
-        self.previewCard.previewBtn.setText("Nghe Thử Tiếng Việt")
+        self.previewCard.previewBtn.setText("Nghe thử tiếng Việt")
         self.savePromptCard.button.setEnabled(True)
 
         if success:

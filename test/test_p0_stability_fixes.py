@@ -118,7 +118,7 @@ def test_advanced_setting_gpu_benchmark_no_shape_crash(monkeypatch):
         adv.run_gpu_benchmark()
         assert len(shown) == 1
         assert "Lỗi" not in shown[0][0]
-        assert "Kết Quả" in shown[0][0]
+        assert "Kết quả" in shown[0][0]
     finally:
         adv.close()
 

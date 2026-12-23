@@ -298,7 +298,7 @@ def test_no_parentheses_in_key_ui_text():
     # Nút thu gọn thiết lập giọng mặc định
     toggle_text = interface.btn_toggle_default_voice_settings.text()
     assert "(" not in toggle_text and ")" not in toggle_text
-    assert toggle_text == "Tùy Chọn Giọng Mặc Định Dự Phòng"
+    assert toggle_text == "Giọng dùng khi chưa phân vai"
 
     # Mục lựa chọn phần cứng
     hw_items = [
@@ -449,14 +449,14 @@ def test_casting_table_pure_ai_presets_and_audition():
     assert interface.casting_table.columnCount() == 6
     header_labels = [interface.casting_table.horizontalHeaderItem(c).text() for c in range(6)]
     assert "Mẫu Giọng Nguồn" not in header_labels
-    assert "Giọng Đọc Trí Tuệ Nhân Tạo" in header_labels
+    assert "Giọng đọc trí tuệ nhân tạo" in header_labels
     assert header_labels == [
-        "Mã Nhân Vật",
-        "Tên Nhân Vật",
-        "Số Câu Thoại",
-        "Giọng Đọc Trí Tuệ Nhân Tạo",
-        "Trạng Thái",
-        "Thao Tác",
+        "Mã nhân vật",
+        "Tên nhân vật",
+        "Số câu thoại",
+        "Giọng đọc trí tuệ nhân tạo",
+        "Trạng thái",
+        "Nghe thử",
     ]
 
 
@@ -2068,19 +2068,19 @@ def test_master_detection_button_dynamic_state_and_label(tmp_path):
 
     # Chưa có dữ liệu: nút bị khóa
     assert ui.btn_auto_detect_speakers.isEnabled() is False
-    assert ui.btn_auto_detect_speakers.text() == "Tự Động Nhận Diện Nhân Vật"
+    assert ui.btn_auto_detect_speakers.text() == "Tự động nhận diện nhân vật"
 
     # Có phụ đề: nút mở khóa
     ui.subtitle_blocks = [SubtitleBlock(1, "00:00:01,000", "00:00:02,000", "Chào")]
     ui._update_identify_button_state()
     assert ui.btn_auto_detect_speakers.isEnabled() is True
-    assert ui.btn_auto_detect_speakers.text() == "Tự Động Nhận Diện Nhân Vật"
+    assert ui.btn_auto_detect_speakers.text() == "Tự động nhận diện nhân vật"
 
     # Đã có nhân vật phân vai: nút đổi nhãn thành Phân Tích Lại Nhân Vật
     ui.speaker_profiles = {"Người nói 1": {"speaker_id": "spk_1"}}
     ui._update_identify_button_state()
     assert ui.btn_auto_detect_speakers.isEnabled() is True
-    assert ui.btn_auto_detect_speakers.text() == "Phân Tích Lại Nhân Vật"
+    assert ui.btn_auto_detect_speakers.text() == "Phân tích lại nhân vật"
 
 
 def test_dubbing_report_quality_scoring_and_to_dict():
@@ -2201,7 +2201,7 @@ def test_subtitle_table_dual_audition_and_filter():
     btn_listen = ui.sub_table.cellWidget(0, 5)
     assert isinstance(btn_listen, QPushButton)
     assert hasattr(ui, "btn_preview_selected_row")
-    assert ui.btn_preview_selected_row.text() == "Nghe Thử Câu Đang Chọn"
+    assert ui.btn_preview_selected_row.text() == "Nghe thử câu"
 
     # Kiểm tra bộ lọc "Chỉ hiện dòng cần duyệt"
     ui.combo_sub_filter.setCurrentText("Chỉ hiện dòng cần duyệt")

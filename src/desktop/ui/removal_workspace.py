@@ -3,12 +3,13 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QVBoxLayout, QWidget
 from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, ComboBox, InfoBar, MessageBox, ScrollArea)
 
 from src.core.config import config
 from src.core.dynamic_text import Track
 from src.core.tools.common_tools import is_image_file
+from src.desktop.ui.component.design import caption
 from src.desktop.ui.component.task_list_component import TaskStatus
 from src.desktop.ui.dynamic_text_interface import DynamicTextInterface
 from src.desktop.ui.home_interface import HomeInterface
@@ -45,11 +46,9 @@ class RemovalWorkspace(QWidget):
         self.goal = ComboBox(card)
         self.goal.addItems([name for name, _ in GOALS])
         body.addWidget(self.goal)
-        self.about = CaptionLabel(card)
-        self.about.setWordWrap(True)
+        self.about = caption(parent=card)
         body.addWidget(self.about)
-        self.hint = CaptionLabel(card)
-        self.hint.setWordWrap(True)
+        self.hint = caption(parent=card, tone="accent")
         body.addWidget(self.hint)
         home.right_layout.insertWidget(0, card)
 
@@ -69,14 +68,9 @@ class RemovalWorkspace(QWidget):
         self.remaining = CaptionLabel(home)
         self.remaining.hide()
         home.summary_row.insertWidget(2, self.remaining)
-        # Hai nút dùng chung một ô. Đặt chồng trong lưới thì nút ẩn làm mất khoảng cách giữa các hàng.
-        for shared, extra, row, column in ((home.add_area_button, editor.draw, 0, 1),
-                                           (home.mask_preview_button, editor.preview, 1, 0)):
-            home.button_layout.removeWidget(shared)
-            cell = QHBoxLayout()
-            cell.addWidget(shared)
-            cell.addWidget(extra)
-            home.button_layout.addLayout(cell, row, column)
+        # Nút của phần bám chữ đứng cạnh nút cùng vai trò, mỗi lúc chỉ một nút hiện
+        for shared, extra in ((home.add_area_button, editor.draw), (home.mask_preview_button, editor.preview)):
+            home.summary_row.insertWidget(home.summary_row.indexOf(shared)+1, extra)
         editor.slider.hide()
         self.region_parts = (home.settings_scroll, home.setting_interface.tools_card, home.status_summary_label,
                              home.btn_compare_preview, home.add_area_button, home.mask_preview_button,

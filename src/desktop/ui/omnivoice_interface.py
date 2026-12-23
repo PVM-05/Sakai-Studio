@@ -62,12 +62,16 @@ from PySide6.QtWidgets import (
 
 )
 
+from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtCore import Qt, Signal, QThread, QUrl, QTimer
-from PySide6.QtGui import QColor, QPainter, QPainterPath
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath
 
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 
 from qfluentwidgets import (
+    isDarkTheme,
+    setFont,
+    TransparentPushButton,
 
     ScrollArea,
 
@@ -125,6 +129,7 @@ from qfluentwidgets import (
 
 )
 
+from src.desktop.ui.component.design import ROW_REVIEW, ROW_UNASSIGNED, PAGE_MARGINS, PAGE_SPACING, PageHeader, set_tone, style_step, tone_color
 from src.core.config import config, app_config, BASE_DIR
 
 from src.core.tools.folder_memory import FolderMemoryDialog
@@ -344,15 +349,15 @@ SPEAKER_VOICE_PRESETS: Dict[str, str] = {
 
 MULTI_SPEAKER_MODE_ITEMS = [
 
-    ("Một Giọng Đọc Đồng Nhất Cho Toàn Bộ Phụ Đề", "single"),
+    ("Một giọng đọc đồng nhất cho toàn bộ phụ đề", "single"),
 
-    ("Tự Động Nhận Diện Nhiều Người Nói Từ Video Gốc", "auto_video_cluster"),
+    ("Tự động nhận diện nhiều người nói từ video gốc", "auto_video_cluster"),
 
-    ("Nhái Giọng Trực Tiếp Từng Câu Theo Video Gốc", "per_line_video_clone"),
+    ("Nhái giọng trực tiếp từng câu theo video gốc", "per_line_video_clone"),
 
-    ("Tự Động Phân Vai Đa Nhân Vật Từ Văn Bản Phụ Đề", "auto_srt_text"),
+    ("Tự động phân vai đa nhân vật từ văn bản phụ đề", "auto_srt_text"),
 
-    ("Phân Vai Tùy Chỉnh Theo Bảng Nhân Vật", "custom_table"),
+    ("Phân vai tùy chỉnh theo bảng nhân vật", "custom_table"),
 
 ]
 
@@ -1048,7 +1053,7 @@ class _ProgressBarCanvas(QWidget):
         path.addRoundedRect(0, 0, w, h, 4, 4)
         painter.setClipPath(path)
 
-        painter.fillRect(0, 0, w, h, QColor("#E0E0E0"))
+        painter.fillRect(0, 0, w, h, QColor(255, 255, 255, 40) if isDarkTheme() else QColor(0, 0, 0, 26))
 
         r_high = getattr(self.owner, "ratio_high", 0.0)
         r_rev = getattr(self.owner, "ratio_review", 0.0)
@@ -1057,9 +1062,9 @@ class _ProgressBarCanvas(QWidget):
         w_rev = int(round(w * r_rev))
 
         if w_high > 0:
-            painter.fillRect(0, 0, w_high, h, QColor("#4CAF50"))
+            painter.fillRect(0, 0, w_high, h, tone_color("success"))
         if w_rev > 0:
-            painter.fillRect(w_high, 0, w_rev, h, QColor("#FFA726"))
+            painter.fillRect(w_high, 0, w_rev, h, tone_color("warning"))
 
         painter.end()
 
@@ -1096,22 +1101,18 @@ class CastingProgressBarWidget(QWidget):
             self.bar_canvas.update()
             return
 
-        high_count = sum(
-            1 for b in blocks
-            if getattr(b, "is_speaker_locked", False) or getattr(b, "confidence_level", "") == "high"
-        )
-        review_count = sum(
-            1 for b in blocks
-            if not getattr(b, "is_speaker_locked", False) and getattr(b, "confidence_level", "") == "review_needed"
-        )
-        unassigned_count = sum(
-            1 for b in blocks
-            if not getattr(b, "is_speaker_locked", False) and getattr(b, "confidence_level", "") in ("unassigned", "")
-        )
-        assigned_count = sum(
-            1 for b in blocks
-            if getattr(b, "speaker", "") and getattr(b, "speaker", "") not in ("Chưa xác định", "unassigned", "")
-        )
+        high_count = review_count = unassigned_count = assigned_count = 0
+        for block in blocks:
+            # Câu chưa có người nói luôn tính là chưa xác định, kể cả khi độ tin cậy còn ở giá trị mặc định
+            assigned = getattr(block, "speaker", "") not in ("Chưa xác định", "unassigned", "", None)
+            confidence = getattr(block, "confidence_level", "")
+            assigned_count += assigned
+            if getattr(block, "is_speaker_locked", False) or (confidence == "high" and assigned):
+                high_count += 1
+            elif confidence == "review_needed":
+                review_count += 1
+            else:
+                unassigned_count += 1
         locked_count = sum(1 for b in blocks if getattr(b, "is_speaker_locked", False))
 
         self.ratio_high = high_count / float(total)
@@ -1278,129 +1279,42 @@ class OmniVoiceInterface(ScrollArea):
         self.container = QWidget(self)
 
         self.setWidget(self.container)
-
         self.setWidgetResizable(True)
-
+        self.enableTransparentBackground()
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.container.setObjectName("omnivoiceContainer")
 
         root_layout = QVBoxLayout(self.container)
+        root_layout.setContentsMargins(*PAGE_MARGINS)
+        root_layout.setSpacing(PAGE_SPACING)
 
-        root_layout.setContentsMargins(24, 18, 24, 18)
-
-        root_layout.setSpacing(14)
-
-        # =====================================================================
-
-        # 1. TIÊU ĐỀ GIAO DIỆN & TÁC VỤ NHANH
-
-        # =====================================================================
-
-        header_card = CardWidget(self.container)
-
-        header_layout = QVBoxLayout(header_card)
-
-        header_layout.setContentsMargins(18, 14, 18, 14)
-
-        header_layout.setSpacing(10)
-
-        top_row = QHBoxLayout()
-
-        title_box = QVBoxLayout()
-
-        title_lbl = TitleLabel("Lồng Tiếng Trí Tuệ Nhân Tạo", header_card)
-
-        title_lbl.setWordWrap(True)
-
-        desc_lbl = CaptionLabel(
-
-            "Tự động nhận diện người nói, phân vai nhân vật và lồng tiếng đa ngôn ngữ trên card đồ họa NVIDIA.",
-
-            header_card,
-
-        )
-
-        desc_lbl.setWordWrap(True)
-
-        title_box.addWidget(title_lbl)
-
-        title_box.addWidget(desc_lbl)
-
-        top_row.addLayout(title_box, 1)
-
-        self.btn_cancel_task = PushButton("Hủy Tác Vụ", header_card)
-
-        self.btn_cancel_task.setIcon(FluentIcon.CLOSE)
-
+        header = PageHeader("Lồng tiếng", "Nhận diện người nói, phân vai và tạo giọng đọc cho từng câu phụ đề.",
+                            self.container)
+        self.btn_cancel_task = PushButton(FluentIcon.CLOSE, "Hủy tác vụ", header)
         self.btn_cancel_task.setEnabled(False)
+        self.btn_free_vram = PushButton(FluentIcon.BROOM, "Giải phóng card đồ họa", header)
+        self.btn_free_vram.setToolTip("Gỡ mô hình khỏi bộ nhớ card đồ họa khi cần chạy việc khác")
+        header.add(self.btn_free_vram, self.btn_cancel_task)
+        root_layout.addWidget(header)
 
-        top_row.addWidget(self.btn_cancel_task, 0, Qt.AlignRight | Qt.AlignTop)
-
-        self.btn_free_vram = PushButton("Giải Phóng Bộ Nhớ Card Đồ Họa", header_card)
-
-        self.btn_free_vram.setIcon(FluentIcon.BROOM)
-
-        top_row.addWidget(self.btn_free_vram, 0, Qt.AlignRight | Qt.AlignTop)
-
-        header_layout.addLayout(top_row)
-
-        root_layout.addWidget(header_card)
-
-        # =====================================================================
-
-        # 2. THANH ĐIỀU HƯỚNG QUY TRÌNH 5 BƯỚC
-
-        # =====================================================================
-
+        # Năm bước theo thứ tự. Bước đang mở được tô màu, bước đã xong đổi màu chữ.
         nav_card = CardWidget(self.container)
-
         nav_layout = QHBoxLayout(nav_card)
-
-        nav_layout.setContentsMargins(14, 10, 14, 10)
-
-        nav_layout.setSpacing(8)
-
-        self.btn_prev_step = PushButton("Bước Trước", nav_card)
-
-        self.btn_prev_step.setIcon(FluentIcon.LEFT_ARROW)
-
-        self.btn_prev_step.setEnabled(False)
-
+        nav_layout.setContentsMargins(8, 8, 8, 8)
+        nav_layout.setSpacing(4)
         self.step_buttons = []
-
-        step_labels = [
-
-            "1. Nguồn Đầu Vào",
-
-            "2. Quản Lý Nhân Vật",
-
-            "3. Biên Tập Phụ Đề",
-
-            "4. Cân Chỉnh Âm Thanh",
-
-            "5. Kiểm Tra Và Xuất",
-
-        ]
-
-        for idx, lbl in enumerate(step_labels):
-
-            btn = PushButton(lbl, nav_card)
-
+        for idx, lbl in enumerate(("1. Nguồn", "2. Nhân vật", "3. Phụ đề", "4. Âm thanh", "5. Xuất")):
+            btn = TransparentPushButton(lbl, nav_card)
+            btn.setMinimumWidth(60)
             btn.clicked.connect(lambda checked=False, i=idx: self._on_step_button_clicked(i))
-
             self.step_buttons.append(btn)
-
-        self.btn_next_step = PushButton("Bước Tiếp Theo", nav_card)
-
-        self.btn_next_step.setIcon(FluentIcon.RIGHT_ARROW)
-
-        nav_layout.addWidget(self.btn_prev_step)
-
-        for btn in self.step_buttons:
-
             nav_layout.addWidget(btn, 1)
-
+        self.btn_prev_step = PushButton(FluentIcon.LEFT_ARROW, "Bước trước", nav_card)
+        self.btn_prev_step.setEnabled(False)
+        self.btn_next_step = PrimaryPushButton(FluentIcon.RIGHT_ARROW, "Bước tiếp theo", nav_card)
+        nav_layout.addSpacing(8)
+        nav_layout.addWidget(self.btn_prev_step)
         nav_layout.addWidget(self.btn_next_step)
-
         root_layout.addWidget(nav_card)
 
         # =====================================================================
@@ -1433,19 +1347,19 @@ class OmniVoiceInterface(ScrollArea):
 
         sub_file_layout.setSpacing(10)
 
-        sub_file_layout.addWidget(SubtitleLabel("Tệp Phụ Đề Và Video Nguồn", sub_file_card))
+        sub_file_layout.addWidget(StrongBodyLabel("Tệp phụ đề và video nguồn", sub_file_card))
 
         sub_file_btn_row = QHBoxLayout()
 
-        self.btn_load_srt = PushButton("Chọn Tệp Phụ Đề", sub_file_card)
+        self.btn_load_srt = PushButton("Chọn tệp phụ đề", sub_file_card)
 
         self.btn_load_srt.setIcon(FluentIcon.DOCUMENT)
 
-        self.btn_load_video = PushButton("Chọn Video Nguồn Để Ghép", sub_file_card)
+        self.btn_load_video = PushButton("Chọn video nguồn", sub_file_card)
 
         self.btn_load_video.setIcon(FluentIcon.VIDEO)
 
-        self.btn_clear_video = PushButton("Bỏ Chọn Video", sub_file_card)
+        self.btn_clear_video = PushButton("Bỏ chọn video", sub_file_card)
 
         self.btn_clear_video.setIcon(FluentIcon.DELETE)
 
@@ -1467,7 +1381,7 @@ class OmniVoiceInterface(ScrollArea):
         p0_layout.addWidget(sub_file_card)
 
         # Các thuộc tính tương thích ngược cho kiểm thử tự động
-        self.btn_identify_characters = PushButton("Nhận Diện Nhân Vật Từ Video + SRT", self)
+        self.btn_identify_characters = PushButton("Nhận diện nhân vật từ video + SRT", self)
         self.btn_identify_characters.setVisible(False)
         self.lbl_detect_source_hint = CaptionLabel("Nạp tệp SRT và video để bắt đầu nhận diện nhân vật.", self)
         self.lbl_detect_source_hint.setWordWrap(True)
@@ -1477,7 +1391,7 @@ class OmniVoiceInterface(ScrollArea):
         self.chk_single_unified_voice.setVisible(False)
 
         # Nút chuyển đổi thu gọn thiết lập giọng mặc định (mặc định đóng để giảm rối mắt)
-        self.btn_toggle_default_voice_settings = PushButton("Tùy Chọn Giọng Mặc Định Dự Phòng", self.page_step_0)
+        self.btn_toggle_default_voice_settings = PushButton("Giọng dùng khi chưa phân vai", self.page_step_0)
 
         self.btn_toggle_default_voice_settings.setIcon(FluentIcon.CHEVRON_RIGHT_MED)
 
@@ -1501,7 +1415,7 @@ class OmniVoiceInterface(ScrollArea):
 
         general_voice_layout.setSpacing(10)
 
-        general_voice_layout.addWidget(SubtitleLabel("Thiết Lập Giọng Nói Mặc Định", general_voice_card))
+        general_voice_layout.addWidget(StrongBodyLabel("Thiết lập giọng nói mặc định", general_voice_card))
 
         mode_row = QHBoxLayout()
 
@@ -1509,7 +1423,7 @@ class OmniVoiceInterface(ScrollArea):
 
         lbl_mode = BodyLabel("Chế độ tạo giọng:", general_voice_card)
 
-        lbl_mode.setStyleSheet("font-weight: bold;")
+        setFont(lbl_mode, 14, QFont.DemiBold)
 
         lbl_mode.setWordWrap(True)
 
@@ -1517,11 +1431,11 @@ class OmniVoiceInterface(ScrollArea):
 
         self.combo_mode.addItems([
 
-            "Nhân Bản Giọng Nói Từ Mẫu",
+            "Nhân bản giọng nói từ mẫu",
 
-            "Thiết Kế Giọng Nói Theo Thuộc Tính",
+            "Thiết kế giọng nói theo thuộc tính",
 
-            "Giọng Đọc Tự Động",
+            "Giọng đọc tự động",
 
         ])
 
@@ -1530,7 +1444,7 @@ class OmniVoiceInterface(ScrollArea):
 
         lbl_lang = BodyLabel("Ngôn ngữ đọc:", general_voice_card)
 
-        lbl_lang.setStyleSheet("font-weight: bold;")
+        setFont(lbl_lang, 14, QFont.DemiBold)
 
         lbl_lang.setWordWrap(True)
 
@@ -1558,7 +1472,7 @@ class OmniVoiceInterface(ScrollArea):
 
         lbl_vn_cat = BodyLabel("Giọng đọc mẫu tiếng Việt:", general_voice_card)
 
-        lbl_vn_cat.setStyleSheet("font-weight: bold;")
+        setFont(lbl_vn_cat, 14, QFont.DemiBold)
 
         lbl_vn_cat.setWordWrap(True)
 
@@ -1578,11 +1492,11 @@ class OmniVoiceInterface(ScrollArea):
 
         self.edit_vn_sample_text.setClearButtonEnabled(True)
 
-        self.btn_preview_vn_voice = PrimaryPushButton("Nghe Thử Tiếng Việt", general_voice_card)
+        self.btn_preview_vn_voice = PrimaryPushButton("Nghe thử tiếng Việt", general_voice_card)
 
         self.btn_preview_vn_voice.setIcon(FluentIcon.VOLUME)
 
-        self.btn_use_vn_voice_as_ref = PushButton("Chốt Làm Giọng Mẫu Chính", general_voice_card)
+        self.btn_use_vn_voice_as_ref = PushButton("Chốt làm giọng mẫu chính", general_voice_card)
 
         self.btn_use_vn_voice_as_ref.setIcon(FluentIcon.ACCEPT)
 
@@ -1612,37 +1526,37 @@ class OmniVoiceInterface(ScrollArea):
 
         clone_layout.setSpacing(10)
 
-        clone_title = SubtitleLabel("Thiết Lập Nhân Bản Giọng Nói Từ Mẫu", self.clone_card)
+        clone_title = StrongBodyLabel("Thiết lập nhân bản giọng nói từ mẫu", self.clone_card)
 
         clone_title.setWordWrap(True)
 
         clone_layout.addWidget(clone_title, 0, 0, 1, 3)
 
-        self.btn_pick_ref_audio = PushButton("Chọn Tệp Âm Thanh Mẫu", self.clone_card)
+        self.btn_pick_ref_audio = PushButton("Chọn tệp âm thanh mẫu", self.clone_card)
 
         self.btn_pick_ref_audio.setIcon(FluentIcon.MUSIC)
 
         clone_layout.addWidget(self.btn_pick_ref_audio, 1, 0)
 
-        self.btn_extract_ref_video = PushButton("Tách Giọng Mẫu Từ Video", self.clone_card)
+        self.btn_extract_ref_video = PushButton("Tách giọng mẫu từ video", self.clone_card)
 
         self.btn_extract_ref_video.setIcon(FluentIcon.VIDEO)
 
         clone_layout.addWidget(self.btn_extract_ref_video, 1, 1)
 
-        self.btn_play_ref_audio = PushButton("Nghe Giọng Mẫu", self.clone_card)
+        self.btn_play_ref_audio = PushButton("Nghe giọng mẫu", self.clone_card)
 
         self.btn_play_ref_audio.setIcon(FluentIcon.VOLUME)
 
         clone_layout.addWidget(self.btn_play_ref_audio, 1, 2)
 
-        self.btn_load_prompt_pt = PushButton("Nạp Mẫu Giọng Đã Mã Hóa", self.clone_card)
+        self.btn_load_prompt_pt = PushButton("Nạp mẫu giọng đã mã hóa", self.clone_card)
 
         self.btn_load_prompt_pt.setIcon(FluentIcon.FOLDER)
 
         clone_layout.addWidget(self.btn_load_prompt_pt, 2, 0)
 
-        self.btn_save_prompt_pt = PushButton("Lưu Mẫu Giọng Đã Mã Hóa", self.clone_card)
+        self.btn_save_prompt_pt = PushButton("Lưu mẫu giọng đã mã hóa", self.clone_card)
 
         self.btn_save_prompt_pt.setIcon(FluentIcon.SAVE)
 
@@ -1678,7 +1592,7 @@ class OmniVoiceInterface(ScrollArea):
 
         clone_layout.addWidget(self.edit_ref_text, 4, 1)
 
-        self.btn_transcribe_ref = PushButton("Nhận Diện Lời Thoại Mẫu", self.clone_card)
+        self.btn_transcribe_ref = PushButton("Nhận diện lời thoại mẫu", self.clone_card)
 
         self.btn_transcribe_ref.setIcon(FluentIcon.MICROPHONE)
 
@@ -1695,7 +1609,7 @@ class OmniVoiceInterface(ScrollArea):
 
         design_layout.setSpacing(10)
 
-        design_title = SubtitleLabel("Thiết Kế Giọng Nói Theo Thuộc Tính Nhân Vật", self.design_card)
+        design_title = StrongBodyLabel("Thiết kế giọng nói theo thuộc tính nhân vật", self.design_card)
 
         design_title.setWordWrap(True)
 
@@ -1767,7 +1681,7 @@ class OmniVoiceInterface(ScrollArea):
 
         auto_voice_layout.setContentsMargins(18, 14, 18, 14)
 
-        auto_voice_layout.addWidget(SubtitleLabel("Chế Độ Giọng Đọc Tự Động", self.auto_voice_card))
+        auto_voice_layout.addWidget(StrongBodyLabel("Chế độ giọng đọc tự động", self.auto_voice_card))
 
         lbl_auto_desc = BodyLabel(
 
@@ -1788,6 +1702,7 @@ class OmniVoiceInterface(ScrollArea):
         self.default_voice_settings_container.setVisible(False)
 
         p0_layout.addWidget(self.default_voice_settings_container)
+        p0_layout.addStretch(1)
 
         self.step_stack.addWidget(self.page_step_0)
 
@@ -1818,7 +1733,7 @@ class OmniVoiceInterface(ScrollArea):
         diarize_top_row.setSpacing(8)
 
         lbl_multi_mode = BodyLabel("Phương pháp lồng tiếng:", diarize_card)
-        lbl_multi_mode.setStyleSheet("font-weight: bold;")
+        setFont(lbl_multi_mode, 14, QFont.DemiBold)
         lbl_multi_mode.setWordWrap(True)
 
         self.combo_multi_speaker_mode = ComboBox(diarize_card)
@@ -1826,7 +1741,7 @@ class OmniVoiceInterface(ScrollArea):
             self.combo_multi_speaker_mode.addItem(label_vn)
         self.combo_multi_speaker_mode.setMinimumWidth(260)
 
-        self.btn_auto_detect_speakers = PrimaryPushButton("Tự Động Nhận Diện Nhân Vật", diarize_card)
+        self.btn_auto_detect_speakers = PrimaryPushButton("Tự động nhận diện nhân vật", diarize_card)
         self.btn_auto_detect_speakers.setIcon(FluentIcon.PEOPLE)
         self.btn_auto_detect_speakers.setEnabled(False)
         self.btn_auto_detect_speakers.setMinimumHeight(36)
@@ -1850,7 +1765,7 @@ class OmniVoiceInterface(ScrollArea):
         self.combo_single_unified_preset.addItems(list(VIETNAMESE_VOICE_CATALOG.keys()))
         self.combo_single_unified_preset.setMinimumWidth(320)
 
-        self.btn_preview_single_unified = PushButton("Nghe Thử Giọng Này", self.container_single_voice)
+        self.btn_preview_single_unified = PushButton("Nghe thử giọng này", self.container_single_voice)
         self.btn_preview_single_unified.setIcon(FluentIcon.VOLUME)
 
         single_voice_row.addWidget(lbl_unified)
@@ -1895,8 +1810,8 @@ class OmniVoiceInterface(ScrollArea):
         lbl_sensitivity.setWordWrap(True)
         self.combo_clustering_sensitivity = ComboBox(self.container_multi_voice)
         self.combo_clustering_sensitivity.addItem("Độ nhạy cân bằng")
-        self.combo_clustering_sensitivity.addItem("Độ nhạy cao — Phân tách chi tiết")
-        self.combo_clustering_sensitivity.addItem("Độ nhạy thấp — Ưu tiên gộp nhóm")
+        self.combo_clustering_sensitivity.addItem("Độ nhạy cao, tách chi tiết")
+        self.combo_clustering_sensitivity.addItem("Độ nhạy thấp, ưu tiên gộp nhóm")
 
         diarize_clustering_row.addWidget(lbl_count_mode)
         diarize_clustering_row.addWidget(self.combo_speaker_count_mode, 1)
@@ -1946,7 +1861,7 @@ class OmniVoiceInterface(ScrollArea):
         self.combo_speaker_voice_preset = ComboBox(self.container_multi_voice)
         self.combo_speaker_voice_preset.addItems(list(SPEAKER_VOICE_PRESETS.keys()))
 
-        self.btn_preview_speaker_preset_vi = PushButton("Nghe Thử Giọng Nhân Vật", self.container_multi_voice)
+        self.btn_preview_speaker_preset_vi = PushButton("Nghe thử giọng nhân vật", self.container_multi_voice)
         self.btn_preview_speaker_preset_vi.setIcon(FluentIcon.VOLUME)
 
         spk_assign_row1.addWidget(self.combo_target_speaker)
@@ -1956,13 +1871,13 @@ class OmniVoiceInterface(ScrollArea):
 
         spk_assign_row2 = QHBoxLayout()
         spk_assign_row2.setSpacing(8)
-        self.btn_apply_preset_to_speaker = PushButton("Áp Dụng Thiết Kế Giọng Cho Nhân Vật", self.container_multi_voice)
+        self.btn_apply_preset_to_speaker = PushButton("Áp dụng thiết kế giọng cho nhân vật", self.container_multi_voice)
         self.btn_apply_preset_to_speaker.setIcon(FluentIcon.ACCEPT)
-        self.btn_pick_audio_for_speaker = PushButton("Chọn Tệp Giọng Mẫu Cho Nhân Vật", self.container_multi_voice)
+        self.btn_pick_audio_for_speaker = PushButton("Chọn tệp giọng mẫu cho nhân vật", self.container_multi_voice)
         self.btn_pick_audio_for_speaker.setIcon(FluentIcon.MUSIC)
-        self.btn_assign_speaker_to_rows = PushButton("Gán Nhân Vật Vào Câu Đang Chọn", self.container_multi_voice)
+        self.btn_assign_speaker_to_rows = PushButton("Gán nhân vật vào câu đang chọn", self.container_multi_voice)
         self.btn_assign_speaker_to_rows.setIcon(FluentIcon.EDIT)
-        self.btn_reset_speaker_voice = PushButton("Tạo Lại Mẫu Giọng", self.container_multi_voice)
+        self.btn_reset_speaker_voice = PushButton("Tạo lại mẫu giọng", self.container_multi_voice)
         self.btn_reset_speaker_voice.setIcon(FluentIcon.SYNC)
 
         spk_assign_row2.addWidget(self.btn_apply_preset_to_speaker)
@@ -1993,19 +1908,19 @@ class OmniVoiceInterface(ScrollArea):
         casting_layout.setSpacing(8)
 
         casting_header_row = QHBoxLayout()
-        casting_header_row.addWidget(SubtitleLabel("Bảng Phân Vai Và Giọng Đọc Nhân Vật", casting_card))
+        casting_header_row.addWidget(StrongBodyLabel("Bảng phân vai và giọng đọc nhân vật", casting_card))
         casting_header_row.addStretch(1)
 
-        self.btn_more_actions = DropDownPushButton("Thao Tác Khác", casting_card)
+        self.btn_more_actions = DropDownPushButton("Thao tác khác", casting_card)
         self.btn_more_actions.setIcon(FluentIcon.MORE)
         self._init_more_actions_menu()
 
-        self.btn_reset_all_voices = PushButton("Đặt Lại Về Giọng Gốc", casting_card)
+        self.btn_reset_all_voices = PushButton("Đặt lại về giọng gốc", casting_card)
         self.btn_reset_all_voices.setToolTip("Khôi phục toàn bộ nhân vật về mẫu giọng gốc trích xuất từ video")
         self.btn_reset_all_voices.setIcon(FluentIcon.DELETE)
         self.btn_reset_all_voices.setVisible(False)
 
-        self.btn_audition_all_speakers = PushButton("Nghe Thử Toàn Bộ Nhân Vật", casting_card)
+        self.btn_audition_all_speakers = PushButton("Nghe thử toàn bộ nhân vật", casting_card)
         self.btn_audition_all_speakers.setIcon(FluentIcon.VOLUME)
         self.btn_audition_all_speakers.setVisible(False)
 
@@ -2015,7 +1930,7 @@ class OmniVoiceInterface(ScrollArea):
         casting_header_row.addWidget(self.btn_more_actions)
         casting_layout.addLayout(casting_header_row)
 
-        self.lbl_diarization_summary = CaptionLabel("Chưa phân tích — bấm nhận diện để bắt đầu.", casting_card)
+        self.lbl_diarization_summary = CaptionLabel("Chưa phân tích. Bấm nhận diện để bắt đầu.", casting_card)
 
         self.lbl_diarization_summary.setWordWrap(True)
 
@@ -2032,19 +1947,17 @@ class OmniVoiceInterface(ScrollArea):
         self.casting_table = TableWidget(casting_card)
         self.casting_table.setColumnCount(6)
         self.casting_table.setHorizontalHeaderLabels([
-            "Mã Nhân Vật",
-            "Tên Nhân Vật",
-            "Số Câu Thoại",
-            "Giọng Đọc Trí Tuệ Nhân Tạo",
-            "Trạng Thái",
-            "Thao Tác",
+            "Mã nhân vật",
+            "Tên nhân vật",
+            "Số câu thoại",
+            "Giọng đọc trí tuệ nhân tạo",
+            "Trạng thái",
+            "Nghe thử",
         ])
-        self.casting_table.setColumnWidth(0, 100)
-        self.casting_table.setColumnWidth(1, 140)
-        self.casting_table.setColumnWidth(2, 110)
-        self.casting_table.setColumnWidth(3, 260)
-        self.casting_table.setColumnWidth(4, 120)
-        self.casting_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.Stretch)
+        self.casting_table.verticalHeader().hide()
+        for column, width in enumerate((92, 120, 100, 220, 120, 256)):
+            self.casting_table.setColumnWidth(column, width)
+        self.casting_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
 
         self.casting_table.setSelectionBehavior(QAbstractItemView.SelectRows)
 
@@ -2086,7 +1999,7 @@ class OmniVoiceInterface(ScrollArea):
 
         char_top_row = QHBoxLayout()
 
-        self.lbl_char_overview_title = SubtitleLabel("Video đã phân tích âm thanh · Đã nhận diện", self.char_overview_card)
+        self.lbl_char_overview_title = StrongBodyLabel("Video đã phân tích âm thanh · Đã nhận diện", self.char_overview_card)
 
         self.lbl_char_overview_title.setWordWrap(True)
 
@@ -2094,9 +2007,8 @@ class OmniVoiceInterface(ScrollArea):
 
         self.lbl_char_count.setWordWrap(True)
 
-        char_top_row.addWidget(self.lbl_char_overview_title)
+        char_top_row.addWidget(self.lbl_char_overview_title, 1)
 
-        char_top_row.addStretch(1)
 
         char_top_row.addWidget(self.lbl_char_count)
 
@@ -2128,7 +2040,7 @@ class OmniVoiceInterface(ScrollArea):
 
         self.char_scroll.setWidget(self.char_cards_container)
 
-        self.char_scroll.setFixedHeight(260)
+        self.char_scroll.setFixedHeight(90)
 
         char_card_layout.addWidget(self.char_scroll)
 
@@ -2146,7 +2058,7 @@ class OmniVoiceInterface(ScrollArea):
 
         sub_top_row = QHBoxLayout()
 
-        sub_top_row.addWidget(SubtitleLabel("Danh Sách Câu Thoại Phụ Đề", sub_page_card))
+        sub_top_row.addWidget(StrongBodyLabel("Câu thoại", sub_page_card))
 
         sub_top_row.addStretch(1)
 
@@ -2167,7 +2079,6 @@ class OmniVoiceInterface(ScrollArea):
 
         sub_top_row.addWidget(self.combo_sub_filter)
 
-        sub_top_row.addWidget(BodyLabel("Biểu cảm:", sub_page_card))
 
         self.combo_sub_tag = ComboBox(sub_page_card)
 
@@ -2175,52 +2086,52 @@ class OmniVoiceInterface(ScrollArea):
 
             self.combo_sub_tag.addItem(f"{vn_label} {tag_code}")
 
-        self.btn_insert_tag_to_sub = PushButton("Chèn Thẻ Biểu Cảm Vào Câu Đang Chọn", sub_page_card)
+        self.btn_insert_tag_to_sub = PushButton("Chèn thẻ", sub_page_card)
 
         self.btn_insert_tag_to_sub.setIcon(FluentIcon.ADD)
 
         self.btn_insert_tag_to_sub.setEnabled(False)
 
-        self.btn_preview_selected_row = PushButton("Nghe Thử Câu Đang Chọn", sub_page_card)
+        self.btn_preview_selected_row = PushButton("Nghe thử câu", sub_page_card)
         self.btn_preview_selected_row.setIcon(FluentIcon.VOLUME)
         self.btn_preview_selected_row.setEnabled(False)
 
-        self.btn_export_subtitles = PushButton("Xuất Tệp Phụ Đề SRT", sub_page_card)
+        self.btn_export_subtitles = PushButton("Lưu phụ đề", sub_page_card)
         self.btn_export_subtitles.setIcon(FluentIcon.SAVE)
         self.btn_export_subtitles.setToolTip("Lưu danh sách câu thoại và mốc thời gian hiện tại ra tệp phụ đề định dạng SRT")
         self.btn_export_subtitles.clicked.connect(self._handle_export_subtitles_clicked)
 
         sub_top_row.addWidget(self.combo_sub_tag)
         sub_top_row.addWidget(self.btn_insert_tag_to_sub)
-        sub_top_row.addWidget(self.btn_preview_selected_row)
         sub_top_row.addWidget(self.btn_export_subtitles)
 
         sub_layout.addLayout(sub_top_row)
 
         batch_row = QHBoxLayout()
         batch_row.setSpacing(8)
-        batch_row.addWidget(BodyLabel("Thao tác hàng loạt:", sub_page_card))
+        batch_row.addWidget(BodyLabel("Câu đang chọn:", sub_page_card))
         self.combo_batch_speaker = ComboBox(sub_page_card)
         self.combo_batch_speaker.setMinimumWidth(150)
         batch_row.addWidget(self.combo_batch_speaker)
 
-        self.btn_batch_assign = PushButton("Gán Cho Các Câu Đang Chọn", sub_page_card)
+        self.btn_batch_assign = PushButton("Gán nhân vật", sub_page_card)
         self.btn_batch_assign.setIcon(FluentIcon.PEOPLE)
         self.btn_batch_assign.setToolTip("Gán nhân vật đã chọn cho tất cả các dòng phụ đề đang được bôi đen và tự động khóa")
         self.btn_batch_assign.clicked.connect(self._batch_assign_selected_speaker)
         batch_row.addWidget(self.btn_batch_assign)
 
-        self.btn_batch_lock = PushButton("Khóa Câu Đang Chọn", sub_page_card)
+        self.btn_batch_lock = PushButton("Khóa câu", sub_page_card)
         self.btn_batch_lock.setIcon(FluentIcon.PIN)
         self.btn_batch_lock.setToolTip("Đánh dấu khóa cho tất cả các câu đang chọn để bảo vệ không bị ghi đè")
         self.btn_batch_lock.clicked.connect(lambda: self._batch_set_locked_state(True))
         batch_row.addWidget(self.btn_batch_lock)
 
-        self.btn_batch_unlock = PushButton("Mở Khóa Câu Đang Chọn", sub_page_card)
+        self.btn_batch_unlock = PushButton("Mở khóa câu", sub_page_card)
         self.btn_batch_unlock.setIcon(FluentIcon.SYNC)
         self.btn_batch_unlock.setToolTip("Mở khóa các câu đang chọn để cho phép nhận diện lại tự động")
         self.btn_batch_unlock.clicked.connect(lambda: self._batch_set_locked_state(False))
         batch_row.addWidget(self.btn_batch_unlock)
+        batch_row.addWidget(self.btn_preview_selected_row)
 
         batch_row.addStretch(1)
         sub_layout.addLayout(batch_row)
@@ -2231,19 +2142,16 @@ class OmniVoiceInterface(ScrollArea):
         self.sub_table.setColumnCount(7)
         self.sub_table.setHorizontalHeaderLabels([
             "STT",
-            "Bắt Đầu",
-            "Kết Thúc",
-            "Người Nói",
-            "Loại Giọng & Nguồn",
-            "Nghe Gốc",
-            "Nội Dung Thoại",
+            "Bắt đầu",
+            "Kết thúc",
+            "Người nói",
+            "Loại giọng và nguồn",
+            "Nghe gốc",
+            "Nội dung thoại",
         ])
-        self.sub_table.setColumnWidth(0, 65)
-        self.sub_table.setColumnWidth(1, 95)
-        self.sub_table.setColumnWidth(2, 95)
-        self.sub_table.setColumnWidth(3, 140)
-        self.sub_table.setColumnWidth(4, 150)
-        self.sub_table.setColumnWidth(5, 80)
+        self.sub_table.verticalHeader().hide()  # Cột STT đã đánh số
+        for column, width in enumerate((66, 134, 134, 140, 140, 96)):
+            self.sub_table.setColumnWidth(column, width)
         self.sub_table.horizontalHeader().setSectionResizeMode(6, QHeaderView.Stretch)
 
         self.sub_table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -2256,7 +2164,7 @@ class OmniVoiceInterface(ScrollArea):
 
         # Nút chuyển đổi thu gọn phòng thu văn bản trực tiếp
 
-        self.btn_toggle_studio = PushButton("Mở Rộng Phòng Thu Văn Bản Trực Tiếp", self.page_step_2)
+        self.btn_toggle_studio = PushButton("Mở rộng phòng thu văn bản trực tiếp", self.page_step_2)
 
         self.btn_toggle_studio.setIcon(FluentIcon.CHEVRON_RIGHT_MED)
 
@@ -2288,7 +2196,7 @@ class OmniVoiceInterface(ScrollArea):
 
         lbl_tags = BodyLabel("Chèn nhanh thẻ biểu cảm phi ngôn từ vào vị trí con trỏ:", self.studio_page)
 
-        lbl_tags.setStyleSheet("font-weight: bold;")
+        setFont(lbl_tags, 14, QFont.DemiBold)
 
         lbl_tags.setWordWrap(True)
 
@@ -2322,7 +2230,7 @@ class OmniVoiceInterface(ScrollArea):
 
         self.edit_pronun_token.setPlaceholderText("Nhập âm vị tiếng Anh như [B EY1 S] hoặc phiên âm tiếng Trung như CHONG2 HANG2...")
 
-        self.btn_insert_pronun = PushButton("Chèn Phiên Âm Vào Văn Bản", self.studio_page)
+        self.btn_insert_pronun = PushButton("Chèn phiên âm vào văn bản", self.studio_page)
 
         self.btn_insert_pronun.setIcon(FluentIcon.EDIT)
 
@@ -2354,11 +2262,11 @@ class OmniVoiceInterface(ScrollArea):
 
         studio_action_row = QHBoxLayout()
 
-        self.btn_studio_synth = PrimaryPushButton("Tổng Hợp Giọng Nói Ngay", self.studio_page)
+        self.btn_studio_synth = PrimaryPushButton("Tổng hợp giọng nói ngay", self.studio_page)
 
         self.btn_studio_synth.setIcon(FluentIcon.PLAY)
 
-        self.btn_studio_save_wav = PushButton("Lưu Tệp Âm Thanh", self.studio_page)
+        self.btn_studio_save_wav = PushButton("Lưu tệp âm thanh", self.studio_page)
 
         self.btn_studio_save_wav.setIcon(FluentIcon.SAVE)
 
@@ -2386,7 +2294,7 @@ class OmniVoiceInterface(ScrollArea):
 
             routeKey="studio_page",
 
-            text="Phòng Thu Tổng Hợp Văn Bản",
+            text="Phòng thu tổng hợp văn bản",
 
             onClick=lambda: self.workspace_stack.setCurrentIndex(0),
 
@@ -2398,7 +2306,7 @@ class OmniVoiceInterface(ScrollArea):
 
             routeKey="sub_dub_page",
 
-            text="Lồng Tiếng Phụ Đề Đa Nhân Vật Và Ghép Video",
+            text="Lồng tiếng phụ đề đa nhân vật và ghép video",
 
             onClick=lambda: self.workspace_stack.setCurrentIndex(1),
 
@@ -2438,7 +2346,7 @@ class OmniVoiceInterface(ScrollArea):
 
         audio_layout.setSpacing(10)
 
-        audio_layout.addWidget(SubtitleLabel("Tham Số Âm Thanh Và Hòa Trộn", audio_card))
+        audio_layout.addWidget(StrongBodyLabel("Tham số âm thanh và hòa trộn", audio_card))
 
         param_grid = QGridLayout()
 
@@ -2549,15 +2457,15 @@ class OmniVoiceInterface(ScrollArea):
         adv_layout.setSpacing(8)
 
         adv_header_row = QHBoxLayout()
-        adv_header_row.addWidget(SubtitleLabel("Phần Cứng Nhận Diện Và Tham Số Nâng Cao", adv_card))
+        adv_header_row.addWidget(StrongBodyLabel("Phần cứng và tham số nâng cao", adv_card))
         adv_header_row.addStretch(1)
 
-        self.btn_reset_adv_defaults = PushButton("Đặt Lại Mặc Định", adv_card)
+        self.btn_reset_adv_defaults = PushButton("Đặt lại mặc định", adv_card)
         self.btn_reset_adv_defaults.setIcon(FluentIcon.SYNC)
         self.btn_reset_adv_defaults.setToolTip("Khôi phục toàn bộ tham số kỹ thuật khuếch tán và chia đoạn về giá trị mặc định tối ưu")
         self.btn_reset_adv_defaults.clicked.connect(self._reset_advanced_parameters_to_default)
 
-        self.btn_toggle_adv = PushButton("Thu Gọn / Mở Rộng", adv_card)
+        self.btn_toggle_adv = PushButton("Ẩn hoặc hiện", adv_card)
         self.btn_toggle_adv.setIcon(FluentIcon.CHEVRON_RIGHT)
 
         adv_header_row.addWidget(self.btn_reset_adv_defaults)
@@ -2726,6 +2634,9 @@ class OmniVoiceInterface(ScrollArea):
         self.btn_toggle_adv.clicked.connect(self._toggle_advanced_settings)
 
         p3_layout.addWidget(adv_card)
+        for card in (audio_card, adv_card, self.char_overview_card):
+            card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        p3_layout.addStretch(1)
 
         self.step_stack.addWidget(self.page_step_3)
 
@@ -2751,11 +2662,11 @@ class OmniVoiceInterface(ScrollArea):
 
         qc_layout.setSpacing(10)
 
-        qc_layout.addWidget(SubtitleLabel("Kiểm Tra Chất Lượng Trước Khi Xuất", qc_card))
+        qc_layout.addWidget(StrongBodyLabel("Kiểm tra chất lượng trước khi xuất", qc_card))
 
         qc_row = QHBoxLayout()
 
-        self.btn_run_qc = PrimaryPushButton("Kiểm Tra Chất Lượng Trước Xuất", qc_card)
+        self.btn_run_qc = PrimaryPushButton("Kiểm tra chất lượng trước xuất", qc_card)
 
         self.btn_run_qc.setIcon(FluentIcon.ACCEPT)
 
@@ -2781,17 +2692,17 @@ class OmniVoiceInterface(ScrollArea):
 
         export_layout.setSpacing(10)
 
-        export_layout.addWidget(SubtitleLabel("Xuất Bản Âm Thanh Và Video Lồng Tiếng", export_card))
+        export_layout.addWidget(StrongBodyLabel("Xuất bản âm thanh và video lồng tiếng", export_card))
 
         export_action_row = QHBoxLayout()
 
-        self.btn_export_dub_wav = PushButton("Xuất Tệp Âm Thanh Lồng Tiếng", export_card)
+        self.btn_export_dub_wav = PushButton("Xuất tệp âm thanh lồng tiếng", export_card)
 
         self.btn_export_dub_wav.setIcon(FluentIcon.MUSIC)
 
         self.btn_export_dub_wav.setEnabled(False)
 
-        self.btn_dub_merge_video = PrimaryPushButton("Lồng Tiếng Và Xuất Video", export_card)
+        self.btn_dub_merge_video = PrimaryPushButton("Lồng tiếng và xuất video", export_card)
 
         self.btn_dub_merge_video.setIcon(FluentIcon.VIDEO)
 
@@ -2815,7 +2726,7 @@ class OmniVoiceInterface(ScrollArea):
 
         player_layout.setSpacing(10)
 
-        self.btn_play_pause_output = PushButton("Phát Nghe Thử", player_card)
+        self.btn_play_pause_output = PushButton("Phát nghe thử", player_card)
 
         self.btn_play_pause_output.setIcon(FluentIcon.PLAY)
 
@@ -3360,7 +3271,7 @@ class OmniVoiceInterface(ScrollArea):
             if not self._is_valid_widget(btn):
                 continue
             if idx == self.current_step_index:
-                btn.setStyleSheet("font-weight: bold; background-color: #0078D4; color: white; border-radius: 6px;")
+                style_step(btn, "current")
             else:
                 is_completed = False
                 if idx == 0 and (has_subs or has_video):
@@ -3375,9 +3286,9 @@ class OmniVoiceInterface(ScrollArea):
                     is_completed = True
 
                 if is_completed:
-                    btn.setStyleSheet("color: #107C41; font-weight: 500;")
+                    style_step(btn, "done")
                 else:
-                    btn.setStyleSheet("")
+                    style_step(btn, "waiting")
 
     def _on_step_button_clicked(self, step_idx: int):
 
@@ -3744,14 +3655,14 @@ class OmniVoiceInterface(ScrollArea):
                 or (prof_item.get("source_audio_path", "") if isinstance(prof_item, dict) else "")
                 or (prof_item.get("_backup_source_audio", "") if isinstance(prof_item, dict) else "")
             )
-            btn_orig = PushButton("Nghe Giọng Gốc", cell_action)
+            btn_orig = PushButton("Giọng gốc", cell_action)
             btn_orig.setIcon(FluentIcon.MUSIC)
             btn_orig.setToolTip("Phát đoạn âm thanh gốc đã trích xuất từ video cho nhân vật này")
             btn_orig.setEnabled(has_orig_audio)
             btn_orig.clicked.connect(lambda checked=False, s=spk_name: self._preview_character_voice(s))
             layout_action.addWidget(btn_orig)
 
-            btn_ai = PushButton("Nghe Thử Giọng Trí Tuệ Nhân Tạo", cell_action)
+            btn_ai = PushButton("Giọng mới", cell_action)
             btn_ai.setIcon(FluentIcon.VOLUME)
             btn_ai.setToolTip("Tổng hợp câu thoại đầu tiên bằng giọng trí tuệ nhân tạo đang được gán cho nhân vật này")
             btn_ai.clicked.connect(lambda checked=False, s=spk_name, b=btn_ai: self._audition_character_voice(s, b))
@@ -4283,9 +4194,9 @@ class OmniVoiceInterface(ScrollArea):
                 conf = getattr(blk, "confidence_level", "high")
                 spk = getattr(blk, "speaker", "")
                 if not locked and conf == "review_needed":
-                    row_bg = QColor(255, 248, 225, 180)
+                    row_bg = ROW_REVIEW
                 elif not locked and (conf in ("unassigned", "") or not spk or spk in ("Chưa xác định", "unassigned")):
-                    row_bg = QColor(255, 235, 238, 180)
+                    row_bg = ROW_UNASSIGNED
                 else:
                     row_bg = QColor(0, 0, 0, 0)
 
@@ -4364,7 +4275,7 @@ class OmniVoiceInterface(ScrollArea):
 
         if self._is_valid_widget(btn):
             try:
-                default_t = btn.property("default_text") or "Nghe Thử Giọng"
+                default_t = btn.property("default_text") or "Nghe thử giọng"
                 btn.setText(default_t)
                 default_icon = btn.property("default_icon") or (FluentIcon.PLAY if default_t == "Nghe" else FluentIcon.VOLUME)
                 btn.setIcon(default_icon)
@@ -4411,6 +4322,8 @@ class OmniVoiceInterface(ScrollArea):
                 w.deleteLater()
 
         self._character_cards = []
+        # Chưa có nhân vật thì chỉ cần chỗ cho một dòng hướng dẫn
+        self.char_scroll.setFixedHeight(260 if is_analyzed else 90)
 
         if not is_analyzed:
 
@@ -4424,7 +4337,7 @@ class OmniVoiceInterface(ScrollArea):
 
             lbl_hint = BodyLabel(
 
-                "Chưa phân tích âm thanh video. Hãy bấm 'Tự Động Phân Tích Lại' hoặc 'Tự Động Nhận Diện Nhiều Người Nói' ở Bước 1 để tự động nhận diện và phân vai các nhân vật.",
+                "Chưa phân tích âm thanh video. Quay lại bước Nhân vật và bấm Tự động nhận diện nhân vật để phân vai.",
 
                 self.char_cards_container,
 
@@ -4432,7 +4345,7 @@ class OmniVoiceInterface(ScrollArea):
 
             lbl_hint.setWordWrap(True)
 
-            self.char_cards_layout.addWidget(lbl_hint)
+            self.char_cards_layout.addWidget(lbl_hint, 1)
 
             return
 
@@ -4667,7 +4580,7 @@ class OmniVoiceInterface(ScrollArea):
                 f0_display = "Cao độ: Tự nhiên"
 
             lbl_stats = CaptionLabel(f"{line_count} câu · {total_speech_sec:.1f} giây · {f0_display}", card)
-            lbl_stats.setStyleSheet("color: #777777;")
+            set_tone(lbl_stats, "muted")
             lbl_stats.setWordWrap(True)
             card_layout.addWidget(lbl_stats)
 
@@ -4683,7 +4596,7 @@ class OmniVoiceInterface(ScrollArea):
 
             )
 
-            btn_audition = PushButton("Nghe Thử Giọng Lồng Tiếng" if has_sample else "Nghe Thử Giọng", card)
+            btn_audition = PushButton("Nghe thử giọng lồng tiếng" if has_sample else "Nghe thử giọng", card)
 
             btn_audition.setProperty("default_text", btn_audition.text())
 
@@ -4695,7 +4608,7 @@ class OmniVoiceInterface(ScrollArea):
 
             if has_sample:
 
-                btn_orig = PushButton("Nghe Mẫu Giọng Gốc", card)
+                btn_orig = PushButton("Nghe mẫu giọng gốc", card)
 
                 btn_orig.setIcon(FluentIcon.HEADPHONE)
 
@@ -4801,7 +4714,7 @@ class OmniVoiceInterface(ScrollArea):
 
             rec_card_layout.addWidget(lbl_score)
 
-            btn_apply = PushButton("Áp Dụng", rec_card)
+            btn_apply = PushButton("Áp dụng", rec_card)
 
             btn_apply.setIcon(FluentIcon.ACCEPT)
 
@@ -5134,7 +5047,7 @@ class OmniVoiceInterface(ScrollArea):
 
                 "Không có mẫu giọng gốc",
 
-                f"Nhân vật {spk_name} không có tệp âm thanh mẫu từ video. Hãy sử dụng nút 'Nghe Thử Giọng' để tạo giọng thử nghiệm.",
+                f"Nhân vật {spk_name} không có tệp âm thanh mẫu từ video. Hãy sử dụng nút 'Nghe thử giọng' để tạo giọng thử nghiệm.",
 
                 parent=self,
 
@@ -5181,9 +5094,9 @@ class OmniVoiceInterface(ScrollArea):
         if not hasattr(self, "btn_more_actions"):
             return
         menu = RoundMenu(parent=self.btn_more_actions)
-        menu.addAction(Action(FluentIcon.VOLUME, "Nghe Thử Toàn Bộ Nhân Vật", triggered=self._audition_all_speakers))
-        menu.addAction(Action(FluentIcon.EDIT, "Gán Nhân Vật Vào Câu Đang Chọn", triggered=self._assign_target_speaker_to_selected_rows))
-        menu.addAction(Action(FluentIcon.DELETE, "Đặt Lại Toàn Bộ Giọng", triggered=lambda: self._handle_reset_all_voices_with_confirmation(None)))
+        menu.addAction(Action(FluentIcon.VOLUME, "Nghe thử toàn bộ nhân vật", triggered=self._audition_all_speakers))
+        menu.addAction(Action(FluentIcon.EDIT, "Gán nhân vật vào câu đang chọn", triggered=self._assign_target_speaker_to_selected_rows))
+        menu.addAction(Action(FluentIcon.DELETE, "Đặt lại toàn bộ giọng", triggered=lambda: self._handle_reset_all_voices_with_confirmation(None)))
         self.btn_more_actions.setMenu(menu)
 
     def _handle_reset_all_voices_with_confirmation(self, confirmed: Optional[bool] = None) -> bool:
@@ -5199,8 +5112,8 @@ class OmniVoiceInterface(ScrollArea):
             "Bạn có chắc chắn muốn đặt lại toàn bộ giọng đã gán về giọng gốc từ video? Thao tác này sẽ hủy các giọng trí tuệ nhân tạo đang gán.",
             self,
         )
-        msg.yesButton.setText("Đặt Lại Về Giọng Gốc")
-        msg.cancelButton.setText("Hủy Bỏ")
+        msg.yesButton.setText("Đặt lại về giọng gốc")
+        msg.cancelButton.setText("Hủy bỏ")
         if msg.exec():
             self._reset_all_character_voices()
             return True
@@ -5281,7 +5194,7 @@ class OmniVoiceInterface(ScrollArea):
 
         if hasattr(self, "btn_audition_all_speakers"):
 
-            self.btn_audition_all_speakers.setText("Dừng Nghe Thử")
+            self.btn_audition_all_speakers.setText("Dừng nghe thử")
 
             self.btn_audition_all_speakers.setIcon(FluentIcon.PAUSE)
 
@@ -5351,7 +5264,7 @@ class OmniVoiceInterface(ScrollArea):
 
         if hasattr(self, "btn_audition_all_speakers"):
 
-            self.btn_audition_all_speakers.setText("Nghe Thử Toàn Bộ Nhân Vật")
+            self.btn_audition_all_speakers.setText("Nghe thử toàn bộ nhân vật")
 
             self.btn_audition_all_speakers.setIcon(FluentIcon.VOLUME)
 
@@ -5548,11 +5461,11 @@ class OmniVoiceInterface(ScrollArea):
 
         )
 
-        msg_box = MessageBox("Cảnh Báo Trước Khi Xuất", content, self)
+        msg_box = MessageBox("Cảnh báo trước khi xuất", content, self)
 
-        msg_box.yesButton.setText("Tiếp Tục Xuất")
+        msg_box.yesButton.setText("Tiếp tục xuất")
 
-        msg_box.cancelButton.setText("Quay Lại Rà Soát")
+        msg_box.cancelButton.setText("Quay lại rà soát")
 
         return bool(msg_box.exec())
 
@@ -5959,7 +5872,7 @@ class OmniVoiceInterface(ScrollArea):
                     f"Đã phân vai {len(self.speaker_profiles)} nhân vật. Bạn có thể tùy chỉnh giọng đọc cho từng nhân vật."
                 )
             else:
-                self.lbl_diarization_summary.setText("Chưa phân tích — bấm nhận diện để bắt đầu.")
+                self.lbl_diarization_summary.setText("Chưa phân tích. Bấm nhận diện để bắt đầu.")
         self._update_control_states()
         self._update_identify_button_state()
         self._update_step_navigation_states()
@@ -6086,7 +5999,7 @@ class OmniVoiceInterface(ScrollArea):
 
             self,
 
-            "Chọn Tệp Âm Thanh Mẫu",
+            "Chọn tệp âm thanh mẫu",
 
             filter_str="Tệp Âm Thanh (*.wav *.mp3 *.m4a *.flac *.ogg);;Tất cả tệp (*.*)",
 
@@ -6112,7 +6025,7 @@ class OmniVoiceInterface(ScrollArea):
 
             self,
 
-            "Chọn Video Để Tách Giọng Mẫu",
+            "Chọn video để tách giọng mẫu",
 
             filter_str="Tệp Video (*.mp4 *.mkv *.avi *.mov *.webm);;Tất cả tệp (*.*)",
 
@@ -6138,11 +6051,11 @@ class OmniVoiceInterface(ScrollArea):
 
             self,
 
-            "Nạp Tệp Đặc Trưng Giọng Đã Mã Hóa",
+            "Nạp tệp đặc trưng giọng đã mã hóa",
 
             os.path.join(BASE_DIR, "output", "voice_prompts"),
 
-            "Tệp Đặc Trưng Giọng (*.pt)",
+            "Tệp đặc trưng giọng (*.pt)",
 
         )
 
@@ -6176,11 +6089,11 @@ class OmniVoiceInterface(ScrollArea):
 
             self,
 
-            "Lưu Tệp Đặc Trưng Giọng Đã Mã Hóa",
+            "Lưu tệp đặc trưng giọng đã mã hóa",
 
             default_name,
 
-            "Tệp Đặc Trưng Giọng (*.pt)",
+            "Tệp đặc trưng giọng (*.pt)",
 
         )
 
@@ -6240,11 +6153,11 @@ class OmniVoiceInterface(ScrollArea):
 
             self,
 
-            "Lưu Tệp Âm Thanh Đã Tổng Hợp",
+            "Lưu tệp âm thanh đã tổng hợp",
 
             "giong_doc_omnivoice.wav",
 
-            "Tệp Âm Thanh WAV (*.wav)",
+            "Tệp âm thanh WAV (*.wav)",
 
         )
 
@@ -6364,7 +6277,7 @@ class OmniVoiceInterface(ScrollArea):
 
             self,
 
-            "Chọn Tệp Phụ Đề",
+            "Chọn tệp phụ đề",
 
             filter_str="Tệp Phụ Đề (*.srt *.ass *.vtt);;Tất cả tệp (*.*)",
 
@@ -6398,7 +6311,7 @@ class OmniVoiceInterface(ScrollArea):
 
             self.lbl_speaker_summary.setText(
 
-                "Mẹo: Bấm Tự Động Nhận Diện Nhiều Người Nói để hệ thống tự tách giọng từng nhân vật từ video hoặc phân vai hội thoại từ tệp phụ đề."
+                "Mẹo: Bấm Tự động nhận diện nhiều người nói để hệ thống tự tách giọng từng nhân vật từ video hoặc phân vai hội thoại từ tệp phụ đề."
 
             )
 
@@ -6482,7 +6395,7 @@ class OmniVoiceInterface(ScrollArea):
 
             self,
 
-            "Chọn Video Nguồn",
+            "Chọn video nguồn",
 
             filter_str="Tệp Video (*.mp4 *.mkv *.avi *.mov *.webm);;Tất cả tệp (*.*)",
 
@@ -6523,10 +6436,10 @@ class OmniVoiceInterface(ScrollArea):
         if hasattr(self, "btn_auto_detect_speakers"):
             self.btn_auto_detect_speakers.setEnabled((has_subs or has_video) and not is_busy)
             if has_profiles:
-                self.btn_auto_detect_speakers.setText("Phân Tích Lại Nhân Vật")
+                self.btn_auto_detect_speakers.setText("Phân tích lại nhân vật")
                 self.btn_auto_detect_speakers.setIcon(FluentIcon.SYNC)
             else:
-                self.btn_auto_detect_speakers.setText("Tự Động Nhận Diện Nhân Vật")
+                self.btn_auto_detect_speakers.setText("Tự động nhận diện nhân vật")
                 self.btn_auto_detect_speakers.setIcon(FluentIcon.PEOPLE)
 
         if hasattr(self, "btn_reanalyze_speakers") and self.btn_reanalyze_speakers is not self.btn_auto_detect_speakers:
@@ -6564,7 +6477,7 @@ class OmniVoiceInterface(ScrollArea):
             self.btn_identify_characters.setEnabled(False)
             if hasattr(self, "lbl_detect_source_hint"):
                 self.lbl_detect_source_hint.setText(
-                    "Chỉ có tệp phụ đề SRT — hãy thêm tệp video hợp lệ để nhận diện giọng nói thực, hoặc dùng 'Tự Động Phân Tích Lại' ở Bước 2 để phân vai theo văn bản."
+                    "Chỉ có tệp phụ đề SRT — hãy thêm tệp video hợp lệ để nhận diện giọng nói thực, hoặc dùng 'Tự động phân tích lại' ở Bước 2 để phân vai theo văn bản."
                 )
         else:
             self.btn_identify_characters.setEnabled(False)
@@ -6624,9 +6537,9 @@ class OmniVoiceInterface(ScrollArea):
 
             # Phối màu nền nhẹ nhàng trực quan phân biệt mức độ tin cậy
             if not is_locked and conf == "review_needed":
-                row_bg = QColor(255, 248, 225, 180)  # Vàng nhạt cảnh báo cần rà soát
+                row_bg = ROW_REVIEW
             elif not is_locked and (conf in ("unassigned", "") or not spk_val or spk_val in ("Chưa xác định", "unassigned")):
-                row_bg = QColor(255, 235, 238, 180)  # Đỏ nhạt chưa xác định
+                row_bg = ROW_UNASSIGNED
             else:
                 row_bg = QColor(0, 0, 0, 0)  # Trong suốt mặc định
 
@@ -6673,6 +6586,7 @@ class OmniVoiceInterface(ScrollArea):
             spk = getattr(blk, "speaker", "") or "Chưa xác định"
             item_spk = QTableWidgetItem(spk)
             item_spk.setBackground(row_bg)
+            item_spk.setForeground(QColor(0, 0, 0, 0))  # Hộp chọn bên trên đã hiện tên, tránh chồng chữ
             self.sub_table.setItem(row, 3, item_spk)
 
             combo_row_spk = ComboBox(self.sub_table)
@@ -6756,9 +6670,9 @@ class OmniVoiceInterface(ScrollArea):
         is_locked_now = getattr(blk, "is_speaker_locked", False)
         spk_now = getattr(blk, "speaker", "")
         if not is_locked_now and conf_now == "review_needed":
-            new_bg = QColor(255, 248, 225, 180)
+            new_bg = ROW_REVIEW
         elif not is_locked_now and (conf_now in ("unassigned", "") or not spk_now or spk_now in ("Chưa xác định", "unassigned")):
-            new_bg = QColor(255, 235, 238, 180)
+            new_bg = ROW_UNASSIGNED
         else:
             new_bg = QColor(0, 0, 0, 0)
 
@@ -7386,7 +7300,7 @@ class OmniVoiceInterface(ScrollArea):
 
             self,
 
-            f"Chọn Tệp Giọng Mẫu Cho {target_spk}",
+            f"Chọn tệp giọng mẫu cho {target_spk}",
 
             filter_str="Tệp Giọng Mẫu (*.wav *.mp3 *.m4a *.flac *.pt);;Tất cả tệp (*.*)",
 
@@ -7772,11 +7686,11 @@ class OmniVoiceInterface(ScrollArea):
 
             self,
 
-            "Lưu Tệp Âm Thanh Lồng Tiếng",
+            "Lưu tệp âm thanh lồng tiếng",
 
             default_name,
 
-            "Tệp Âm Thanh WAV (*.wav)",
+            "Tệp âm thanh WAV (*.wav)",
 
         )
 
@@ -7822,7 +7736,7 @@ class OmniVoiceInterface(ScrollArea):
 
             self,
 
-            "Lưu Video Đã Lồng Tiếng",
+            "Lưu video đã lồng tiếng",
 
             default_name,
 
@@ -8363,7 +8277,7 @@ class OmniVoiceInterface(ScrollArea):
                 if self._is_valid_widget(getattr(self, "_active_audition_button", None)):
                     try:
                         self._active_audition_button.setEnabled(True)
-                        self._active_audition_button.setText("Dừng Phát")
+                        self._active_audition_button.setText("Dừng phát")
                         self._active_audition_button.setIcon(FluentIcon.PAUSE)
                     except RuntimeError:
                         self._active_audition_button = None
@@ -8458,14 +8372,14 @@ class OmniVoiceInterface(ScrollArea):
 
         if state == QMediaPlayer.PlayingState:
 
-            self.btn_play_pause_output.setText("Tạm Dừng")
+            self.btn_play_pause_output.setText("Tạm dừng")
 
             self.btn_play_pause_output.setIcon(FluentIcon.PAUSE)
 
             if self._is_valid_widget(getattr(self, "_active_audition_button", None)):
                 try:
                     self._active_audition_button.setEnabled(True)
-                    self._active_audition_button.setText("Dừng Phát")
+                    self._active_audition_button.setText("Dừng phát")
                     self._active_audition_button.setIcon(FluentIcon.PAUSE)
                 except RuntimeError:
                     self._active_audition_button = None
@@ -8474,14 +8388,14 @@ class OmniVoiceInterface(ScrollArea):
 
         elif state == QMediaPlayer.PausedState:
 
-            self.btn_play_pause_output.setText("Tiếp Tục")
+            self.btn_play_pause_output.setText("Tiếp tục")
 
             self.btn_play_pause_output.setIcon(FluentIcon.PLAY)
 
             if self._is_valid_widget(getattr(self, "_active_audition_button", None)):
                 try:
                     self._active_audition_button.setEnabled(True)
-                    self._active_audition_button.setText("Tiếp Tục")
+                    self._active_audition_button.setText("Tiếp tục")
                     self._active_audition_button.setIcon(FluentIcon.PLAY)
                 except RuntimeError:
                     self._active_audition_button = None
@@ -8490,7 +8404,7 @@ class OmniVoiceInterface(ScrollArea):
 
         else:
 
-            self.btn_play_pause_output.setText("Phát Nghe Thử")
+            self.btn_play_pause_output.setText("Phát nghe thử")
 
             self.btn_play_pause_output.setIcon(FluentIcon.PLAY)
 
@@ -8544,61 +8458,61 @@ class OmniVoiceInterface(ScrollArea):
 
     def retranslateUi(self):
 
-        self.btn_cancel_task.setText("Hủy Tác Vụ")
+        self.btn_cancel_task.setText("Hủy tác vụ")
 
-        self.btn_free_vram.setText("Giải Phóng Bộ Nhớ Card Đồ Họa")
+        self.btn_free_vram.setText("Giải phóng bộ nhớ card đồ họa")
 
         if hasattr(self, "btn_prev_step"):
 
-            self.btn_prev_step.setText("Bước Trước")
+            self.btn_prev_step.setText("Bước trước")
 
         if hasattr(self, "btn_next_step"):
 
-            self.btn_next_step.setText("Bước Tiếp Theo")
+            self.btn_next_step.setText("Bước tiếp theo")
 
-        self.btn_preview_vn_voice.setText("Nghe Thử Tiếng Việt")
+        self.btn_preview_vn_voice.setText("Nghe thử tiếng Việt")
 
         if hasattr(self, "chk_single_unified_voice"):
             self.chk_single_unified_voice.setText("Sử dụng một giọng đọc đồng nhất cho toàn bộ tệp phụ đề")
 
         if hasattr(self, "btn_preview_single_unified"):
-            self.btn_preview_single_unified.setText("Nghe Thử Giọng Này")
+            self.btn_preview_single_unified.setText("Nghe thử giọng này")
 
-        self.btn_use_vn_voice_as_ref.setText("Chốt Làm Giọng Mẫu Chính")
+        self.btn_use_vn_voice_as_ref.setText("Chốt làm giọng mẫu chính")
 
-        self.btn_studio_synth.setText("Tổng Hợp Giọng Nói Ngay")
+        self.btn_studio_synth.setText("Tổng hợp giọng nói ngay")
 
-        self.btn_studio_save_wav.setText("Lưu Tệp Âm Thanh")
+        self.btn_studio_save_wav.setText("Lưu tệp âm thanh")
 
-        self.btn_load_srt.setText("Chọn Tệp Phụ Đề")
+        self.btn_load_srt.setText("Chọn tệp phụ đề")
 
-        self.btn_load_video.setText("Chọn Video Nguồn Để Ghép")
+        self.btn_load_video.setText("Chọn video nguồn")
 
-        self.btn_clear_video.setText("Bỏ Chọn Video")
+        self.btn_clear_video.setText("Bỏ chọn video")
 
-        self.btn_auto_detect_speakers.setText("Tự Động Nhận Diện Nhiều Người Nói")
+        self.btn_auto_detect_speakers.setText("Tự động nhận diện nhiều người nói")
 
-        self.btn_preview_selected_row.setText("Nghe Thử Câu Đang Chọn")
+        self.btn_preview_selected_row.setText("Nghe thử câu")
 
-        self.btn_export_dub_wav.setText("Xuất Tệp Âm Thanh Lồng Tiếng")
+        self.btn_export_dub_wav.setText("Xuất tệp âm thanh lồng tiếng")
 
-        self.btn_dub_merge_video.setText("Lồng Tiếng Và Xuất Video")
+        self.btn_dub_merge_video.setText("Lồng tiếng và xuất video")
 
         if hasattr(self, "btn_reanalyze_speakers"):
 
-            self.btn_reanalyze_speakers.setText("Tự Động Phân Tích Lại")
+            self.btn_reanalyze_speakers.setText("Tự động phân tích lại")
 
         if hasattr(self, "btn_reset_all_voices"):
 
-            self.btn_reset_all_voices.setText("Đặt Lại Về Giọng Gốc")
+            self.btn_reset_all_voices.setText("Đặt lại về giọng gốc")
 
         if hasattr(self, "btn_audition_all_speakers"):
 
-            self.btn_audition_all_speakers.setText("Nghe Thử Toàn Bộ Nhân Vật")
+            self.btn_audition_all_speakers.setText("Nghe thử toàn bộ nhân vật")
 
         if hasattr(self, "btn_run_qc"):
 
-            self.btn_run_qc.setText("Kiểm Tra Chất Lượng Trước Xuất")
+            self.btn_run_qc.setText("Kiểm tra chất lượng trước xuất")
 
         self._update_sub_video_status_label()
 

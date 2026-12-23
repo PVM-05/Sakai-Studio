@@ -8,7 +8,7 @@ from qfluentwidgets import (FluentWindow, PushButton, Slider, ProgressBar, Plain
                           PushSettingCard, PrimaryPushSettingCard, OptionsSettingCard,
                           FolderListSettingCard, HyperlinkCard, ColorSettingCard, 
                           CustomColorSettingCard, SettingCard, ComboBox, SwitchButton, 
-                          BodyLabel, SubtitleLabel, CaptionLabel, FlowLayout, TransparentPushButton,
+                          BodyLabel, StrongBodyLabel, CaptionLabel, FlowLayout, TransparentPushButton,
                           TransparentTogglePushButton)
 from PySide6.QtCore import Qt
 from src.core.config import config, tr, HARDWARD_ACCELERATION_OPTION
@@ -52,7 +52,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         ai_layout.setContentsMargins(16, 16, 16, 16)
         ai_layout.setSpacing(12)
         
-        ai_title = SubtitleLabel("Cấu hình Trí tuệ Nhân tạo", parent)
+        ai_title = StrongBodyLabel("Nhận diện và xóa chữ", parent)
         ai_title.setWordWrap(True)
         ai_layout.addWidget(ai_title)
         
@@ -140,7 +140,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         mask_layout.setContentsMargins(16, 16, 16, 16)
         mask_layout.setSpacing(12)
         
-        mask_title = SubtitleLabel("Tùy chỉnh Mặt nạ", parent)
+        mask_title = StrongBodyLabel("Vùng xóa", parent)
         mask_title.setWordWrap(True)
         mask_layout.addWidget(mask_title)
 
@@ -257,11 +257,11 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         self.protect_area_btn = add_tool("Vùng bảo vệ", FluentIcon.PIN, "Khoanh vùng bảo vệ không xóa", True)
         self.red_mask_btn = add_tool("Lớp phủ đỏ", FluentIcon.VIEW, "Bật hoặc tắt xem lớp phủ đỏ vùng mặt nạ", True)
         self.moving_subtitle_card = add_tool(
-            "Bám đuổi phụ đề di chuyển", FluentIcon.VIDEO,
+            "Bám chữ di chuyển", FluentIcon.VIDEO,
             "Khoanh vùng chữ hoặc biểu trưng ở 1 khung hình rồi bấm để bám đuổi")
-        self.ab_start_btn = add_tool("Đặt điểm đầu", FluentIcon.FLAG, "Chỉ xử lý từ khung hình này. Phím tắt [")
-        self.ab_end_btn = add_tool("Đặt điểm cuối", FluentIcon.CHECKBOX, "Chỉ xử lý đến khung hình này. Phím tắt ]")
-        self.ab_clear_btn = add_tool("Bỏ giới hạn đoạn", FluentIcon.CANCEL, "Bỏ mọi đoạn đã đặt và xử lý toàn bộ video")
+        self.ab_start_btn = add_tool("Điểm đầu", FluentIcon.FLAG, "Chỉ xử lý từ khung hình này. Phím tắt [")
+        self.ab_end_btn = add_tool("Điểm cuối", FluentIcon.CHECKBOX, "Chỉ xử lý đến khung hình này. Phím tắt ]")
+        self.ab_clear_btn = add_tool("Bỏ đoạn", FluentIcon.CANCEL, "Bỏ mọi đoạn đã đặt và xử lý toàn bộ video")
 
         status_row = QtWidgets.QHBoxLayout()
         self.tool_mode_status_label = CaptionLabel("Chế độ: Khoanh hộp vùng xóa", self.tools_card)
@@ -276,7 +276,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         # Khối 4: Cài đặt nâng cao
         # ==========================================
         self.open_advanced_card = PushSettingCard(
-            text=tr["Setting"].get("OpenAdvancedSetting", "Mở Cài Đặt"),
+            text=tr["Setting"].get("OpenAdvancedSetting", "Mở cài đặt"),
             icon=FluentIcon.SETTING,
             title="Cài đặt nâng cao",
             content="Cấu hình chuyên sâu mô hình",
