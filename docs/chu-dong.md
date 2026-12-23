@@ -88,6 +88,10 @@ Với chữ do máy nhận diện, ứng dụng chỉ xóa nét chữ và viền
 
 Chữ lớn trên vật xoay hoặc phóng nhanh, chẳng hạn tờ giấy kín chữ, vẫn có thể để lại vệt lem. Khi đó, đặt các dòng ấy thành **Giữ**, hoặc chọn **Chỉ phụ đề phía dưới**.
 
+## Tự tìm tên kênh
+
+Khi mục **Bỏ qua góc trên trái** đang bật và video dài từ 20 giây, ứng dụng xem trước 12 khung trải đều cả video. Tên kênh hiện ở cùng một chỗ gần mép trong nhiều khung được giữ lại, dù nằm ở góc nào. Chữ khác xuất hiện ở góc trên trái khi đó vẫn được xóa. Nếu không tìm thấy tên kênh, ứng dụng bỏ qua góc trên trái như trước. Tắt mục này nếu muốn xóa cả tên kênh.
+
 ## Chấm điểm sau mỗi lần sửa
 
 Lệnh `python -m scripts.cham_diem_xoa_chu` vẽ chín kiểu chữ khó lên nền đã biết rồi đo hai số: phần nét chữ còn sót và phần nền bị xóa nhầm. Thêm `--nen` cùng một thư mục ảnh không có chữ để chấm trên nền thật, và `--anh` để lưu ảnh xem vùng xóa. Hãy chạy trước và sau khi sửa bước tách nét. Tệp `test/test_cham_diem_xoa_chu.py` báo lỗi khi điểm tụt quá giới hạn. Bộ này chỉ chấm vùng xóa, không chấm chất lượng nền được vẽ lại.

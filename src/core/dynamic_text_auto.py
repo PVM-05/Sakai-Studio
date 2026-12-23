@@ -125,12 +125,21 @@ def mark_companions(tracks):
 
 def choose(tracks, shape, scope, protect_corner):
     """Rows of a finished scan that the automatic run would have processed."""
-    picked = []
+    picked,logos = [],[]
+    total = max((t.end for t in tracks),default=0)+1
+    if protect_corner and total >= 600:
+        frames = [int((k+0.5)*total/12) for k in range(12)]
+        logos = locate_logos([[(t.text,t.quad(i)) for t in tracks if t.start<=i<=t.end] for i in frames],shape)
+
+    def logo(t):
+        q = t.quad(t.start)
+        return not _without_logos([(t.text,q)],logos) if logos else dt.logo_corner(q,shape)
+
     for t in tracks:
         group = [u for u in tracks if u.start<=t.start<=u.end]
         rows,_ = wanted([(u.text,u.quad(t.start)) for u in group],shape,scope)
         if (group.index(t) in rows and t.action!="protect" and not dt.ambiguous_glyph(t.text)
-                and not (protect_corner and dt.logo_corner(t.quad(t.start),shape))):
+                and not (protect_corner and logo(t))):
             picked.append(t)
     return picked
 
@@ -159,10 +168,95 @@ def _split_logo(readings, logos, shape):
     return result
 
 
-def _reader(protect_corner, stop, *, samples=None, scope="chinese"):
+def locate_logos(readings, shape):
+    """Boxes of the channel names that stay in one corner while everything else changes.
+
+    Takes the readings of frames spread over the whole video. A scene never lasts through
+    half of them, a channel name does.
+    """
+    h,w = shape[:2]
+    clusters = []
+    for k,frame in enumerate(readings):
+        for text,q in frame:
+            x,y = q.mean(0)/[w,h]
+            left,top,right,bottom = _bounds(q)
+            if 0.3 < x < 0.7 or 0.15 < y < 0.85 or bottom-top > 0.12*h or right-left > 0.4*w:
+                continue
+            for c in clusters:
+                a = c["box"]
+                same = min(bottom,a[3])-max(top,a[1]) > 0.6*min(bottom-top,a[3]-a[1])
+                if same and min(right,a[2])-max(left,a[0]) > 0.6*min(right-left,a[2]-a[0]):
+                    c["boxes"].append((left,top,right,bottom))
+                    c["seen"].add(k)
+                    c["texts"].append(text)
+                    c["box"] = tuple(np.median(c["boxes"],0))
+                    break
+            else:
+                clusters.append({"box":(left,top,right,bottom),"boxes":[(left,top,right,bottom)],
+                                 "seen":{k},"texts":[text]})
+    found = []
+    for c in clusters:
+        # Subtitles also return to one place, but never with the same words.
+        name = max(c["texts"],key=c["texts"].count)
+        alike = sum(name in t or t in name or SequenceMatcher(None,name,t).ratio() >= 0.6 for t in c["texts"])
+        if len(c["seen"]) >= max(4,0.4*len(readings)) and alike >= 0.7*len(c["texts"]):
+            boxes = np.float32(c["boxes"])
+            # OCR reads the name and the site beside it as one line or as two.
+            found.append((*np.percentile(boxes[:,:2],10,axis=0),*np.percentile(boxes[:,2:],90,axis=0)))
+    return [tuple(float(v) for v in box) for box in found]
+
+
+def find_logos(source, stop, count=12):
+    """Look at frames spread over the video before scanning it. None when it is too short to tell."""
+    _,fps,total = jobs.read_frame(source,0)
+    if total < 20*fps:
+        return None
+    read = dt.read_ocr(832)
+    readings,shape = [],None
+    for k in range(count):
+        dt.check_stop(stop)
+        try:
+            frame,_,_ = jobs.read_frame(source,int((k+0.5)*total/count))
+        except ValueError:
+            continue
+        shape = frame.shape
+        readings.append(read(frame))
+    return locate_logos(readings,shape) if readings else None
+
+
+def _without_logos(readings, logos):
+    """Drop the channel names and cut them off the lines that OCR joined to them."""
+    result = []
+    for text,q in readings:
+        for left,top,right,bottom in logos:
+            x0,y0,x1,y1 = _bounds(q)
+            row = min(y1,bottom)-max(y0,top)
+            if row < 0.5*min(y1-y0,bottom-top) or y1-y0 > 1.6*(bottom-top):
+                continue
+            covered = min(x1,right)-max(x0,left)
+            if covered <= 0.3*(bottom-top):
+                continue
+            if covered >= 0.75*(x1-x0) or len(text) < 4:
+                break
+            # Keep the longer part beside the name.
+            start,end = (0,(left-x0)/(x1-x0)) if left-x0 > x1-right else ((right-x0)/(x1-x0),1)
+            if (end-start)*(x1-x0) < 0.8*(y1-y0):
+                break
+            a,b,c,d = q
+            q = np.float32([a+(b-a)*start,a+(b-a)*end,d+(c-d)*end,d+(c-d)*start])
+            text = text[round(start*len(text)):round(end*len(text))]
+        else:
+            if text:
+                result.append((text,q))
+    return result
+
+
+def _reader(protect_corner, stop, *, samples=None, scope="chinese", logos=None):
     primary = dt.read_ocr(832,dense=True)
     secondary = None
-    logos = {}
+    names = {}
+    # Without a survey of the video, spare the corner where channel names usually are.
+    corner = protect_corner and not logos
 
     def detect(index, frame):
         nonlocal secondary
@@ -176,15 +270,17 @@ def _reader(protect_corner, stop, *, samples=None, scope="chinese"):
         for engine in engines:
             dt.check_stop(stop)
             readings = engine(frame)
-            if protect_corner:
-                readings = _split_logo(readings,logos,frame.shape)
+            if protect_corner and logos:
+                readings = _without_logos(readings,logos)
+            elif corner:
+                readings = _split_logo(readings,names,frame.shape)
             for i in sorted(wanted(readings,frame.shape,scope)[0]):
                 text,q = readings[i]
                 if not cv2.isContourConvex(q):
                     continue
                 if cv2.contourArea(q) < max(10,120*w*h/(1920*1080)):
                     continue
-                if protect_corner and dt.logo_corner(q,frame.shape):
+                if corner and dt.logo_corner(q,frame.shape):
                     continue
                 if not any(_overlap(q,p) for _,p in found):
                     found.append((text,q))
@@ -454,7 +550,8 @@ def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_co
             def update(n,count):
                 progress(n//3,f"Đang tìm chữ {n}/{total} · {count} cụm")
             samples = {}
-            found = _scan(jobs.frames(cap,stop),_reader(protect_corner,stop,samples=samples,scope=scope),0,total,stop,update)
+            logos = find_logos(source,stop) if protect_corner else None
+            found = _scan(jobs.frames(cap,stop),_reader(protect_corner,stop,samples=samples,scope=scope,logos=logos),0,total,stop,update)
             detected = list(_new_tracks(found,0,result,stop))
             _flag_uncertain(detected)
             _keep_body_text(detected,first.shape)
@@ -513,7 +610,8 @@ def run(source, destination, tracks, stop, progress, *, protect_corner=True, bat
         notify(furthest,msg)
 
     def groups():
-        detect = _reader(protect_corner,stop,scope=scope)
+        progress(0,"Đang tìm vị trí logo")
+        detect = _reader(protect_corner,stop,scope=scope,logos=find_logos(source,stop) if protect_corner else None)
         with jobs.video(source) as cap:
             stream = jobs.frames(cap,stop)
             for start in range(0,total,batch_size):

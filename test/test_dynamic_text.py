@@ -823,6 +823,45 @@ def test_channel_name_joined_to_a_line_is_split_off():
     assert auto._split_logo(below,logos,shape)==below
 
 
+def _row(x0,x1,y=60,h=40):
+    return np.float32([[x0,y],[x1,y],[x1,y+h],[x0,y+h]])
+
+
+def test_channel_name_is_found_in_any_corner_and_scene_text_is_not():
+    from src.core import dynamic_text_auto as auto
+    titles = ["考研失败","三年之后","回到柏林","餐厅开业","大年初一","最后一天"]*2
+    shape = (1080,1920,3)
+    readings = []
+    for k in range(12):
+        frame = [(f"第{k}句台词不同",_row(700,1200,950)),(titles[k],_row(60,400))]
+        if k%3 == 0:
+            frame += [("摸鱼佬临风",_row(1550,1710)),("bilibili",_row(1730,1880))]
+        elif k%3 == 1:
+            frame += [("摸鱼佬临风 bilibili",_row(1550,1880))]
+        readings.append(frame)
+    logos = auto.locate_logos(readings,shape)
+    assert logos and all(left > 1500 for left,*_ in logos)
+    kept = auto._without_logos([("摸鱼佬临风",_row(1550,1710)),("摸鱼佬临风 bilibili",_row(1550,1880)),
+                                ("开场标题",_row(60,400)),("大字标题很长",_row(900,1900,20,200))],logos)
+    assert [t for t,_ in kept]==["开场标题","大字标题很长"]
+
+
+def test_rows_of_a_scan_spare_the_channel_name_on_the_right():
+    from src.core import dynamic_text_auto as auto
+    name = dt.Track("摸鱼佬临风",{0:_row(1550,1710),1199:_row(1550,1710)})
+    title = dt.Track("回到柏林",{100:_row(60,400),160:_row(60,400)})
+    shape = (1080,1920,3)
+    assert auto.choose([name,title],shape,"chinese",True)==[title]
+    assert auto.choose([name,title],shape,"chinese",False)==[name,title]
+
+
+def test_line_joined_to_a_channel_name_loses_only_the_name():
+    from src.core import dynamic_text_auto as auto
+    logos = [(1550.,60.,1880.,100.)]
+    [(text,q)] = auto._without_logos([("今天天气真好呀摸鱼佬临风啊",_row(1160,1880))],logos)
+    assert text.startswith("今天天气") and "临风" not in text and q[:,0].max() <= 1551
+
+
 def _page(rows, reread):
     """Lines of small print, read again after six frames as the same or as another text."""
     glyphs = "天地玄黄宇宙洪荒日月盈昃辰宿列张寒来暑往秋收冬藏"
