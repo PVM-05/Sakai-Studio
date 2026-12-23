@@ -11,7 +11,7 @@ from pathlib import Path
 
 MODULES = (
     "torch", "torchvision", "torchaudio", "onnxruntime", "cv2", "rapidocr", "rapidocr_onnxruntime",
-    "transformers", "llama_cpp", "faster_whisper", "sam2.build_sam", "edge_tts", "yt_dlp", "librosa",
+    "transformers", "llama_cpp", "faster_whisper", "sam2.build_sam", "yt_dlp", "librosa",
     "omnivoice.models.omnivoice", "src.ai_engines.tts_engine", "src.ai_engines.translator",
     "src.ai_engines.inpaint.propainter_inpaint", "src.ai_engines.inpaint.sttn_auto_inpaint",
 )

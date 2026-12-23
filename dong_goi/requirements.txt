@@ -29,7 +29,6 @@ huggingface_hub
 llama-cpp-python
 faster-whisper
 sam2==1.1.0
-edge-tts
 yt-dlp
 quickjs
 psutil

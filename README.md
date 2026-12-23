@@ -64,10 +64,12 @@ Phân hệ lồng tiếng đa nhân vật OmniVoice chất lượng cao:
 
 ## 3. Hướng Dẫn Cài Đặt và Khởi Chạy
 
-### Cách 1: Khởi chạy nhanh trên Windows
-Nếu bạn sử dụng gói cài đặt sẵn của Sakai Studio:
-1. Tải về và giải nén thư mục dự án.
-2. Nhấp đúp vào tệp tin `start.bat` để tự động kích hoạt môi trường và khởi chạy giao diện phần mềm.
+### Cách 1: Dùng bộ cài Windows
+1. Mở trang [phát hành](https://github.com/PVM-05/Sakai-Studio/releases), tải mọi tệp có tên bắt đầu bằng `SakaiStudio-` vào cùng một thư mục.
+2. Chạy tệp `.exe`. Không cần cài Python.
+3. Lần đầu dùng mỗi phương pháp xóa chữ, ứng dụng tự tải mô hình tương ứng nên cần có mạng.
+
+Bản cài đọc chữ bằng RapidOCR và không kèm PaddleOCR để giảm dung lượng. Mô hình ProPainter và OmniVoice chỉ được dùng cho mục đích phi thương mại.
 
 ### Cách 2: Cài đặt từ mã nguồn
 
@@ -177,3 +179,11 @@ Có. Toàn bộ các mô hình nhận diện chữ OCR, tách giọng, gom cụm
 ## 7. Giấy Phép và Quy Định Sử Dụng
 
 Sakai Studio được phát triển nhằm mục đích phục vụ học tập, nghiên cứu và sản xuất nội dung sáng tạo hợp pháp. Người sử dụng có trách nhiệm tuân thủ bản quyền của video gốc và các quy định pháp luật hiện hành khi xuất bản sản phẩm.
+
+## 8. Tạo Bản Phát Hành
+
+1. Tăng `VERSION` trong `src/core/config.py` rồi gộp vào `main`.
+2. Đẩy thẻ cùng số, ví dụ `git tag v3.19.0` rồi `git push origin v3.19.0`.
+3. GitHub dựng bộ cài, cài thử, xóa chữ trên một video mẫu rồi tạo bản nháp ở trang phát hành. Kiểm tra bản nháp trước khi công bố.
+
+Để dựng trên máy, tạo môi trường riêng, cài `dong_goi/requirements.txt` rồi chạy `scripts\build.bat`.

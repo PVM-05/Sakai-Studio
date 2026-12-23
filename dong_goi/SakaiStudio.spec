@@ -20,7 +20,7 @@ datas = [
 ]
 binaries = []
 hiddenimports = ['src.desktop.main', 'src.core.dynamic_text_auto', 'PySide6.QtMultimedia']
-for name in ('rapidocr', 'rapidocr_onnxruntime', 'qfluentwidgets', 'sam2', 'llama_cpp', 'imageio_ffmpeg'):
+for name in ('rapidocr', 'rapidocr_onnxruntime', 'qfluentwidgets', 'sam2', 'llama_cpp', 'imageio_ffmpeg', 'kernels'):
     d, b, h = collect_all(name)
     datas += d
     binaries += b

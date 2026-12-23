@@ -54,6 +54,15 @@ jobs:
       - name: Dựng ứng dụng
         run: pyinstaller dong_goi/SakaiStudio.spec --noconfirm --log-level WARN
 
+      - name: Chạy thử trước khi nén
+        shell: pwsh
+        run: |
+          # Tên có dấu để bắt lỗi với thư mục tiếng Việt.
+          Rename-Item dist\SakaiStudio "Bản thử"
+          & dong_goi\chay_thu.ps1 "$PWD\dist\Bản thử"
+          Remove-Item -Recurse -Force "dist\Bản thử\_internal\src\ai_engines\models", "dist\Bản thử\config" -ErrorAction SilentlyContinue
+          Rename-Item "dist\Bản thử" SakaiStudio
+
       - name: Tạo bộ cài
         shell: pwsh
         run: |
@@ -70,14 +79,7 @@ jobs:
           $noi = "$env:RUNNER_TEMP\Sakai Studio thử"
           $bo = Get-Item dist\bo_cai\*.exe
           Start-Process $bo -Wait -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$noi`""
-          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-          $env:PYTHONHOME = $null; $env:PYTHONPATH = $null
-          $bao = "$env:RUNNER_TEMP\kiem_tra.json"
-          $p = Start-Process "$noi\SakaiStudio.exe" -PassThru -ArgumentList '--tu-kiem-tra',"`"$bao`""
-          $xong = $p.WaitForExit(900000)
-          if (Test-Path $bao) { Get-Content $bao -Encoding utf8 }
-          if (-not $xong) { $p.Kill(); throw "Quá thời gian chạy thử" }
-          if ($p.ExitCode) { throw "Chạy thử không đạt, mã $($p.ExitCode)" }
+          & dong_goi\chay_thu.ps1 $noi
 
       - uses: actions/upload-artifact@v4
         if: success() && !startsWith(github.ref, 'refs/tags/')
