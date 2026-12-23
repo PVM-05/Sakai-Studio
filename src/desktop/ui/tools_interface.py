@@ -3,8 +3,8 @@
 
 import os
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QStackedWidget
-from PySide6.QtCore import Qt
-from qfluentwidgets import Pivot, FluentIcon
+from PySide6.QtCore import Signal
+from qfluentwidgets import FluentIcon
 
 from src.desktop.ui.ytdlp_interface import YtdlpInterface
 from src.desktop.ui.extractor_interface import ExtractorInterface
@@ -12,8 +12,19 @@ from src.desktop.ui.translation_interface import TranslationInterface
 from src.desktop.ui.removal_workspace import RemovalWorkspace
 
 
+# Thứ tự ở đây là thứ tự trong thanh bên và là số dùng khi gọi switch_to_sub_tab
+TOOLS = (
+    ("YtdlpSubInterface", "Tải video", FluentIcon.DOWNLOAD),
+    ("ExtractorSubInterface", "Trích xuất phụ đề", FluentIcon.DOCUMENT),
+    ("TranslationSubInterface", "Dịch phụ đề", FluentIcon.LANGUAGE),
+    ("HomeSubInterface", "Xóa phụ đề", FluentIcon.ERASE_TOOL),
+)
+
+
 class ToolsInterface(QWidget):
-    """Giao diện gộp 4 công cụ chuyên sâu với thanh chuyển sub-tab mượt mà."""
+    """Bốn công cụ của nhóm Công Cụ. Thanh bên của cửa sổ chọn công cụ nào đang hiện."""
+
+    toolChanged = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent=parent)
@@ -22,13 +33,9 @@ class ToolsInterface(QWidget):
 
     def _init_ui(self):
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(12, 12, 12, 12)
-        main_layout.setSpacing(10)
+        main_layout.setContentsMargins(0, 0, 0, 0)
 
-        # 1. Thanh Sub-Navigation Pivot ở trên cùng
-        self.pivot = Pivot(self)
-        
-        # 2. QStackedWidget chứa 4 giao diện con
+        # QStackedWidget chứa 4 giao diện con
         self.stacked_widget = QStackedWidget(self)
 
         # Khởi tạo 4 sub-interface
@@ -51,18 +58,7 @@ class ToolsInterface(QWidget):
         self.stacked_widget.addWidget(self.translationInterface)
         self.stacked_widget.addWidget(self.removal)
 
-        # Thêm các item vào Pivot bar
-        self._add_sub_tab(self.ytdlpInterface.objectName(), "Tải Video", 0, icon=FluentIcon.DOWNLOAD)
-        self._add_sub_tab(self.extractorInterface.objectName(), "Trích Xuất Phụ Đề", 1, icon=FluentIcon.DOCUMENT)
-        self._add_sub_tab(self.translationInterface.objectName(), "Dịch Phụ Đề", 2, icon=FluentIcon.LANGUAGE)
-        self._add_sub_tab(self.removal.objectName(), "Xóa phụ đề", 3, icon=FluentIcon.ERASE_TOOL)
-
-
-        # Đặt tab mặc định là Trích Xuất Phụ Đề ở vị trí 1 hoặc Tải Video ở vị trí 0
-        self.pivot.setCurrentItem(self.ytdlpInterface.objectName())
         self.stacked_widget.setCurrentIndex(0)
-
-        main_layout.addWidget(self.pivot, 0, Qt.AlignLeft)
         main_layout.addWidget(self.stacked_widget, 1)
         self.stacked_widget.currentChanged.connect(self._on_stacked_changed)
 
@@ -76,44 +72,24 @@ class ToolsInterface(QWidget):
                 except Exception:
                     pass
 
-    def _on_stacked_changed(self, index: int):
-        widget = self.stacked_widget.widget(index)
-        if widget is not None:
-            self.pivot.blockSignals(True)
-            self.pivot.setCurrentItem(widget.objectName())
-            self.pivot.blockSignals(False)
+    def current_tool(self):
+        """Tên công cụ đang hiện, trùng với tên mục trong thanh bên."""
+        return self.stacked_widget.currentWidget().objectName()
 
-    def _add_sub_tab(self, route_key: str, text: str, index: int, icon=None):
-        """Thêm 1 tab con vào Pivot bar với icon chuẩn Fluent."""
-        self.pivot.addItem(
-            routeKey=route_key,
-            text=text,
-            onClick=lambda: self.switch_to_sub_tab(index),
-            icon=icon
-        )
+    def _on_stacked_changed(self, index: int):
+        if index >= 0:
+            self.toolChanged.emit(self.current_tool())
 
     def switch_to_sub_tab(self, index: int):
-        """Chuyển sang sub-tab theo index (0=yt-dlp, 1=extractor, 2=translation, 3=remover, 4=chữ động)."""
-        if index == 4:  # Legacy shortcut to the text editor.
-            self.removal.select(True)
-            index = 3
-        elif index == 3 and self.stacked_widget.currentIndex() == 3:
-            self.removal.select(False)
+        """Chuyển sang sub-tab theo index (0=yt-dlp, 1=extractor, 2=translation, 3=remover)."""
         if 0 <= index < self.stacked_widget.count():
             if self.stacked_widget.currentIndex() != index:
                 self._pause_inactive_players()
-            widget = self.stacked_widget.widget(index)
-            if widget:
-                self.pivot.blockSignals(True)
-                self.pivot.setCurrentItem(widget.objectName())
-                self.pivot.blockSignals(False)
-                self.stacked_widget.setCurrentIndex(index)
+            self.stacked_widget.setCurrentIndex(index)
 
     def open_video_in_remover(self, filepath: str):
         """Mở video đã tải trong công cụ xóa phụ đề."""
         if not filepath or not os.path.exists(filepath):
-            return
-        if not self.removal.select(False):
             return
         self.switch_to_sub_tab(3)
         if hasattr(self.homeInterface, 'open_downloaded_video'):
@@ -143,12 +119,7 @@ class ToolsInterface(QWidget):
         super().closeEvent(event)
 
     def retranslateUi(self):
-        # Update Pivot tab labels and forward to child interfaces
         try:
-            self.pivot.item(self.ytdlpInterface.objectName()).setText("Tải Video")
-            self.pivot.item(self.extractorInterface.objectName()).setText("Trích Xuất Phụ Đề")
-            self.pivot.item(self.translationInterface.objectName()).setText("Dịch Phụ Đề")
-            self.pivot.item(self.removal.objectName()).setText("Xóa phụ đề")
             for sub_w in (
                 self.ytdlpInterface,
                 self.extractorInterface,

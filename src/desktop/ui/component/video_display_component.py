@@ -8,6 +8,7 @@ from PySide6 import QtCore, QtWidgets, QtGui
 from qfluentwidgets import qconfig, CardWidget, TransparentToolButton, FluentIcon, RoundMenu, Action
 
 from src.core.config import config, tr
+from src.desktop.ui.component.design import SUBTITLE_YELLOW
 
 
 def format_seconds_to_hms(seconds: float) -> str:
@@ -93,6 +94,7 @@ class VideoDisplayComponent(QWidget):
     ab_state_changed = Signal()  # Điểm đầu, điểm cuối hoặc danh sách đoạn A-B vừa đổi
     ab_sections_changed = Signal(list)  # Tín hiệu thay đổi AB section
     auto_detect_clicked = Signal()  # Tín hiệu tự động nhận diện chữ AI
+    open_requested = Signal()  # Bấm vào khung trống để chọn video
     compare_mode_changed = Signal(bool)  # Tín hiệu bật/tắt so sánh trước và sau
 
     def __init__(self, parent=None):
@@ -195,6 +197,8 @@ class VideoDisplayComponent(QWidget):
         
     def __init_widgets(self):
         """初始化组件"""
+        self.regions_locked = False
+        self.overlay = None  # Khung hình khác tạm thay khung xem, dùng khi bám chữ
         main_layout = QVBoxLayout(self)
         main_layout.setSpacing(0)
         main_layout.setContentsMargins(0, 0, 0, 0)
@@ -226,20 +230,21 @@ class VideoDisplayComponent(QWidget):
         self.video_display = QtWidgets.QLabel()
         self.video_display.setStyleSheet("""
             background-color: black;
-            color: #9CA3AF;
-            font-size: 13px;
+            color: %s;
+            font-size: 17px;
+            font-weight: 600;
             font-family: 'Segoe UI', Arial, sans-serif;
             border-top-left-radius: 10px;
             border-top-right-radius: 10px;
             border: 0px solid transparent;
-        """)
-        self.video_display.setText("Kéo thả video hoặc ảnh vào đây, hoặc bấm Mở để bắt đầu")
+        """ % SUBTITLE_YELLOW)
         self.video_display.setWordWrap(True)
         self.video_display.setMinimumSize(480, 270)
         
         self.video_display.setMouseTracking(True)
         self.video_display.setScaledContents(False)
-        self.video_display.setAlignment(Qt.AlignCenter)
+        self.empty_text = "Thả video vào đây hoặc bấm để chọn"
+        self._show_empty_stage()
         self.video_display.mousePressEvent = self.selection_mouse_press
         self.video_display.mouseMoveEvent = self.selection_mouse_move
         self.video_display.mouseReleaseEvent = self.selection_mouse_release
@@ -258,7 +263,7 @@ class VideoDisplayComponent(QWidget):
                 border-radius: 2px;
             }
             QSlider::sub-page:horizontal {
-                background: #FF0000;
+                background: #FFD84D;
                 border-radius: 2px;
             }
             QSlider::sub-page:horizontal:disabled {
@@ -269,7 +274,7 @@ class VideoDisplayComponent(QWidget):
                 border-radius: 2px;
             }
             QSlider::handle:horizontal {
-                background: #FF0000;
+                background: #FFD84D;
                 width: 12px;
                 height: 12px;
                 margin-top: -4px;
@@ -280,7 +285,7 @@ class VideoDisplayComponent(QWidget):
                 background: #555555;
             }
             QSlider::handle:horizontal:hover {
-                background: #FF0000;
+                background: #FFD84D;
                 width: 14px;
                 height: 14px;
                 margin-top: -5px;
@@ -302,6 +307,7 @@ class VideoDisplayComponent(QWidget):
         self.ratio_container.setMinimumWidth(220)
 
         black_layout.addWidget(self.ratio_container, 1, Qt.AlignCenter)
+        self.black_layout = black_layout
 
         outer_self = self
         class RatioEventFilter(QObject):
@@ -423,7 +429,7 @@ class VideoDisplayComponent(QWidget):
                 background: #555555;
             }
             QSlider::handle:horizontal:hover {
-                background: #FF0000;
+                background: #FFD84D;
             }
         """)
         self.volume_slider.valueChanged.connect(self.on_volume_changed)
@@ -464,6 +470,35 @@ class VideoDisplayComponent(QWidget):
 
         # Chưa chọn video thì vô hiệu hóa nút bấm
         self.set_controls_enabled(False)
+
+    def _show_empty_stage(self):
+        """Lời mời nằm đúng chỗ của một dòng phụ đề ở chân khung hình."""
+        self.video_display.setAlignment(Qt.AlignHCenter | Qt.AlignBottom)
+        self.video_display.setCursor(Qt.PointingHandCursor)
+        self.video_display.setMargin(20)
+        self.video_display.setText(self.empty_text)
+
+    def set_empty_text(self, text):
+        self.empty_text = text
+        if self.current_pixmap is None:
+            self._show_empty_stage()
+
+    def set_overlay(self, widget):
+        """Đặt một khung hình khác vào đúng chỗ của khung xem, ban đầu ẩn."""
+        self.overlay = widget
+        self.black_layout.insertWidget(1, widget, 1)
+        widget.hide()
+
+    def show_overlay(self, visible: bool):
+        """Đổi giữa khung xem và khung thay thế. Phím tắt sửa vùng tắt khi khung xem bị ẩn."""
+        self.ratio_container.setVisible(not visible)
+        self.overlay.setVisible(visible)
+
+    def set_regions_enabled(self, enabled: bool):
+        """Khóa thao tác vẽ, xóa vùng và đặt đoạn khi vùng không được dùng cho việc đang chọn."""
+        self.regions_locked = not enabled
+        for shortcut in (self.shortcut_ab_start, self.shortcut_ab_end, self.shortcut_ab_delete):
+            shortcut.setEnabled(enabled)
 
     def enable_fit_to_space(self):
         """Cho khung hình lớn nhỏ theo chỗ trống thay vì giữ cỡ cố định gây cắt hình khi thu nhỏ cửa sổ."""
@@ -705,7 +740,7 @@ class VideoDisplayComponent(QWidget):
 
             self.playback_timer.start(interval_ms)
             self.play_btn.setIcon(make_white_icon(FluentIcon.PAUSE_BOLD if hasattr(FluentIcon, 'PAUSE_BOLD') else FluentIcon.PAUSE))
-            self.play_btn.setToolTip("Tạm dừng - Phím Cách")
+            self.play_btn.setToolTip("Tạm dừng - phím cách")
 
     def stop_playback(self):
         """Dừng video và quay về khung hình đầu tiên"""
@@ -864,11 +899,11 @@ class VideoDisplayComponent(QWidget):
             self.toggle_play_pause()
 
     def _shortcut_delete_selection(self):
-        if self._can_handle_shortcut() and getattr(self, 'enable_mouse_events', True):
+        if self._can_handle_shortcut() and self.enable_mouse_events and not self.regions_locked:
             self.__handle_delete_selection()
 
     def _shortcut_clear_selections(self):
-        if self._can_handle_shortcut() and getattr(self, 'enable_mouse_events', True):
+        if self._can_handle_shortcut() and self.enable_mouse_events and not self.regions_locked:
             self.clear_selections()
 
     def __init_shotcuts(self):
@@ -974,7 +1009,11 @@ class VideoDisplayComponent(QWidget):
         pix = QtGui.QPixmap.fromImage(image)
         
         # Lưu trữ pixmap hiện tại và thực hiện vẽ phủ khung chọn trong duy nhất một lượt
-        self.video_display.setText("")
+        if self.video_display.text():
+            self.video_display.setText("")
+            self.video_display.setMargin(0)
+            self.video_display.setAlignment(Qt.AlignCenter)
+            self.video_display.setCursor(Qt.ArrowCursor)
         self.current_pixmap = pix
         self.update_preview_with_rect(draw_selection=draw_selection)
 
@@ -1051,7 +1090,7 @@ class VideoDisplayComponent(QWidget):
         self.active_selection_index = -1
         self.selected_indices.clear()
         self.video_display.setPixmap(QtGui.QPixmap())
-        self.video_display.setText("Kéo thả video hoặc ảnh vào đây, hoặc bấm Mở để bắt đầu")
+        self._show_empty_stage()
         self.set_controls_enabled(False)
         self.update_time_display()
     
@@ -1378,6 +1417,9 @@ class VideoDisplayComponent(QWidget):
     
     def selection_mouse_press(self, event):
         """Xử lý sự kiện nhấn chuột trên vùng hiển thị video."""
+        if self.current_pixmap is None and self.video_display.text() and event.button() == Qt.LeftButton:
+            self.open_requested.emit()
+            return
         pos = event.pos()
         video_display_width = self.video_display.width()
         video_display_height = self.video_display.height()
@@ -1389,7 +1431,7 @@ class VideoDisplayComponent(QWidget):
                     self._dragging_compare_divider = True
             return
 
-        if not self.enable_mouse_events:
+        if self.regions_locked or not self.enable_mouse_events:
             if event.button() == Qt.RightButton:
                 self.context_menu.exec(event.globalPosition().toPoint())
             return
@@ -1627,7 +1669,7 @@ class VideoDisplayComponent(QWidget):
             self.update_preview_with_rect(draw_selection=False)
             return
 
-        if not self.enable_mouse_events:
+        if self.regions_locked or not self.enable_mouse_events:
             if getattr(self, 'compare_mode', False):
                 self.update_cursor_shape(pos)
             return
@@ -1738,7 +1780,7 @@ class VideoDisplayComponent(QWidget):
             self._dragging_compare_divider = False
             return
 
-        if not self.enable_mouse_events:
+        if self.regions_locked or not self.enable_mouse_events:
             return
 
         if getattr(self, 'is_drawing_stroke', False) and getattr(self, 'current_stroke', None):

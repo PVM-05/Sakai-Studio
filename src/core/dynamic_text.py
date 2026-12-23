@@ -16,6 +16,10 @@ class Cancelled(Exception):
     pass
 
 
+# Frames kept away from both ends of a track when borrowing background.
+FADE_MARGIN = 4
+
+
 def check_stop(stop):
     if stop is not None and stop.is_set():
         raise Cancelled()
@@ -44,6 +48,7 @@ class Track:
     outline: bool = True
     fade_in: int = 0
     fade_out: int = 0
+    companion: bool = False  # Dòng dịch đi kèm chữ Trung: chỉ xóa, không dịch lại
     shared: bool = False  # Runtime link to the removal workspace, saved as a normal protection.
 
     def __post_init__(self):
@@ -161,37 +166,38 @@ def _trace(images, anchors, stop):
     return paths
 
 
+def _linger(images, start, q, direction):
+    """Count further frames where the same lettering is still there, only fainter.
+
+    Fades defeat optical flow and OCR, but the pattern of the strokes stays in place.
+    """
+    x,y,w,h = cv2.boundingRect(np.rint(q).astype(np.int32))
+    H,W = images[0].shape
+    x0,y0,x1,y1 = max(0,x),max(0,y),min(W,x+w),min(H,y+h)
+    if x1-x0 < 12 or y1-y0 < 6:
+        return 0
+    pattern = images[start][y0:y1,x0:x1]
+    if pattern.std() < 6:
+        return 0
+    count, k = 0, start+direction
+    while 0 <= k < len(images):
+        patch = images[k][y0:y1,x0:x1]
+        if patch.std() < 1 or cv2.matchTemplate(patch,pattern,cv2.TM_CCOEFF_NORMED)[0,0] < .6:
+            break
+        count, k = count+1, k+direction
+    return count
+
+
 def scan_motion(frames, detect, step=6, stop=None, progress=None, count=None, repair=None, *, cuts=None):
     """Buffer only one interval. Track new detections backwards as well as forwards."""
     tracks, active, images = [], [], []
     colors = []
     prev = None
     last = -1
-    for i, frame in enumerate(frames):
-        check_stop(stop)
-        h, w = frame.shape[:2]
-        size = (min(960, w), max(1, round(h*min(960,w)/w)))
-        scale = np.float32([w/size[0], h/size[1]])
-        small = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
-        thumb = cv2.resize(small, (64,36), interpolation=cv2.INTER_AREA)
-        cut = prev is None or cv2.absdiff(thumb, prev).mean() > 45
-        prev = thumb
-        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-        if cut:
-            if cuts is not None:
-                cuts.add(i)
-            if active and len(images)>1:
-                paths = _trace(images, {t:t.samples[last]/scale for t in active}, stop)
-                for t, path in paths.items():
-                    for k,q in enumerate(path[1:],1):
-                        t.add(last+k,q*scale)
-            images, active, colors = [], [], []
-        images.append(gray)
-        if repair:
-            colors.append(small)
-        if not cut and i%step and i != count-1:
-            continue
-        found = detect(i,frame)
+
+    def anchor(i, found):
+        """Join the text read at frame i to the tracks of the buffered interval."""
+        nonlocal active, images, colors, last
         forward = _trace(images, {t:t.samples[last]/scale for t in active}, stop)
         predicted = {t:p[-1]*scale for t,p in forward.items() if len(p)==len(images)}
         assigned = _match(active, predicted, found)
@@ -206,7 +212,9 @@ def scan_motion(frames, detect, step=6, stop=None, progress=None, count=None, re
         for t,path in forward.items():
             if t in backward:
                 continue
-            for k,q in enumerate(path[1:len(images)-1],1):
+            path = path[:max(1,len(images)-1)]
+            path += [path[-1]]*min(_linger(images,len(path)-1,path[-1],1), len(images)-1-len(path))
+            for k,q in enumerate(path[1:],1):
                 t.add(last+k,q*scale)
         for t,(_,q) in zip(new,found):
             back = backward[t]
@@ -225,7 +233,9 @@ def scan_motion(frames, detect, step=6, stop=None, progress=None, count=None, re
                     t.add(last+k,pos*scale)
                 t.add(i,q)
             else:
-                for j,pos in enumerate(back[1:len(images)-1],1):
+                back = back[:max(1,len(images)-1)]
+                back += [back[-1]]*min(_linger(images,len(images)-len(back),back[-1],-1), len(images)-1-len(back))
+                for j,pos in enumerate(back[1:],1):
                     # A changed price or caption must never share a frame with its predecessor.
                     if any(old.end >= i-j and cv2.pointPolygonTest(old.samples[i-j],
                            tuple(map(float, pos.mean(0)*scale)), False)>=0 for old in active
@@ -236,11 +246,97 @@ def scan_motion(frames, detect, step=6, stop=None, progress=None, count=None, re
                 t.start = t.keys[0]
         if repair and active and new and len(images)>2:
             repair(last,colors,scale,forward,backward,tracks)
-        active, images, last = new, [gray], i
-        colors = [small] if repair else []
+        active, images, last = new, images[-1:], i
+        colors = colors[-1:]
+
+    for i, frame in enumerate(frames):
+        check_stop(stop)
+        h, w = frame.shape[:2]
+        size = (min(960, w), max(1, round(h*min(960,w)/w)))
+        scale = np.float32([w/size[0], h/size[1]])
+        small = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+        thumb = cv2.resize(small, (64,36), interpolation=cv2.INTER_AREA)
+        cut = prev is None or cv2.absdiff(thumb, prev).mean() > 45
+        prev = thumb
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        if cut:
+            if cuts is not None:
+                cuts.add(i)
+            if repair and len(images)>1:
+                # Read the last frame of the scene, or lettering lost since the last reading stays visible.
+                anchor(i-1, [(text,q*scale) for text,q in detect(i-1,colors[-1])])
+            elif active and len(images)>1:
+                paths = _trace(images, {t:t.samples[last]/scale for t in active}, stop)
+                for t, path in paths.items():
+                    for k,q in enumerate(path[1:],1):
+                        t.add(last+k,q*scale)
+            images, active, colors = [], [], []
+        images.append(gray)
+        if repair:
+            colors.append(small)
+        if not cut and i%step and i != count-1:
+            continue
+        anchor(i, detect(i,frame))
         if progress:
             progress(i+1,len(tracks))
     return tracks
+
+
+def _same_caption(a, b):
+    return (re.findall(r"\d+",a) == re.findall(r"\d+",b) and
+            (a==b or (min(len(a),len(b)) >= 5 and SequenceMatcher(None,a,b).ratio() >= 0.86)))
+
+
+def settle_static(tracks, gap=12):
+    """Hold captions that never move, whatever the background behind them does.
+
+    Optical flow follows a moving background, and one short reading pulls the box off its
+    first letters. When most samples agree on a place, every frame takes that place. A short
+    gap between two identical captions at the same place is a missed reading, even when a
+    flash looked like a cut.
+    """
+    resting = {}
+    for t in tracks:
+        if len(t.keys) < 2 or t.corrections:
+            continue
+        quads = np.stack([t.samples[k] for k in t.keys])
+        middle = np.median(quads,axis=0)
+        line = min(np.linalg.norm(middle[3]-middle[0]),np.linalg.norm(middle[1]-middle[0]))
+        close = np.abs(quads-middle).max(axis=(1,2)) <= 0.25*line
+        if close.mean() < 0.7:
+            continue
+        # Cover the small spread of the readings that agree.
+        low,high = np.percentile(quads[close],[10,90],axis=0)
+        center = middle.mean(0)
+        resting[t] = np.where(middle<center,low,high).astype(np.float32), line
+        t.samples = {k:resting[t][0].copy() for k in (t.start,t.end)}
+        t.keys = sorted(t.samples)
+    # A reading that dropped the last letters leaves them visible. Take the box of the full reading.
+    for t,(place,line) in list(resting.items()):
+        for full,(wide,_) in resting.items():
+            if (full is not t and t.text!=full.text and t.text in full.text and
+                    t.start<=full.end+2 and full.start<=t.end+2 and
+                    np.abs(place[[0,3]]-wide[[0,3]]).max() <= 0.35*line):
+                resting[t] = wide.copy(), line
+                t.samples = {k:wide.copy() for k in (t.start,t.end)}
+                break
+    result = []
+    for t in sorted(tracks,key=lambda u:u.start):
+        for p in reversed(result):
+            if not 0 < t.start-p.end <= gap+1 or p.action!=t.action or not _same_caption(p.text,t.text):
+                continue
+            place,line = resting.get(p) or resting.get(t) or (None,0)
+            if place is None or np.abs(p.quad(p.end)-t.quad(t.start)).max() > 0.35*line:
+                continue
+            p.samples.update(t.samples)
+            p.keys = sorted(p.samples)
+            p.end = t.end
+            if t in resting:
+                resting[p] = resting[t]
+            break
+        else:
+            result.append(t)
+    return result
 
 
 def _match(active, predicted, detections):
@@ -253,10 +349,7 @@ def _match(active, predicted, detections):
             delta = np.linalg.norm((points.mean(axis=0) - center) / size)
             if delta > 0.85:
                 continue
-            if re.findall(r"\d+",text) != re.findall(r"\d+",t.text):
-                continue
-            if text != t.text and (min(len(text), len(t.text)) < 5 or
-                                   SequenceMatcher(None, text, t.text).ratio() < 0.86):
+            if not _same_caption(text,t.text):
                 continue
             pairs.append((delta, idx, t))
     assigned = {}
@@ -471,7 +564,7 @@ def _draw_translations(out,pending,index,original):
     return out
 
 
-def render(frame, tracks, index, lama=None, *, overlay_only=False, history=None):
+def _pending(tracks, index, overlay_only=False):
     pending = []
     for t in tracks:
         if t.action == "keep" or (overlay_only and t.action=="erase" and not t.touchup):
@@ -484,6 +577,62 @@ def render(frame, tracks, index, lama=None, *, overlay_only=False, history=None)
         if not cv2.isContourConvex(q) or cv2.contourArea(q) < 6:
             raise ValueError(f"Vùng chữ bị gập ở khung {index+1}. Hãy chỉnh lại các góc.")
         pending.append((t, q))
+    return pending
+
+
+def removal_mask(shape, tracks, index):
+    """Mask of the lettering removed at this frame and mask of pixels never usable as background."""
+    pending = _pending(tracks, index)
+    hole = np.zeros(shape[:2], np.uint8)
+    for t,q in pending:
+        if t.action != "protect":
+            cv2.fillConvexPoly(hole, np.rint(q).astype(np.int32), 255)
+    if hole.any():
+        hole = cv2.dilate(hole, np.ones((5,5), np.uint8))
+    blocked = hole.copy()
+    for t,q in pending:
+        if t.action == "protect":
+            cv2.fillConvexPoly(hole, np.rint(q).astype(np.int32), 0)
+            cv2.fillConvexPoly(blocked, np.rint(q).astype(np.int32), 255)
+    # Lettering can fade in before OCR sees it and out after OCR loses it.
+    for t in tracks:
+        if t.action in ("erase","replace") and not t.start <= index <= t.end:
+            if t.start-FADE_MARGIN <= index <= t.end+FADE_MARGIN:
+                edge = np.rint(t.quad(t.start if index < t.start else t.end)).astype(np.int32)
+                cv2.fillConvexPoly(blocked, edge, 255)
+    return hole, blocked
+
+
+def fill_region(frame, mask, lama=None):
+    """Paint every hole of one frame from its surroundings."""
+    out = frame.copy()
+    for roi,_ in _mask_groups(mask, lama):
+        region, part = frame[roi], mask[roi]
+        clean = lama.inpaint(region, part) if lama else cv2.inpaint(region, part, 3, cv2.INPAINT_NS)
+        cv2.copyTo(clean, part, out[roi])
+    return out
+
+
+def _mask_groups(mask, lama):
+    gap = getattr(lama, "group_gap", 0)
+    groups = cv2.dilate(mask, np.ones((gap,gap),np.uint8)) if gap else mask
+    contours, _ = cv2.findContours(groups, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    pad = 96 if lama else 12
+    for contour in contours:
+        x,y,w,h = cv2.boundingRect(contour)
+        yield np.s_[max(0,y-pad):y+h+pad, max(0,x-pad):x+w+pad], (x,y)
+
+
+def compose(original, background, tracks, index):
+    """Draw translations and protected pixels over an already restored background."""
+    pending = _pending(tracks, index)
+    if not pending:
+        return background
+    return _draw_translations(background.copy(), pending, index, original)
+
+
+def render(frame, tracks, index, lama=None, *, overlay_only=False, history=None):
+    pending = _pending(tracks, index, overlay_only)
     if not any(t.action!="protect" for t,_ in pending):
         return frame
     if overlay_only and not any(t.touchup for t,_ in pending):
@@ -499,13 +648,7 @@ def render(frame, tracks, index, lama=None, *, overlay_only=False, history=None)
             cv2.fillConvexPoly(mask,np.rint(q).astype(np.int32),0)
     # Restrict reconstruction to the selected quadrilaterals, including a small stroke margin.
     out = frame.copy()
-    gap = getattr(lama, "group_gap", 0)
-    groups = cv2.dilate(mask, np.ones((gap,gap),np.uint8)) if gap else mask
-    contours, _ = cv2.findContours(groups, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    for contour in contours:
-        x,y,w,h = cv2.boundingRect(contour)
-        pad = 96 if lama else 12
-        roi = np.s_[max(0,y-pad):y+h+pad, max(0,x-pad):x+w+pad]
+    for roi,(x,y) in _mask_groups(mask, lama):
         region = frame[roi]
         part = mask[roi]
         if lama:

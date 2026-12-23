@@ -262,8 +262,8 @@ ADAPTER_MANIFEST: Dict[str, AdapterManifestEntry] = {
         expected_filenames=("big-lama.pt",),
         sha256={
             "big-lama.pt": (
-                "344c77bbcb158f17dd143070d1e789f38a66c04202311ae"
-                "3a258ef66667a9ea9"
+                "7ba7aa7ac37a4d41fdbbeba3a2af7ead18058552997e3a3"
+                "cd1a3b2210c9e6b4c"
             ),
         },
         license="Apache-2.0",

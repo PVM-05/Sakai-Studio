@@ -31,13 +31,13 @@ from qfluentwidgets import (FluentWindow, PushButton, Slider, ProgressBar, Plain
                           OptionsValidator, SubtitleLabel, HollowHandleStyle, qconfig, ConfigItem, QConfig,
                           NavigationWidget, NavigationItemPosition, isDarkTheme, InfoBar)
 
-from qframelesswindow.utils import getSystemAccentColor
-from src.core.config import config, tr, VERSION
+from src.core.config import config, tr, PROJECT_ROOT, VERSION
 from src.core.tools.theme_listener import SystemThemeListener
 from src.core.tools.process_manager import ProcessManager
 from src.desktop.ui.auto_pipeline_interface import AutoPipelineInterface
 from src.desktop.ui.advanced_setting_interface import AdvancedSettingInterface
-from src.desktop.ui.tools_interface import ToolsInterface
+from src.desktop.ui.tools_interface import TOOLS, ToolsInterface
+from src.desktop.ui.component.design import ACCENT, install_vietnamese
 from src.desktop.ui.home_interface import HomeInterface
 from src.desktop.ui.extractor_interface import ExtractorInterface
 from src.desktop.ui.ytdlp_interface import YtdlpInterface
@@ -48,19 +48,19 @@ from src.desktop.ui.omnivoice_interface import OmniVoiceInterface
 
 class SubtitleExtractorGUI(FluentWindow): 
     def __init__(self):
+        install_vietnamese()  # Trước khi tạo thành phần để chữ có sẵn cũng là tiếng Việt
         super().__init__()
         # Bật hiệu ứng Mica (nếu Windows hỗ trợ) để tăng độ thẩm mỹ theo taste-skill
         self.setMicaEffectEnabled(True)
-        # Thiết lập màu sắc chủ đạo rực rỡ hiện đại (Vibrant Blue/Indigo)
         setTheme(Theme.AUTO)
-        setThemeColor('#6366F1', save=True)
+        setThemeColor(ACCENT, save=True)
 
         # Khởi tạo hệ thống theme listener để đồng bộ nếu cần
         self.themeListener = SystemThemeListener(self)
         self.themeListener.start()
  
         # 设置窗口图标
-        self.setWindowIcon(QtGui.QIcon("design/vsr.ico"))
+        self.setWindowIcon(QtGui.QIcon(os.path.join(PROJECT_ROOT, "design", "vsr.ico")))
         self.setWindowTitle("Sakai Studio v" + VERSION)
         
         # Đặt kích thước tối thiểu an toàn hợp lệ
@@ -182,12 +182,50 @@ class SubtitleExtractorGUI(FluentWindow):
         self.mmoSettingInterface = MMOSettingInterface(self)
         self.mmoSettingInterface.setObjectName("MMOSettingInterface")
         
-        # Bổ sung 5 tab chính vào Navigation Bar
-        self.addSubInterface(self.autoPipelineInterface, FluentIcon.HOME, "Tự Động")
-        self.addSubInterface(self.toolsInterface, FluentIcon.DEVELOPER_TOOLS, "Công Cụ")
-        self.addSubInterface(self.omnivoiceInterface, FluentIcon.MICROPHONE, "Lồng Tiếng")
-        self.addSubInterface(self.mmoSettingInterface, FluentIcon.MARKET, "Cấu Hình MMO")
+        # Thanh bên hiện tên từng mục khi cửa sổ đủ rộng và thu về biểu tượng khi hẹp.
+        # Mỗi công cụ là một mục riêng để mở được bằng một lần bấm.
+        nav = self.navigationInterface
+        nav.setReturnButtonVisible(False)
+        nav.setExpandWidth(212)
+        nav.setMinimumExpandWidth(1160)
+        nav.setAcrylicEnabled(False)
+        self.addSubInterface(self.autoPipelineInterface, FluentIcon.HOME, "Tự động")
+        nav.addItemHeader("Công cụ")
+        for index, (key, name, icon) in enumerate(TOOLS):
+            nav.addItem(key, icon, name, onClick=lambda _=False, i=index: self.open_tool(i), tooltip=name)
+        self.toolsInterface.setProperty("isStackedTransparent", False)
+        self.stackedWidget.addWidget(self.toolsInterface)
+        self.toolsInterface.toolChanged.connect(self._sync_navigation)
+        nav.addItemHeader("Giọng nói")
+        self.addSubInterface(self.omnivoiceInterface, FluentIcon.MICROPHONE, "Lồng tiếng")
+        self.addSubInterface(self.mmoSettingInterface, FluentIcon.MARKET, "Cấu hình MMO", NavigationItemPosition.BOTTOM)
         self.addSubInterface(self.advancedSettingInterface, FluentIcon.SETTING, tr['Setting']['AdvancedSetting'], NavigationItemPosition.BOTTOM)
+
+    def resizeEvent(self, event):
+        """Mở thanh bên khi cửa sổ vừa đủ rộng. Người dùng vẫn thu gọn được bằng nút ở đầu thanh."""
+        super().resizeEvent(event)
+        nav = getattr(self, "navigationInterface", None)
+        if nav is None:
+            return
+        wide = self.width() >= nav.panel.minimumExpandWidth
+        if wide and not getattr(self, "_wide", False) and nav.panel.isCollapsed():
+            nav.expand(useAni=False)
+        self._wide = wide
+
+    def open_tool(self, index):
+        """Mở một công cụ từ thanh bên."""
+        self.toolsInterface.switch_to_sub_tab(index)
+        self.switchTo(self.toolsInterface)
+
+    def _sync_navigation(self, *_):
+        """Đánh dấu đúng mục trên thanh bên, kể cả khi màn hình khác mở công cụ."""
+        current = self.stackedWidget.currentWidget()
+        if current is self.toolsInterface:
+            self.navigationInterface.setCurrentItem(current.current_tool())
+
+    def _onCurrentInterfaceChanged(self, index):
+        super()._onCurrentInterfaceChanged(index)
+        self._sync_navigation()
 
     def open_video_in_remover(self, filepath):
         """Chuyển sang Tab Công Cụ -> Sub-tab Xóa Phụ Đề và mở video đã tải"""

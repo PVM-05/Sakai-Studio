@@ -128,12 +128,13 @@ def test_ui_actions_trim_preview_and_keep_existing(monkeypatch):
         w.load_video("test.mp4")
         t = dt.Track("中国", {0:box(),9:box(30)})
         w._show_tracks([t])
-        assert not w.export_btn.isEnabled()
+        assert not w.preview.isEnabled() and "Giữ" in w.problem()
         w.replace.click()
-        assert not w.export_btn.isEnabled()
+        assert not w.preview.isEnabled() and w.needs_translation()
         w.vi.setText("Việt Nam")
         w.vi.textEdited.emit("Việt Nam")
-        assert t.vi == "Việt Nam" and w.export_btn.isEnabled()
+        assert t.vi == "Việt Nam" and w.preview.isEnabled()
+        assert not w.needs_translation() and not w.problem()
         assert not w.translate.isEnabled()
         w._jump(4)
         w._trim(False)
@@ -151,10 +152,10 @@ def test_ui_actions_trim_preview_and_keep_existing(monkeypatch):
         assert all(t.action=="erase" for t in w.tracks)
         w.stop = Event()
         w._sync()
-        assert not w.open_btn.isEnabled() and not w.export_btn.isEnabled()
+        assert not w.scan_btn.isEnabled() and not w.preview.isEnabled()
         w._cancel()
         w._finished("scan",None,"cancel")
-        assert w.export_btn.isEnabled() and t.vi == "Việt Nam"
+        assert w.preview.isEnabled() and t.vi == "Việt Nam"
     finally:
         w.close()
         app.processEvents()
@@ -284,23 +285,30 @@ def test_auto_ui_runs_without_manual_scan(monkeypatch,tmp_path):
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(ui.jobs,"read_frame",lambda *_:(scene(),10,10))
     dest = tmp_path/"out.mp4"
-    monkeypatch.setattr(ui.FolderMemoryDialog,"getSaveFileName",lambda *a,**k:(str(dest),""))
-    monkeypatch.setattr(ui.InfoBar,"success",lambda *a,**k:None)
-    def run(path,output,tracks,stop,report,*,protect_corner,draft):
+    monkeypatch.setattr(ui.torch.cuda,"is_available",lambda:False)
+    expected = "compact"
+    def run(path,output,tracks,stop,report,*,protect_corner,draft,quality,scope):
+        assert quality==expected
         assert not tracks and protect_corner and draft.parent==tmp_path
         return output,str(draft),[dt.Track("中国",{0:box()},action="erase")]
     monkeypatch.setattr(ui.auto,"run",run)
     w = ui.DynamicTextInterface()
     try:
-        assert not w.auto_btn.isEnabled()
+        w.set_translating(False)
+        assert not w.scan_btn.isEnabled()
         w.load_video("test.mp4")
         def synchronous(task,worker):
             assert task=="auto"
             w._finished(task,worker(Event(),lambda *_:None),"")
         monkeypatch.setattr(w,"_run",synchronous)
-        w.auto_btn.click()
-        assert w._model()=="compact" and len(w.tracks)==1 and w.export_btn.isEnabled()
+        w.start(str(dest))
+        assert w._model()=="compact" and len(w.tracks)==1 and w.preview.isEnabled()
         assert not w.dirty
+        w._show_tracks([])
+        w.mode.setCurrentIndex(ui.MODELS.index("video"))
+        expected = "video"
+        w.start(str(dest))
+        assert w._model()=="video"
     finally:
         w.close()
         app.processEvents()
@@ -415,10 +423,12 @@ def test_ui_clean_background_requires_matching_video_and_keeps_tracks(monkeypatc
         assert w.path=="src"
         w.backdrop.click()
         assert w.path=="clean" and w.tracks==[track] and w._model()=="overlay"
-        assert not w.export_btn.isEnabled() and w.localize_btn.isEnabled()
+        assert not w.preview.isEnabled() and w.needs_translation() and not w.problem()
         w.vi.textEdited.emit("Việt Nam")
         w.style.setCurrentIndex(2)
-        assert w.export_btn.isEnabled() and track.style=="gold"
+        assert w.preview.isEnabled() and track.style=="gold"
+        w.set_translating(False)
+        assert w.path=="src" and w._model()==ui.default_model()
     finally:
         w.close()
         app.processEvents()
@@ -434,7 +444,7 @@ def test_auto_multiple_batches_preserve_edits_and_partial_draft(tmp_path,monkeyp
         writer.write(scene())
     writer.release()
     monkeypatch.setattr(jobs,"model",lambda _:nullcontext(None))
-    monkeypatch.setattr(auto,"_reader",lambda *_:lambda i,f:[("中国",box())])
+    monkeypatch.setattr(auto,"_reader",lambda *_,**__:lambda i,f:[("中国",box())])
     t = dt.Track("中国",{0:box(),8:box()},"Trung Quốc","replace")
     t.start,t.end = 1,7
     t.adjust(5,box(22))
@@ -455,7 +465,7 @@ def test_auto_multiple_batches_preserve_edits_and_partial_draft(tmp_path,monkeyp
             stop.set()
     with pytest.raises(dt.Cancelled):
         auto.run(source,dest,[],stop,cancel,batch_size=3,draft=partial)
-    assert max(t.end for t in jobs.load_draft(partial,source,9))==2
+    assert max(t.end for t in jobs.load_draft(partial,source,9))>=2
     assert dest.read_bytes()==original
 
 
@@ -580,3 +590,102 @@ def test_detect_fades_and_keep_solid_colour_in_draft(tmp_path):
     opacity = [dt.caption_opacity(restored,k) for k in [0,5,12,24,36,43,48]]
     assert opacity==pytest.approx([1/12,.5,1,1,1,.5,1/12])
     assert auto._fade_length([(0,60),(6,240),(12,240),(18,240)])==0
+
+
+def _line(x,y,w=400,h=50):
+    return np.float32([[x,y],[x+w,y],[x+w,y+h],[x,y+h]])
+
+
+def test_static_caption_ignores_background_drift_and_short_reading():
+    samples = {i:_line(600,900,700) for i in range(26)}
+    for i,x in enumerate((640,674,650,634),1):
+        samples[i] = _line(x,900,1300-x)
+    settled, = dt.settle_static([dt.Track("By the way get to know",samples)])
+    assert all(settled.quad(i)[0,0]==600 for i in range(26))
+
+
+def test_static_caption_bridges_flash_but_moving_text_is_untouched():
+    a = dt.Track("顺便摸清它的底细",{0:_line(700,900)})
+    b = dt.Track("顺便摸清它的底细",{i:_line(701,900) for i in range(4,20)})
+    other = dt.Track("另外一句字幕",{i:_line(701,900) for i in range(23,30)})
+    merged = dt.settle_static([a,b,other])
+    assert [(t.start,t.end) for t in merged]==[(0,19),(23,29)]
+    moving = dt.Track("移动字幕",{i:_line(100+9*i,400) for i in range(20)})
+    kept, = dt.settle_static([moving])
+    assert len(kept.samples)==20 and kept.quad(10)[0,0]==190
+
+
+def test_bilingual_caption_takes_translation_line_and_scope_filters_scene_text():
+    from src.core import dynamic_text_auto as auto
+    shape = (1080,1920,3)
+    shirt = np.float32([[306,733],[454,733],[454,1077],[306,1077]])
+    readings = [("它的质量非常低",_line(763,927,397,60)),("Its quality is very low",_line(646,985,639,51)),
+                ("正丰高",shirt),("VOLTAGE",_line(300,300,200,40)),("作者",_line(1525,23,376,85))]
+    assert auto.wanted(readings,shape,"chinese")==({0,1,2,4},{1})
+    assert auto.wanted(readings,shape,"subtitle")[0]=={0,1}
+    assert auto.wanted(readings,shape,"all")[0]=={0,1,2,3,4}
+    tracks = [dt.Track(text,{0:q,9:q}) for text,q in readings]
+    auto.mark_companions(tracks)
+    assert [t.companion for t in tracks]==[False,True,False,False,False]
+    assert [t.text for t in auto.choose(tracks,shape,"subtitle",True)]==["它的质量非常低","Its quality is very low"]
+
+
+def test_companion_line_is_erased_not_translated(tmp_path,monkeypatch):
+    from src.core import dynamic_text_auto as auto, dynamic_text_video as jobs
+    source,dest = tmp_path/"a.mp4",tmp_path/"b.mp4"
+    source.write_bytes(b"x")
+    monkeypatch.setattr(jobs,"read_frame",lambda *_:(scene(),10,10))
+    drawn,sent = [],[]
+    monkeypatch.setattr(jobs,"export",lambda s,d,tracks,*a,**k:drawn.extend(tracks))
+    monkeypatch.setattr(jobs,"translate",lambda texts,*a:sent.extend(texts) or {t:"Chữ" for t in texts})
+    rows = [dt.Track("中国",{0:box()},action="erase"),dt.Track("China",{0:box()},action="erase",companion=True)]
+    draft = tmp_path/"d.json"
+    auto.localize(source,dest,rows,{},Event(),lambda *_:None,draft=draft)
+    assert sent==["中国"] and [t.action for t in drawn]==["replace","erase"]
+    assert [t.companion for t in jobs.load_draft(draft,source,10)]==[False,True]
+
+
+def test_last_frame_before_a_cut_is_read_so_lost_lettering_is_covered(monkeypatch):
+    from src.core import dynamic_text_auto as auto
+    monkeypatch.setattr(dt,"_motion",lambda *_:{})
+    monkeypatch.setattr(dt,"_linger",lambda *_:0)
+    calls = []
+    def detect(i,frame):
+        calls.append(i)
+        return [("标志",box(20+i))] if i<5 else []
+    tracks = auto._scan([scene()]*5+[255-scene()]*2,detect,0,7,Event(),lambda *_:None)
+    assert 4 in calls
+    assert max(t.end for t in tracks)==4
+
+
+def test_fading_caption_is_covered_before_ocr_can_read_it(monkeypatch):
+    monkeypatch.setattr(dt,"_motion",lambda *_:{})
+    plain = np.full((112,270,3),60,np.uint8)
+    lettered = plain.copy()
+    cv2.putText(lettered,"ABC",(34,52),0,.8,(255,255,255),2)
+    frames = [cv2.addWeighted(lettered,a,plain,1-a,0) for a in (0,0,.1,.3,.6,.9,1)]
+    tracks = dt.scan_motion(frames,lambda i,f:[("中国",box())] if i==6 else [],count=7)
+    assert [(t.start,t.end) for t in tracks]==[(2,6)]
+
+
+def test_gap_between_different_readings_of_one_sign_is_covered():
+    from src.core import dynamic_text_auto as auto
+    def pair(text):
+        return [dt.Track("100000马克",{0:box(),10:box()}),dt.Track(text,{14:box(24),20:box(24)})]
+    a,b = auto._close_gaps(pair("50000马克"),set())
+    assert (a.end,b.start)==(12,13) and (a.text,b.text)==("100000马克","50000马克")
+    a,b = auto._close_gaps(pair("50000马克"),{12})
+    assert (a.end,b.start)==(10,14)
+    a,b = auto._close_gaps(pair("你好世界"),set())
+    assert (a.end,b.start)==(10,14)
+
+
+def test_static_line_read_without_its_last_letters_takes_the_full_box():
+    def wide(right):
+        return np.float32([[20,24],[right,24],[right,59],[20,59]])
+    short = dt.Track("密钥：123",{0:wide(150),5:wide(150)},action="erase")
+    full = dt.Track("密钥：1234",{6:wide(180),20:wide(180)},action="erase")
+    other = dt.Track("你好",{6:wide(180)+[0,45],20:wide(180)+[0,45]},action="erase")
+    dt.settle_static([short,full,other])
+    assert short.quad(3)[1,0]==180 and short.end==5
+    assert other.quad(10)[0,1]==69

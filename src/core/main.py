@@ -1540,6 +1540,38 @@ class GUISubtitleRemover:
         sttn_video_inpaint(input_mask=sub_list, input_sub_remover=self, tbar=tbar)
         self.process_subtitle_translation(continuous_frame_no_list)
 
+    def _moving_engine(self, active_mode):
+        """Chữ chuyển động cần mô hình đọc nhiều khung. LaMa chỉ dùng khi máy không chạy được hoặc người dùng chọn."""
+        if active_mode == InpaintMode.OPENCV:
+            return OpenCVInpaint()
+        if active_mode != InpaintMode.LAMA and self.hardware_accelerator.has_cuda():
+            try:
+                engine = self.propainter_inpaint
+                if engine is not None:
+                    self.append_output("Bám đuổi chuyển động: lấy nền thật từ các khung lân cận và phục hồi phần còn lại bằng ProPainter.")
+                    return engine
+            except Exception as exc:
+                logger.warning(f"Không nạp được ProPainter, chuyển sang LaMa: {exc}")
+        self.append_output("Bám đuổi chuyển động: lấy nền thật từ các khung lân cận và phục hồi phần còn lại bằng LaMa.")
+        return self.lama_inpaint
+
+    def _restore_moving_segment(self, frames, masks, model):
+        """Trả lần lượt từng khung của đoạn đã xóa chữ chuyển động."""
+        from src.core.tools.moving_background import FramePainter, MovingBackground, VideoPainter
+        if PropainterInpaint is not None and isinstance(model, PropainterInpaint):
+            painter = VideoPainter(model.inpaint)
+        else:
+            painter = FramePainter(lambda image, hole: model([image], [hole.astype(np.float32) / 255])[0])
+        background = MovingBackground(painter)
+        for frame, mask in zip(frames, masks):
+            plane = mask[..., 0] if mask.ndim == 3 else mask
+            limit = 0.05 * (255 if plane.size and plane.max() > 1 else 1)
+            hole = np.where(plane > limit, 255, 0).astype(np.uint8)
+            for original, output in background.push(frame, hole, payload=frame):
+                yield self._restore_protected_regions(original, output)
+        for original, output in background.flush():
+            yield self._restore_protected_regions(original, output)
+
     def video_inpaint(self, tbar, model):
         is_moving_tracking = self._is_moving_tracking_enabled()
         if getattr(self, 'tracked_sub_list', None):
@@ -1655,7 +1687,11 @@ class GUISubtitleRemover:
                                         area_coords = sub_list.get(nearest_k, [])
                                 m_frame = self.get_mask(frames_need_inpaint[idx], area_coords)
                                 frames_masks.append(m_frame)
-                        mask = frames_masks
+                        for inpainted_frame in self._restore_moving_segment(frames_need_inpaint, frames_masks, model):
+                            self.video_writer.write(inpainted_frame)
+                            self.update_preview_with_comp(None, inpainted_frame)
+                            self.update_progress(tbar, increment=1)
+                        continue
                     else:
                         mask = self._build_segment_masks(frames_need_inpaint, start_frame_index, end_frame_index, sub_list)
 
@@ -1679,7 +1715,7 @@ class GUISubtitleRemover:
                                 inpainted_frames = work_batch
                             else:
                                 inpainted_frames = model(work_batch, work_mask)
-                                if not is_moving_tracking and len(work_batch) > 1 and config.temporalSmoothing.value:
+                                if len(work_batch) > 1 and config.temporalSmoothing.value:
                                     inpainted_frames = apply_temporal_smoothing(work_batch, inpainted_frames, work_mask, radius=config.temporalSmoothingRadius.value)
                                 if not is_opencv_engine:
                                     inpainted_frames = self.refine_until_clean(
@@ -1785,8 +1821,7 @@ class GUISubtitleRemover:
                     active_mode = config.inpaintMode.value
                 is_moving = self._is_moving_tracking_enabled()
                 if is_moving:
-                    self.append_output("[Nhận Diện Chuyển Động] Tự động kích hoạt mô hình AI LaMa bám sát từng khung hình để xóa sạch 100% logo di chuyển...")
-                    inpaint_engine = OpenCVInpaint() if active_mode == InpaintMode.OPENCV else self.lama_inpaint
+                    inpaint_engine = self._moving_engine(active_mode)
                     self.video_inpaint(tbar, inpaint_engine)
                 elif active_mode == InpaintMode.PROPAINTER:
                     self.propainter_mode(tbar)

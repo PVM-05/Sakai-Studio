@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 from src.core import dynamic_text as dt
+from src.core.tools.moving_background import FramePainter, MovingBackground, VideoPainter
 from src.core.tools.temporal_stability import BackgroundHistory, neighbor_frames, stabilize_backdrop
 from src.core.tools.common_tools import open_capture_no_hwaccel
 
@@ -60,7 +61,7 @@ def scan(path, step, stop, progress, bidirectional=False):
                 progress(n, f"Đang quét {n}/{total} · {found} cụm chữ")
         if bidirectional:
             detect = dt.read_ocr(max_width=832)
-            return dt.scan_motion(frames(cap, stop), lambda _, f: detect(f), step, stop, update, total)
+            return dt.settle_static(dt.scan_motion(frames(cap, stop), lambda _, f: detect(f), step, stop, update, total))
         return dt.track_frames(frames(cap, stop), dt.read_ocr(), step, stop, update, total)
 
 
@@ -127,6 +128,17 @@ def model(use_lama):
     from src.ai_engines.inpaint.lama_inpaint import LamaInpaint
     from src.core.tools.model_config import ModelConfig
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if use_lama=="video":
+        from src.ai_engines.inpaint.propainter_inpaint import PropainterInpaint
+        engine = PropainterInpaint(device,ModelConfig().PROPAINTER_MODEL_DIR,48,use_fp16=device.type=="cuda")
+        try:
+            yield engine
+        finally:
+            del engine.fix_raft,engine.fix_flow_complete,engine.model
+            gc.collect()
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+        return
     engine = LamaInpaint(device, str(Path(ModelConfig().LAMA_MODEL_DIR)/"big-lama.pt"))
     try:
         yield CompactLama(engine) if use_lama == "compact" else engine
@@ -139,7 +151,8 @@ def model(use_lama):
 
 def preview(frame, tracks, index, use_lama, stop):
     dt.check_stop(stop)
-    with model(use_lama) as engine:
+    # Mô hình video cần nhiều khung liền nhau. Xem một khung dùng LaMa để có kết quả nhanh.
+    with model("compact" if use_lama=="video" else use_lama) as engine:
         return dt.render(frame, tracks, index, engine,overlay_only=use_lama=="overlay")
 
 
@@ -208,7 +221,21 @@ def export(source, destination, tracks, use_lama, stop, progress, *, batches=Non
                 last_required = max((t.end for t in active), default=-1)
                 boundary = 0
                 current = []
+                recent = []
                 history = BackgroundHistory()
+                halt = lambda: dt.check_stop(stop)
+                painter = (VideoPainter(engine.inpaint,stop=halt) if use_lama=="video" else
+                           FramePainter(lambda image,hole:dt.fill_region(image,hole,engine),history))
+                background = MovingBackground(painter,stop=halt)
+
+                def write(processed):
+                    nonlocal written
+                    dt.check_stop(stop)
+                    proc.stdin.write(processed.tobytes())
+                    written += 1
+                    if written % 5 == 1:
+                        progress(written, f"Đang xuất {written}/{total}")
+
                 stream = neighbor_frames(frames(cap, stop), stabilize and use_lama=="overlay")
                 for i, (before,frame,after) in enumerate(stream):
                     if batches is not None and i == boundary:
@@ -222,17 +249,23 @@ def export(source, destination, tracks, use_lama, stop, progress, *, batches=Non
                         dt.check_stop(stop)
                     while starts and starts[-1].start <= i:
                         current.append(starts.pop())
+                    recent = [t for t in recent+current if t.end < i <= t.end+dt.FADE_MARGIN]
                     current = [t for t in current if t.end >= i]
                     if frame.shape != first.shape:
                         raise ValueError("Kích thước khung hình thay đổi trong video.")
                     if before is not None and after is not None:
                         frame = stabilize_backdrop(before,frame,after,current,i)
-                    processed = dt.render(frame, current, i, engine,overlay_only=use_lama=="overlay",history=history)
-                    dt.check_stop(stop)
-                    proc.stdin.write(processed.tobytes())
-                    written += 1
-                    if i % 5 == 0:
-                        progress(written, f"Đang xuất {written}/{total}")
+                    if use_lama=="overlay":
+                        write(dt.render(frame, current, i, engine,overlay_only=True,history=history))
+                        continue
+                    near = recent+current+[t for t in reversed(starts) if t.start<=i+dt.FADE_MARGIN]
+                    hole,blocked = dt.removal_mask(frame.shape,near,i)
+                    for (k,source_frame,drawn),clean in background.push(
+                            frame,hole,blocked,(i,frame,list(current)),
+                            [t.quad(i) for t in current if t.action!="protect"]):
+                        write(dt.compose(source_frame,clean,drawn,k))
+                for (k,source_frame,drawn),clean in background.flush():
+                    write(dt.compose(source_frame,clean,drawn,k))
                 proc.stdin.close()
                 while proc.poll() is None:
                     dt.check_stop(stop)
@@ -270,7 +303,7 @@ def save_draft(path, source, tracks, *, mode=None):
         raise ValueError("Không ghi bản nháp vào video gốc.")
     data = {"version":1, "video":_identity(source), "tracks":[
         {"text":t.text, "vi":t.vi, "action":t.action, "style":t.style, "light":t.light, "start":t.start, "end":t.end,
-         "fade_in":t.fade_in,"fade_out":t.fade_out,"touchup":t.touchup,"face":t.face,"ink":t.ink,"outline":t.outline,
+         "fade_in":t.fade_in,"fade_out":t.fade_out,"touchup":t.touchup,"companion":t.companion,"face":t.face,"ink":t.ink,"outline":t.outline,
          "samples":{i:q.tolist() for i,q in t.samples.items()},
          "corrections":{i:q.tolist() for i,q in t.corrections.items()}} for t in tracks]}
     if mode is not None:
@@ -301,6 +334,7 @@ def load_draft(path, source, total, *, with_mode=False):
                      bool(row["light"]),points(row["corrections"]),row.get("style","plain"),
                      row.get("touchup") is True,row.get("face","bold"),row.get("ink",""),
                      row.get("outline",True) is True)
+        t.companion = row.get("companion") is True
         for key in ("fade_in","fade_out"):
             value = row.get(key,0)
             if type(value) is not int or not 0<=value<=10000:

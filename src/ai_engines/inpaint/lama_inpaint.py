@@ -7,12 +7,15 @@ import numpy as np
 from PIL import Image
 from src.ai_engines.inpaint.utils.lama_util import prepare_img_and_mask, get_image, pad_img_to_modulo
 from src.core.config import config
+from src.core.tools.core_weights import ensure_weight
 from src.core.tools.inpaint_tools import get_inpaint_area_by_mask, blend_inpaint
 
 
 class LamaInpaint:
     def __init__(self, device: torch.device = torch.device("cuda" if torch.cuda.is_available() else "cpu"), model_path='big-lama.pt') -> None:
-        self.model = torch.jit.load(model_path, map_location=device)
+        # Truyền luồng đã mở vì PyTorch trên Windows không mở được đường dẫn có dấu tiếng Việt.
+        with open(ensure_weight(model_path), "rb") as weights:
+            self.model = torch.jit.load(weights, map_location=device)
         self.model.eval()
         self.device = device
 
