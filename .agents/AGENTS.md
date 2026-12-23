@@ -32,3 +32,10 @@ Bộ Superpowers 7.1.0 nằm trong `.agents/skills`, giữ nguyên bản gốc t
 - Chỉ dùng `subagent-driven-development`, `dispatching-parallel-agents` hoặc `using-git-worktrees` khi người dùng yêu cầu.
 - Không tự gộp nhánh, tạo yêu cầu gộp, xóa mã có sẵn hoặc gửi báo cáo ra ngoài chỉ vì một kỹ năng yêu cầu.
 - Lệnh mẫu trong bộ này dùng npm. Trong dự án, thay bằng lệnh pytest ở kỹ năng `pyside6-fluent-testing`.
+
+## 5. Khi ngữ cảnh sắp đầy
+
+- Khi cửa sổ ngữ cảnh đã dùng khoảng 80%, báo ngay cho người dùng ở đầu câu trả lời, trước khi làm tiếp việc lớn.
+- Nêu hai cách để chọn: nén ngữ cảnh nếu còn làm dở cùng một việc, trong Claude Code là lệnh `/compact`, hoặc mở đoạn chat mới nếu chuyển sang việc khác.
+- Kèm bản tóm tắt ngắn để dán sang đoạn chat mới: việc đang làm, đã xong, còn lại, nhánh và tệp đang sửa.
+- Lưu thay đổi đang dở trước khi chuyển. Nếu không xem được mức dùng, báo khi cuộc trò chuyện đã dài hoặc vừa bị tóm tắt.
