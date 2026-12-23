@@ -28,6 +28,7 @@ except ImportError:
     get_device = None
 
 from src.core.config import config
+from src.core.tools.core_weights import ensure_propainter
 from src.core.tools.inpaint_tools import get_inpaint_area_by_mask, blend_inpaint, detect_scene_cuts_in_frames
 from src.core.tools.model_config import ModelConfig
 
@@ -165,7 +166,7 @@ def get_ref_index(mid_neighbor_id, neighbor_ids, length, ref_stride=10, ref_num=
 class PropainterInpaint:
     def __init__(self, device, model_dir, sub_video_length=80, use_fp16=False):
         self.device = device
-        self.model_dir = model_dir
+        self.model_dir = ensure_propainter(model_dir)
         self.use_fp16 = use_fp16
         self.use_half = True if self.use_fp16 else False
         if self.device == torch.device('cpu'):

@@ -19,10 +19,11 @@ try:
     import yt_dlp
 except ImportError:
     yt_dlp = None
-from src.core.config import config, tr
+from src.core.config import config, tr, PROJECT_ROOT
 from src.core.tools.folder_memory import FolderMemoryDialog
 
 SETTINGS_FILE = os.path.join(os.environ.get('SAKAI_CONFIG_DIR') or 'config', 'ytdlp_settings.json')
+ICON_DIR = os.path.join(PROJECT_ROOT, 'assets', 'icons')
 
 SVG_ICONS = {
     'youtube.svg': '<svg viewBox="0 0 24 24" fill="#FF0000" xmlns="http://www.w3.org/2000/svg"><path d="M23.498 6.163a3.003 3.003 0 0 0-2.11-2.108C19.53 3.5 12 3.5 12 3.5s-7.53 0-9.388.555A3.003 3.003 0 0 0 .502 6.163C0 8.07 0 12 0 12s0 3.93.502 5.837a3.003 3.003 0 0 0 2.11 2.108C4.47 20.5 12 20.5 12 20.5s7.53 0 9.388-.555a3.003 3.003 0 0 0 2.11-2.108C24 15.93 24 12 24 12s0-3.93-.502-5.837zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg>',
@@ -35,7 +36,7 @@ SVG_ICONS = {
 }
 
 def ensure_icons():
-    icon_dir = 'assets/icons'
+    icon_dir = ICON_DIR
     os.makedirs(icon_dir, exist_ok=True)
     for fname, content in SVG_ICONS.items():
         fpath = os.path.join(icon_dir, fname)
@@ -644,7 +645,7 @@ class YtdlpInterface(ScrollArea):
         
         ensure_icons()
         for name in ['youtube', 'tiktok', 'facebook', 'instagram', 'twitter', 'twitch', 'bilibili']:
-            fpath = os.path.join('assets/icons', f"{name}.svg")
+            fpath = os.path.join(ICON_DIR, f"{name}.svg")
             if os.path.exists(fpath):
                 lbl = QtWidgets.QLabel(self.card)
                 lbl.setFixedSize(16, 16)

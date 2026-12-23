@@ -1,0 +1,116 @@
+name: Đóng Gói Và Phát Hành
+
+# Đẩy thẻ dạng v3.18.0 để tạo bản nháp phát hành. Sửa phần đóng gói thì chỉ dựng thử.
+on:
+  push:
+    tags:
+      - "v*"
+    branches:
+      - "feat/**"
+    paths:
+      - "dong_goi/**"
+      - ".github/workflows/phat-hanh.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: dong-goi-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  dung-ban-cai:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Kiểm tra số phiên bản
+        id: phien_ban
+        shell: bash
+        run: |
+          ban=$(sed -nE 's/^VERSION = "([0-9.]+)".*/\1/p' src/core/config.py)
+          echo "ban=$ban" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$ban" ]]; then
+            echo "::error::Thẻ $GITHUB_REF_NAME không khớp VERSION $ban trong src/core/config.py"
+            exit 1
+          fi
+
+      - name: Cài thư viện
+        env:
+          SAM2_BUILD_CUDA: "0"
+        run: |
+          pip install uv
+          uv pip install --system --index-strategy unsafe-best-match --only-binary llama-cpp-python -r dong_goi/requirements.txt
+
+      - name: Dựng ứng dụng
+        run: pyinstaller dong_goi/SakaiStudio.spec --noconfirm --log-level WARN
+
+      - name: Tạo bộ cài
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
+          & $iscc /Qp "/DPhienBan=${{ steps.phien_ban.outputs.ban }}" dong_goi\SakaiStudio.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item -Recurse -Force dist\SakaiStudio
+          Get-ChildItem dist\bo_cai | Format-Table Name, Length
+
+      - name: Cài đặt và chạy thử không cần Python
+        shell: pwsh
+        run: |
+          $noi = "$env:RUNNER_TEMP\Sakai Studio thử"
+          $bo = Get-Item dist\bo_cai\*.exe
+          Start-Process $bo -Wait -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$noi`""
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:PYTHONHOME = $null; $env:PYTHONPATH = $null
+          $bao = "$env:RUNNER_TEMP\kiem_tra.json"
+          $p = Start-Process "$noi\SakaiStudio.exe" -PassThru -ArgumentList '--tu-kiem-tra',"`"$bao`""
+          $xong = $p.WaitForExit(900000)
+          if (Test-Path $bao) { Get-Content $bao -Encoding utf8 }
+          if (-not $xong) { $p.Kill(); throw "Quá thời gian chạy thử" }
+          if ($p.ExitCode) { throw "Chạy thử không đạt, mã $($p.ExitCode)" }
+
+      - uses: actions/upload-artifact@v4
+        if: success() && !startsWith(github.ref, 'refs/tags/')
+        with:
+          name: bo-cai-sakai-studio
+          path: dist/bo_cai
+          compression-level: 0
+          retention-days: 5
+
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          name: bo-cai-phat-hanh
+          path: dist/bo_cai
+          compression-level: 0
+          retention-days: 1
+
+  tao-ban-nhap:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: dung-ban-cai
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: bo-cai-phat-hanh
+          path: bo_cai
+
+      - name: Tạo bản nháp phát hành
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd bo_cai && sha256sum * > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" bo_cai/* --repo "$GITHUB_REPOSITORY" --draft \
+            --title "Sakai Studio $GITHUB_REF_NAME" --generate-notes

@@ -36,8 +36,8 @@ KNOWN_WEIGHT_HASHES: Dict[str, str] = {
     # simple-lama-inpainting 0.1.x PyTorch checkpoint.
     # https://github.com/enesmsahin/simple-lama-inpainting
     "big-lama.pt": (
-        "344c77bbcb158f17dd143070d1e789f38a66c04202311ae"
-        "3a258ef66667a9ea9"
+        "7ba7aa7ac37a4d41fdbbeba3a2af7ead18058552997e3a3"
+        "cd1a3b2210c9e6b4c"
     ),
     # LaMa-ONNX FP32 -- Carve/LaMa-ONNX on HuggingFace.
     # https://huggingface.co/Carve/LaMa-ONNX

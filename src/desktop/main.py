@@ -32,7 +32,7 @@ from qfluentwidgets import (FluentWindow, PushButton, Slider, ProgressBar, Plain
                           NavigationWidget, NavigationItemPosition, isDarkTheme, InfoBar)
 
 from qframelesswindow.utils import getSystemAccentColor
-from src.core.config import config, tr, VERSION
+from src.core.config import config, tr, PROJECT_ROOT, VERSION
 from src.core.tools.theme_listener import SystemThemeListener
 from src.core.tools.process_manager import ProcessManager
 from src.desktop.ui.auto_pipeline_interface import AutoPipelineInterface
@@ -60,7 +60,7 @@ class SubtitleExtractorGUI(FluentWindow):
         self.themeListener.start()
  
         # 设置窗口图标
-        self.setWindowIcon(QtGui.QIcon("design/vsr.ico"))
+        self.setWindowIcon(QtGui.QIcon(os.path.join(PROJECT_ROOT, "design", "vsr.ico")))
         self.setWindowTitle("Sakai Studio v" + VERSION)
         
         # Đặt kích thước tối thiểu an toàn hợp lệ

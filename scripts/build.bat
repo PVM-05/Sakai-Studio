@@ -16,7 +16,7 @@ echo [1/2] Activating virtual environment...
 call venv\Scripts\activate.bat
 
 echo [2/2] Running PyInstaller build...
-pyinstaller SakaiStudio.spec --noconfirm
+pyinstaller dong_goi\SakaiStudio.spec --noconfirm
 
 if %errorlevel% neq 0 (
     echo.
