@@ -94,4 +94,4 @@ Khi mục **Bỏ qua góc trên trái** đang bật và video dài từ 20 giây
 
 ## Chấm điểm sau mỗi lần sửa
 
-Lệnh `python -m scripts.cham_diem_xoa_chu` vẽ chín kiểu chữ khó lên nền đã biết rồi đo hai số: phần nét chữ còn sót và phần nền bị xóa nhầm. Thêm `--nen` cùng một thư mục ảnh không có chữ để chấm trên nền thật, và `--anh` để lưu ảnh xem vùng xóa. Hãy chạy trước và sau khi sửa bước tách nét. Tệp `test/test_cham_diem_xoa_chu.py` báo lỗi khi điểm tụt quá giới hạn. Bộ này chỉ chấm vùng xóa, không chấm chất lượng nền được vẽ lại.
+Lệnh `python -m scripts.cham_diem_xoa_chu` vẽ mười kiểu chữ khó lên nền đã biết rồi đo hai số: phần nét chữ còn sót và phần nền bị xóa nhầm. Thêm `--nen` cùng một thư mục ảnh không có chữ để chấm trên nền thật, và `--anh` để lưu ảnh xem vùng xóa. Hãy chạy trước và sau khi sửa bước tách nét. Tệp `test/test_cham_diem_xoa_chu.py` báo lỗi khi điểm tụt quá giới hạn. Bộ này chỉ chấm vùng xóa, không chấm chất lượng nền được vẽ lại.

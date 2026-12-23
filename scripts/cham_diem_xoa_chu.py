@@ -132,9 +132,23 @@ def over_figure(b,text,size,rng):
     return b,_write(b,text,size,"white",edge="black",stroke=max(1,size//14))
 
 
+def beside_icons(b,text,size,rng):
+    """Stars and an envelope follow the line. They belong to the picture."""
+    text = text[:4]
+    x,y,r = WIDTH//2+int(size*2.7),HEIGHT//2,size*0.45
+    for k in range(2):
+        turn = np.arange(10)*np.pi/5-np.pi/2
+        reach = np.where(np.arange(10)%2,r*0.45,r)
+        star = np.stack([x+k*size*1.1+reach*np.cos(turn),y+reach*np.sin(turn)],1)
+        cv2.fillPoly(b,[np.rint(star).astype(np.int32)],(255,255,255),cv2.LINE_AA)
+    image,q = _write(b,text,size,"white")
+    q[1:3,0] = x+size*1.65
+    return b,(image,q)
+
+
 SCENES = {"Chữ trắng viền đen":outlined,"Chữ trắng không viền":plain,"Chữ vàng viền nâu":yellow,
           "Biển hiệu có viền":sign,"Đường kẻ chạy qua":line_through,"Hai màu chữ":two_colours,
-          "Chữ mờ dần":faded,"Chữ trên giấy":on_paper,"Chữ đè lên người":over_figure}
+          "Chữ mờ dần":faded,"Chữ trên giấy":on_paper,"Chữ đè lên người":over_figure,"Có ngôi sao cạnh chữ":beside_icons}
 
 
 def strokes(image, q):
