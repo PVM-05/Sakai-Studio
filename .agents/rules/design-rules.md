@@ -14,10 +14,14 @@ Tài liệu này quy định các tiêu chuẩn bắt buộc về thiết kế g
 
 ## 2. Quy tắc Kiến trúc và Phân chia Chức năng
 - Mỗi thẻ giao diện chỉ đảm nhận một nhóm nhiệm vụ chuyên biệt, tuyệt đối không chèn trùng lặp tính năng giữa các thẻ:
-  - Thẻ Xóa phụ đề video: Quét vùng chữ, phục hồi nền và chèn bản dịch theo chuyển động trong cùng một thẻ.
-  - Thẻ Trích xuất phụ đề: Chỉ thực hiện nhiệm vụ nhận diện chữ hình ảnh và chuyển giọng nói thành tệp phụ đề.
-  - Thẻ Dịch phụ đề: Chỉ thực hiện nhiệm vụ chuyển ngữ và biên dịch tệp phụ đề.
-  - Thẻ Tải video: Chỉ thực hiện nhiệm vụ tải video và âm thanh từ nguồn trực tuyến.
+  - Thẻ Tự Động: Xử lý lần lượt nhiều video trên máy qua các bước nhận diện chữ, dịch, xóa chữ, ghép và lồng tiếng.
+  - Thẻ Công Cụ: Chứa bốn công cụ Tải video, Trích xuất phụ đề, Dịch phụ đề và Xóa phụ đề.
+  - Công cụ Xóa phụ đề: Quét vùng chữ, phục hồi nền và chèn bản dịch theo chuyển động trong cùng một công cụ.
+  - Công cụ Trích xuất phụ đề: Chỉ thực hiện nhiệm vụ nhận diện chữ hình ảnh và chuyển giọng nói thành tệp phụ đề.
+  - Công cụ Dịch phụ đề: Chỉ thực hiện nhiệm vụ chuyển ngữ và biên dịch tệp phụ đề.
+  - Công cụ Tải video: Chỉ thực hiện nhiệm vụ tải video và âm thanh từ nguồn trực tuyến.
+  - Thẻ Lồng Tiếng: Nhận diện người nói, phân vai, tạo giọng và xuất âm thanh hoặc video đã lồng tiếng.
+  - Thẻ Cấu Hình MMO: Quản lý kiểu phụ đề, mẫu giọng và cấu hình sản xuất hàng loạt.
   - Thẻ Cài đặt nâng cao: Quản lý các tham số kỹ thuật, GPU và cấu hình chuyên sâu.
 
 ## 3. Quy tắc Giao diện và Trải nghiệm Người dùng
