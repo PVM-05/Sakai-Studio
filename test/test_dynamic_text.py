@@ -213,7 +213,7 @@ def test_compact_lama_preserves_source_resolution_and_unselected_pixels():
             assert image.size<=320*224*3
             return np.zeros_like(image)
     original = scene()
-    result = dt.render(original,[dt.Track("中国",{0:box()},action="erase")],0,CompactLama(Stub()))
+    result = dt.render(original,[dt.Track("",{0:box()},action="erase")],0,CompactLama(Stub()))
     assert original.shape==result.shape and not result[30:54,30:100].any()
     assert np.array_equal(original[:,135:],result[:,135:])
 
@@ -689,3 +689,82 @@ def test_static_line_read_without_its_last_letters_takes_the_full_box():
     dt.settle_static([short,full,other])
     assert short.quad(3)[1,0]==180 and short.end==5
     assert other.quad(10)[0,1]==69
+
+
+def _printed_sign():
+    """Dark street, a yellow sign with a red rim, and outlined black letters close to that rim."""
+    image = np.full((200,420,3),(45,40,38),np.uint8)
+    sign = np.int32([[[70,62],[120,60],[150,40],[190,58],[230,38],[262,58],[320,52],[304,90],
+                      [335,110],[304,125],[330,180],[70,180]]])
+    cv2.fillPoly(image,sign,(40,200,225))
+    cv2.polylines(image,sign,True,(40,40,200),6,cv2.LINE_AA)
+    rim = np.zeros(image.shape[:2],np.uint8)
+    cv2.polylines(rim,sign,True,255,6)
+    ink = np.zeros(image.shape[:2],np.uint8)
+    for x in (110,175,240):
+        cv2.rectangle(ink,(x,72),(x+44,130),255,8)
+        cv2.line(ink,(x+22,72),(x+22,130),255,8)
+        cv2.line(ink,(x,100),(x+44,100),255,8)
+    outlined = cv2.dilate(ink,np.ones((7,7),np.uint8)) > 0
+    image[outlined] = 235
+    image[ink>0] = 25
+    q = np.float32([[90,45],[310,45],[310,150],[90,150]])
+    box = np.zeros(image.shape[:2],np.uint8)
+    cv2.fillConvexPoly(box,q.astype(np.int32),1)
+    return image,outlined,(rim>0)&(box>0)&~outlined,q
+
+
+def test_removing_letters_keeps_the_rim_of_the_sign_behind_them():
+    image,letters,rim,q = _printed_sign()
+    hole,blocked = dt.removal_mask(image.shape,[dt.Track("惊爆价",{0:q},action="erase")],0,image)
+    assert hole[letters].all() and blocked[hole>0].all()
+    assert (hole[rim]>0).mean() < 0.25
+
+
+def test_box_drawn_or_corrected_by_hand_is_erased_whole():
+    image,_,_,q = _printed_sign()
+    drawn = dt.Track("",{0:q},action="erase")
+    fixed = dt.Track("惊爆价",{0:q},action="erase",corrections={0:q})
+    for t in (drawn,fixed):
+        assert np.array_equal(dt.removal_mask(image.shape,[t],0,image)[0],
+                              dt.removal_mask(image.shape,[t],0)[0])
+
+
+def test_faint_lettering_falls_back_to_the_whole_box():
+    flat = np.full((90,160,3),60,np.uint8)
+    cv2.putText(flat,"ABC",(28,54),0,1,(63,63,63),3)
+    assert dt.lettering(flat,box()) is None
+    t = dt.Track("中国",{0:box()},action="erase")
+    assert np.array_equal(dt.removal_mask(flat.shape,[t],0,flat)[0],dt.removal_mask(flat.shape,[t],0)[0])
+
+
+def test_line_missing_letters_takes_the_box_of_the_full_reading():
+    from src.core import dynamic_text_auto as auto
+    def pair(text):
+        short = dt.Track("惊爆",{k:box(k) for k in range(5)},action="erase")
+        full = dt.Track(text,{k:box(k)+np.float32([[0,0],[40,0],[40,0],[0,0]]) for k in range(5,9)},action="erase")
+        return short,full
+    short,full = pair("惊爆价")
+    right = short.quad(2)[1,0]
+    auto._complete([short,full],set())
+    assert short.quad(2)[1,0] > right+30 and (short.start,short.end)==(0,4)
+    for text,cuts in (("惊爆价",{5}),("你好吗",set())):
+        short,full = pair(text)
+        auto._complete([short,full],cuts)
+        assert short.quad(2)[1,0]==right
+
+
+def test_single_glyph_split_from_its_line_is_erased_with_it():
+    from src.core import dynamic_text_auto as auto
+    line = dt.Track("惊爆",{0:np.float32([[20,20],[100,20],[100,60],[20,60]])})
+    beside = np.float32([[104,22],[140,22],[140,58],[104,58]])
+    assert auto._beside(beside,line.quad(0))
+    assert not auto._beside(beside+[120,0],line.quad(0))
+    assert not auto._beside(beside+[0,60],line.quad(0))
+
+
+def test_narrow_slivers_between_erased_lines_are_closed():
+    mask = np.zeros((60,120),np.uint8)
+    mask[5:25,10:110] = mask[29:50,10:110] = 255
+    closed = dt._close_slivers(mask)
+    assert closed[5:50,15:105].all() and not closed[:5].any() and not closed[50:].any()

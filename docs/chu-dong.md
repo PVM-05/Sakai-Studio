@@ -82,4 +82,6 @@ Nếu nền đã sạch hoặc có hiệu ứng nhấp nháy cố ý, để tùy
 
 Trước khi lấy nền từ khung khác, ứng dụng xét riêng từng đoạn chữ. Nếu nét chữ ở khung đó vẫn y nguyên thì chỗ đó được giao cho mô hình, vì bước nhận diện có thể đã bỏ sót. Khung cuối của mỗi cảnh luôn được đọc chữ. Chữ mờ dần được xóa cả trong những khung mà bước nhận diện chưa đọc ra, tối đa 6 khung mỗi đầu.
 
+Với chữ do máy nhận diện, ứng dụng chỉ xóa nét chữ và viền chữ, không xóa cả khung. Nhờ vậy mép biển hiệu, khuôn mặt hoặc khung cửa nằm giữa các chữ được giữ nguyên. Chữ đen hoặc trắng trên biển màu rực còn được tách theo màu mực để giữ viền màu của biển. Khi chữ quá mờ, bị che hoặc nằm trên nét gạch cùng độ sáng, ứng dụng quay về xóa cả khung. Khung do bạn tự khoanh hoặc đã chỉnh tay luôn được xóa toàn bộ.
+
 Chữ lớn trên vật xoay hoặc phóng nhanh, chẳng hạn tờ giấy kín chữ, vẫn có thể để lại vệt lem. Khi đó, đặt các dòng ấy thành **Giữ**, hoặc chọn **Chỉ phụ đề phía dưới**.

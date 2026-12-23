@@ -580,16 +580,145 @@ def _pending(tracks, index, overlay_only=False):
     return pending
 
 
-def removal_mask(shape, tracks, index):
+def _disc(size):
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size,size))
+
+
+def lettering(frame, q):
+    """Mask of the strokes and their outline inside a text box, or None when they are unclear.
+
+    A box also covers whatever the text is printed on: the edge of a sign, a face, a bright
+    window. Repainting only the strokes leaves that real detail in place.
+    """
+    h,w = frame.shape[:2]
+    line = min(_dimensions(q))
+    if line < 14:
+        return None
+    x,y,bw,bh = cv2.boundingRect(np.rint(q).astype(np.int32))
+    pad = int(line*0.4)+6
+    x0,y0,x1,y1 = max(0,x-pad),max(0,y-pad),min(w,x+bw+pad),min(h,y+bh+pad)
+    if x1-x0 < 8 or y1-y0 < 8:
+        return None
+    roi = np.s_[y0:y1,x0:x1]
+    light = cv2.cvtColor(cv2.GaussianBlur(frame[roi],(3,3),0),cv2.COLOR_BGR2GRAY)
+    box = np.zeros(light.shape,np.uint8)
+    cv2.fillConvexPoly(box,np.rint(q-[x0,y0]).astype(np.int32),1)
+    inside = box > 0
+    margin = int(line*0.12)|1
+    core = cv2.erode(box,np.ones((2*margin+1,)*2,np.uint8)) > 0
+    rim = inside & ~core
+    if not core.any() or not rim.any():
+        return None
+    ground = np.median(light[rim])
+    kernel = _disc(max(5,int(line*0.28)|1))
+    found = []
+    for operation in (cv2.MORPH_TOPHAT,cv2.MORPH_BLACKHAT):
+        relief = cv2.morphologyEx(light,operation,kernel)
+        otsu = cv2.threshold(relief[inside].reshape(-1,1),0,255,cv2.THRESH_OTSU)[0]
+        on = relief > min(60,max(14,otsu*0.8))
+        # Letters fill the middle of the box. Detail of the backdrop also crosses its border.
+        centred = on[core].mean()-on[rim].mean()
+        if centred < 0.12:
+            found.append((0,on))
+            continue
+        same = (np.abs(light[core&on].astype(np.float32)-ground) < 25).mean()
+        found.append((centred*(1-0.7*same)*relief[inside&on].mean(),on))
+    best = max(score for score,_ in found)
+    if best <= 0:
+        return None
+    masks = []
+    for (score,on),(_,other) in zip(found,found[::-1]):
+        if score < 0.7*best:
+            continue
+        ink = (on&inside).astype(np.uint8)
+        depth = cv2.distanceTransform(ink,cv2.DIST_L2,3)
+        ridge = depth[(depth >= cv2.dilate(depth,np.ones((3,3),np.uint8))-1e-3) & (depth > 1)]
+        width = float(np.clip(2*np.median(ridge) if len(ridge) else 0.1*line,2,0.16*line))
+        # An outline of the opposite brightness hugs the strokes.
+        near = cv2.dilate(ink,_disc(2*int(np.ceil(width*1.1))+3)) > 0
+        whole = ink | ((on|other)&near).astype(np.uint8)
+        masks.append(cv2.dilate(whole,_disc(2*(int(width*0.35)+2)+1)))
+    mask = min(masks,key=np.count_nonzero)
+    if not 0.2 <= mask[inside].mean():
+        return None
+    return roi,_plain_ink(frame[roi],box,mask,line)*np.uint8(255)
+
+
+def _plain_ink(crop, box, mask, line):
+    """Take the colourful edge of a sign out of the mask when the letters themselves are grey.
+
+    Black or white letters on a bright sign leave its coloured rim, tips and face alone.
+    Any other lettering keeps the mask it was given.
+    """
+    lab = cv2.cvtColor(cv2.GaussianBlur(crop,(3,3),0),cv2.COLOR_BGR2LAB).astype(np.float32)
+    light = lab[...,0].astype(np.uint8)
+    inside = box > 0
+    margin = int(line*0.18)
+    core = cv2.erode(box,np.ones((2*margin+1,)*2,np.uint8)) > 0
+    kernel = _disc(max(5,int(line*0.28)|1))
+    best = None
+    for operation in (cv2.MORPH_TOPHAT,cv2.MORPH_BLACKHAT):
+        relief = cv2.morphologyEx(light,operation,kernel)
+        otsu = cv2.threshold(relief[inside].reshape(-1,1),0,255,cv2.THRESH_OTSU)[0]
+        on = (relief > min(60,max(14,otsu*0.8))) & inside
+        middle = on & core
+        if np.count_nonzero(middle) < 20:
+            continue
+        colour = np.median(lab[middle],0)
+        for _ in range(5):
+            close = np.linalg.norm((lab-colour)*[0.6,1,1],axis=2) < 32
+            if not (middle&close).any():
+                break
+            colour = np.median(lab[middle&close],0)
+        ink = on & close
+        score = (middle&ink).sum()/middle.sum()*(ink[core].mean()-ink[inside&~core].mean())
+        if best is None or score > best[0]:
+            best = score,ink.astype(np.uint8),colour
+    if best is None or not best[1].any():
+        return mask
+    _,ink,colour = best
+    depth = cv2.distanceTransform(ink,cv2.DIST_L2,3)
+    ridge = depth[(depth >= cv2.dilate(depth,np.ones((3,3),np.uint8))-1e-3) & (depth > 1)]
+    width = float(np.clip(2*np.median(ridge) if len(ridge) else 0.1*line,2,0.16*line))
+    tight = cv2.dilate(ink,_disc(2*(int(round(width*0.9))+2)+1))
+    spared = (mask > 0) & inside & (tight == 0)
+    if not spared.any():
+        return mask
+    chroma = np.linalg.norm(lab[...,1:]-128,axis=2)
+    vivid = (chroma[spared] > np.linalg.norm(colour[1:]-128)+20).mean()
+    return tight if vivid >= 0.6 else mask
+
+
+def _erase_area(mask, track, q, frame):
+    """Automatic readings lose only their strokes. A box drawn or adjusted by hand is erased whole."""
+    if frame is not None and track.text and not track.corrections and not track.touchup:
+        found = lettering(frame,q)
+        if found is not None:
+            roi,strokes = found
+            mask[roi] |= strokes
+            return
+    box = np.zeros_like(mask)
+    cv2.fillConvexPoly(box,np.rint(q).astype(np.int32),255)
+    mask |= cv2.dilate(box,np.ones((5,5),np.uint8))
+
+
+def _close_slivers(mask, size=9):
+    padded = cv2.copyMakeBorder(mask,size,size,size,size,cv2.BORDER_CONSTANT,value=0)
+    return cv2.morphologyEx(padded,cv2.MORPH_CLOSE,_disc(size))[size:-size,size:-size]
+
+
+def removal_mask(shape, tracks, index, frame=None):
     """Mask of the lettering removed at this frame and mask of pixels never usable as background."""
     pending = _pending(tracks, index)
     hole = np.zeros(shape[:2], np.uint8)
     for t,q in pending:
         if t.action != "protect":
-            cv2.fillConvexPoly(hole, np.rint(q).astype(np.int32), 255)
-    if hole.any():
-        hole = cv2.dilate(hole, np.ones((5,5), np.uint8))
-    blocked = hole.copy()
+            _erase_area(hole,t,q,frame)
+    if frame is not None and hole.any():
+        # Slivers left between two lines would survive as specks on the repainted face.
+        hole = _close_slivers(hole)
+    # Soft shadows and compression noise around the strokes are not clean background either.
+    blocked = cv2.dilate(hole,np.ones((7,7),np.uint8)) if frame is not None and hole.any() else hole.copy()
     for t,q in pending:
         if t.action == "protect":
             cv2.fillConvexPoly(hole, np.rint(q).astype(np.int32), 0)
@@ -641,8 +770,7 @@ def render(frame, tracks, index, lama=None, *, overlay_only=False, history=None)
     for t, q in pending:
         if t.action=="protect" or (overlay_only and not t.touchup):
             continue
-        cv2.fillConvexPoly(mask, np.rint(q).astype(np.int32), 255)
-    mask = cv2.dilate(mask, np.ones((5,5), np.uint8))
+        _erase_area(mask,t,q,frame)
     for t,q in pending:
         if t.action=="protect":
             cv2.fillConvexPoly(mask,np.rint(q).astype(np.int32),0)

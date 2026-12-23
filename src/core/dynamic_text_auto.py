@@ -20,7 +20,25 @@ def _flag_uncertain(tracks):
     """Keep ambiguous single glyphs and short-lived OCR noise for review."""
     for t in tracks:
         if dt.ambiguous_glyph(t.text):
-            t.action = "keep"
+            middle = (t.start+t.end)//2
+            # The last glyph of a line that OCR split off belongs to that line.
+            if not (dt.is_chinese(t.text) and any(
+                    u is not t and u.start<=middle<=u.end and not dt.ambiguous_glyph(u.text)
+                    and _beside(t.quad(middle),u.quad(middle)) for u in tracks)):
+                t.action = "keep"
+
+
+def _beside(q, line):
+    """Whether a small box continues a text line, measured along that line."""
+    w,h = dt._dimensions(line)
+    if w < h or min(dt._dimensions(q)) < 4:
+        return False
+    flat = np.float32([[0,0],[w,0],[w,h],[0,h]])
+    local = cv2.perspectiveTransform(q[None].astype(np.float32),cv2.getPerspectiveTransform(np.float32(line),flat))[0]
+    left,top = local.min(0)
+    right,bottom = local.max(0)
+    return (0.4*h <= bottom-top <= 1.7*h and abs((top+bottom)/2-h/2) <= 0.45*h
+            and -0.6*h <= max(left-w,-right) <= 0.6*h)
 
 
 def _bounds(q):
@@ -217,7 +235,34 @@ def _scan(frames,detect,offset,count,stop,update):
 
     cuts = set()
     found = dt.scan_motion(frames,read,6,stop,update,count,repair,cuts=cuts)
-    return dt.settle_static(_close_gaps(_bridge_same_text(found,cuts),cuts))
+    return dt.settle_static(_complete(_close_gaps(_bridge_same_text(found,cuts),cuts),cuts))
+
+
+def _complete(tracks,cuts):
+    """A moving line read without some letters takes the box of the full reading next to it."""
+    for p in tracks:
+        if len(p.text) < 2 or p.corrections:
+            continue
+        for t in tracks:
+            if t is p or p.text==t.text or p.text not in t.text:
+                continue
+            at,to = (p.end,t.start) if t.start>p.end else (p.start,t.end) if t.end<p.start else (None,None)
+            if at is None or abs(at-to)>2 or any(k in cuts for k in range(min(at,to)+1,max(at,to)+1)):
+                continue
+            old,full = p.quad(at),t.quad(to)
+            (w,h),(fw,fh) = dt._dimensions(old),dt._dimensions(full)
+            if not _overlap(old,full) or not 0.7*h <= fh <= 1.6*h or not w < fw <= 2.2*w:
+                continue
+            samples = {}
+            for k in range(p.start,p.end+1):
+                move,_ = cv2.estimateAffinePartial2D(old,p.quad(k))
+                if move is None:
+                    break
+                samples[k] = cv2.transform(full[None],move)[0].astype(np.float32)
+            else:
+                p.samples,p.keys = samples,sorted(samples)
+            break
+    return tracks
 
 
 def _close_gaps(tracks,cuts,limit=6):
