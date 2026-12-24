@@ -746,6 +746,11 @@ def _lettering_reduced(frame, q, scale):
     return np.s_[y0:y1,x0:x1],(mask > 60).astype(np.uint8)*np.uint8(255)
 
 
+def _near_colour(lab, colour, limit=32):
+    away = (lab-np.float32(colour))*np.float32([0.6,1,1])
+    return np.einsum("...i,...i->...",away,away) < limit*limit
+
+
 def _plain_ink(crop, box, mask, line):
     """Take the colourful edge of a sign out of the mask when the letters themselves are grey.
 
@@ -766,12 +771,15 @@ def _plain_ink(crop, box, mask, line):
         middle = on & core
         if np.count_nonzero(middle) < 20:
             continue
-        colour = np.median(lab[middle],0)
+        inks = lab[middle]
+        colour = np.median(inks,0)
         for _ in range(5):
-            close = np.linalg.norm((lab-colour)*[0.6,1,1],axis=2) < 32
-            if not (middle&close).any():
+            around = colour
+            similar = _near_colour(inks,around)
+            if not similar.any():
                 break
-            colour = np.median(lab[middle&close],0)
+            colour = np.median(inks[similar],0)
+        close = _near_colour(lab,around)
         # Colour parts the letters from the edges they touch, so look for passing lines after it.
         ink = _own_strokes(on&close,inside,core,line) & inside
         score = (middle&ink).sum()/middle.sum()*(ink[core].mean()-ink[inside&~core].mean())

@@ -57,6 +57,12 @@ def _fit(points_a, points_b, minimum):
     return np.vstack([m, [0, 0, 1]])
 
 
+def _peak(image):
+    """Kênh lớn nhất ở mỗi điểm, như image.max(axis=2) nhưng nhanh hơn nhiều."""
+    a, b, c = cv2.split(image)
+    return cv2.max(cv2.max(a, b), c)
+
+
 def _flow(a, b, mask, count):
     points = cv2.goodFeaturesToTrack(a, count, .01, 5, mask=mask)
     if points is None:
@@ -187,6 +193,19 @@ class MovingBackground:
             if seen is not None:
                 ranked.append((abs(other.index-view.item.index), other, seen))
         ranked.sort(key=lambda r: r[0])
+        # Dòng chữ đứng yên cũng che chính chỗ đó ở các khung bên cạnh. Nếu mọi khung cộng lại vẫn không đủ
+        # để dùng nền thật thì dừng ngay. Chừa một khoảng vì bước căn lại có thể xê dịch vài điểm ảnh.
+        enough = (1-MAX_MISSING-.1)*np.count_nonzero(inside)
+        got = np.zeros_like(inside)
+
+        def reachable():
+            reach = got.copy()
+            for _, _, seen in ranked:
+                reach |= seen
+            return np.count_nonzero(reach) >= enough
+
+        if not reachable():
+            return
         need = np.where(inside, 3, 0).astype(np.int16)
         colours, valids, tried = [], [], 0
         # Vài khung đầu đều không khớp nghĩa là cảnh đang cử động, tìm thêm chỉ tốn thời gian.
@@ -198,14 +217,16 @@ class MovingBackground:
                 break
             _, other, _ = ranked.pop(best)
             found = view.look(other)
-            if found is None:
-                continue
-            colour, trusted = found
-            trusted = trusted & inside
-            if trusted.any():
-                colours.append(colour)
-                valids.append(trusted)
-                need -= trusted
+            if found is not None:
+                colour, trusted = found
+                trusted = trusted & inside
+                if trusted.any():
+                    colours.append(colour)
+                    valids.append(trusted)
+                    need -= trusted
+                    got |= trusted
+            if not reachable():
+                return
         if not colours:
             return
         ys, xs = np.nonzero(np.any(valids, axis=0))
@@ -307,7 +328,7 @@ class _View:
         left = np.zeros(self.inside.shape, np.uint8)
         edges = cv2.morphologyEx(self.gray, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
         strokes = trusted & self.inside & (edges > 40)
-        same = strokes & (cv2.absdiff(colour, self.target).max(axis=2) <= 25)
+        same = strokes & (_peak(cv2.absdiff(colour, self.target)) <= 25)
         for cell in self.item.cells():
             place = np.rint(cell-[self.x, self.y]).astype(np.int32)
             x, y, w, h = cv2.boundingRect(place)
@@ -340,12 +361,12 @@ class _View:
         safe = np.maximum(share, 1e-3)
         diff = cv2.subtract(self.target, plate, dtype=cv2.CV_32F) * clean[..., None]
         shift = cv2.blur(diff, k) / safe[..., None]
-        error = np.abs(diff-shift*clean[..., None]).max(axis=2)
+        error = _peak(np.abs(diff-shift*clean[..., None]))
         outliers = cv2.blur((error > 24).astype(np.float32), k) / safe
         # So sai số với độ tương phản tại chỗ, để cảnh tối có vật chuyển động không bị coi là khớp.
         energy = cv2.blur(error*error, k) / safe
         spread = self._spread(clean, k, safe)
-        trusted = (valid & (share >= .06) & (np.abs(shift).max(axis=2) <= 14) & (outliers <= .05)
+        trusted = (valid & (share >= .06) & (_peak(np.abs(shift)) <= 14) & (outliers <= .05)
                    & (energy <= np.minimum(np.maximum(NOISE, MISMATCH*spread), 90)))
         colour = np.rint(np.clip(plate+shift, 0, 255)).astype(np.uint8)
         # Khung kia vẫn còn đúng dòng chữ này nhưng bộ nhận diện bỏ sót, nên không phải nền sạch.
@@ -353,7 +374,7 @@ class _View:
         seen = trusted & self.inside
         shown = np.count_nonzero(seen)
         if shown > .5*np.count_nonzero(self.inside):
-            changed = cv2.absdiff(colour, self.target).max(axis=2) > 25
+            changed = _peak(cv2.absdiff(colour, self.target)) > 25
             if np.count_nonzero(changed & seen) < .03*shown:
                 return None
         return colour, trusted
