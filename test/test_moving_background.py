@@ -101,6 +101,11 @@ def test_video_painter_shrinks_after_running_out_of_memory():
     painter.area = 60_000
     restore([(frame, hole)]*4, painter)
     assert len(areas) == 2 and areas[1] < areas[0]
+    restore([(frame, hole)]*4, painter)
+    assert len(areas) == 3 and areas[2] == areas[1], "không thử lại cỡ vừa thiếu bộ nhớ"
+    painter.fits = painter.fits[0], 0
+    restore([(frame, hole)]*4, painter)
+    assert areas[3] == areas[0], "thử lại cỡ đầy đủ sau một lúc"
 
 
 def test_one_missed_line_next_to_an_erased_line_is_not_borrowed():

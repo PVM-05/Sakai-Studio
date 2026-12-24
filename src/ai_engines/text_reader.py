@@ -2,8 +2,10 @@
 
 import gc
 import logging
+import os
 import time
 import weakref
+from contextlib import contextmanager
 from pathlib import Path
 from threading import RLock
 
@@ -22,6 +24,29 @@ def out_of_memory(exc):
         "available memory of"))
 
 
+def card_free_mb():
+    """What the driver counts as free. On Windows torch does not see the memory other programs hold."""
+    import ctypes
+
+    class Memory(ctypes.Structure):
+        _fields_ = [(name,ctypes.c_ulonglong) for name in ("total","free","used")]
+
+    try:
+        nvml = ctypes.CDLL("nvml.dll" if os.name=="nt" else "libnvidia-ml.so.1")
+        card,memory = ctypes.c_void_p(),Memory()
+        if nvml.nvmlInit_v2():
+            return None
+        try:
+            if nvml.nvmlDeviceGetHandleByIndex_v2(0,ctypes.byref(card)) or \
+                    nvml.nvmlDeviceGetMemoryInfo(card,ctypes.byref(memory)):
+                return None
+            return memory.free/2**20
+        finally:
+            nvml.nvmlShutdown()
+    except (OSError,AttributeError):
+        return None
+
+
 def free_mb():
     """Free graphics memory. Zero when the graphics card is off or missing.
 
@@ -33,9 +58,30 @@ def free_mb():
         if not config.hardwareAcceleration.value or not torch.cuda.is_available():
             return 0
         torch.cuda.empty_cache()
-        return torch.cuda.mem_get_info()[0]/2**20
+        free = torch.cuda.mem_get_info()[0]/2**20
+        card = card_free_mb() if torch.cuda.device_count()==1 else None
+        return free if card is None else min(free,card)
     except (ImportError, AttributeError, RuntimeError):
         return 0
+
+
+@contextmanager
+def within_free_memory():
+    """Let torch use only what other programs leave free, so it reports a full card instead of spilling.
+
+    Work spilled to system memory is many times slower, and slows the other programs down as well.
+    """
+    free = free_mb()
+    if not free:
+        yield
+        return
+    import torch
+    room = torch.cuda.memory_reserved()+free*2**20
+    torch.cuda.set_per_process_memory_fraction(min(1.,max(.02,room/torch.cuda.mem_get_info()[1])))
+    try:
+        yield
+    finally:
+        torch.cuda.set_per_process_memory_fraction(1.)
 
 
 def rest_all():

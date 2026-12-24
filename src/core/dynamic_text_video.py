@@ -161,7 +161,8 @@ def preview(frame, tracks, index, use_lama, stop, careful=False):
 def _roomy(inpaint, refine):
     """Let the stroke model and the text reader leave the graphics memory during each run of the video model.
 
-    Windows moves what does not fit to system memory instead of failing, which is many times slower.
+    Windows moves what does not fit to system memory instead of failing, which is many times slower. So each run
+    may only use what other programs leave free. Past that it fails at once and the painter picks a smaller size.
     """
     import torch
     from src.ai_engines import text_reader
@@ -171,7 +172,8 @@ def _roomy(inpaint, refine):
             refine.find.rest()
         text_reader.rest_all()
         try:
-            return inpaint(images,masks)
+            with text_reader.within_free_memory():
+                return inpaint(images,masks)
         finally:
             torch.cuda.empty_cache()
     return run
@@ -218,6 +220,16 @@ def _media_options(cli, source, fps):
     return rate,audio
 
 
+def _encoder(quick):
+    """Encode on the graphics card. It is probed first, as an old driver lists an encoder that cannot open."""
+    from src.core.config import config
+    from src.core.tools.video_io import FFmpegVideoWriter
+    if config.hardwareAcceleration.value and FFmpegVideoWriter.detect_gpu_encoder() == "h264_nvenc":
+        return ["-c:v","h264_nvenc","-preset","p5","-rc","vbr","-cq","25" if quick else "23","-b:v","0",
+                "-bf","3","-spatial-aq","1","-temporal-aq","1"]
+    return ["-c:v","libx264","-preset","veryfast" if quick else "fast","-crf","17"]
+
+
 def export(source, destination, tracks, use_lama, stop, progress, *, batches=None, stabilize=False, careful=False):
     """Optional chronological (exclusive end, tracks) batches support long scans in progress.
 
@@ -247,9 +259,8 @@ def export(source, destination, tracks, use_lama, stop, progress, *, batches=Non
         cmd = [cli.ffmpeg_path, "-v", "error", "-nostdin",
                "-f", "rawvideo", "-pixel_format", "bgr24", "-video_size", f"{w}x{h}",
                "-framerate", rate, "-i", "pipe:0", "-i", str(source),
-               "-map", "0:v:0", "-map", "1:a?", "-c:v", "libx264", "-preset",
-               "veryfast" if use_lama in ("compact","overlay") else "fast",
-               "-crf", "17", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p",
+               "-map", "0:v:0", "-map", "1:a?", *_encoder(use_lama in ("compact","overlay")),
+               "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p",
                *audio, "-movflags", "+faststart", str(target)]
         with (video(source) as cap, model(use_lama) as engine, refiner(careful and use_lama!="overlay") as refine,
               tempfile.TemporaryFile() as errors):

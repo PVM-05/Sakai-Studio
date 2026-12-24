@@ -117,3 +117,23 @@ def test_the_main_scan_finds_lines_with_the_small_detector(monkeypatch,tmp_path)
     tr.TextReader()._build(True)
     tr.TextReader(limit=448)._build(True)
     assert [("Det.model_path" in p,"Rec.model_path" in p) for p in seen] == [(False,False),(True,True),(False,True)]
+
+
+def test_memory_held_by_other_programs_is_not_free(monkeypatch):
+    import torch
+    from src.core.config import config
+    caps = []
+    monkeypatch.setattr(config.hardwareAcceleration,"value",True)
+    monkeypatch.setattr(torch.cuda,"is_available",lambda:True)
+    monkeypatch.setattr(torch.cuda,"device_count",lambda:1)
+    monkeypatch.setattr(torch.cuda,"empty_cache",lambda:None)
+    monkeypatch.setattr(torch.cuda,"memory_reserved",lambda:1000*2**20)
+    monkeypatch.setattr(torch.cuda,"mem_get_info",lambda:(4800*2**20,6000*2**20))
+    monkeypatch.setattr(torch.cuda,"set_per_process_memory_fraction",caps.append)
+    monkeypatch.setattr(tr,"card_free_mb",lambda:500)
+    assert tr.free_mb() == 500
+    with pytest.raises(ValueError), tr.within_free_memory():
+        raise ValueError
+    assert caps == [pytest.approx(.25),1.]
+    monkeypatch.setattr(tr,"card_free_mb",lambda:None)
+    assert tr.free_mb() == 4800

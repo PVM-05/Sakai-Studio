@@ -112,6 +112,8 @@ Lệnh `python -m scripts.cham_diem_xoa_chu` vẽ mười kiểu chữ khó lên
 
 ## Đọc chữ bằng GPU
 
-Phần đọc chữ dùng PP-OCRv6 qua `src/ai_engines/text_reader.py` và luôn ưu tiên GPU. Khi card còn dưới 1500 MB trống hoặc báo hết bộ nhớ, ứng dụng tạm đọc bằng CPU với bản nhỏ, rồi thử lại GPU sau 20 giây. Trước mỗi lượt vẽ nền, bộ đọc trả lại bộ nhớ đồ họa cho ProPainter.
+Phần đọc chữ dùng PP-OCRv6 qua `src/ai_engines/text_reader.py` và luôn ưu tiên GPU. Phần trống được hỏi thẳng trình điều khiển card, vì trên Windows torch không thấy bộ nhớ mà chương trình khác đang giữ. Khi card còn dưới 1500 MB trống hoặc báo hết bộ nhớ, ứng dụng tạm đọc bằng CPU với bản nhỏ, rồi thử lại GPU sau 20 giây. Trước mỗi lượt vẽ nền, bộ đọc trả lại bộ nhớ đồ họa cho ProPainter. Vẽ nền và lồng tiếng chỉ được dùng phần còn trống. Nếu thiếu, vẽ nền giảm kích thước trước rồi mới chuyển sang CPU.
+
+Xử lý tự động đọc mỗi khung ở hai cỡ, rộng 832 và 1152 pixel. Cỡ 832 bắt chữ to và nghiêng tốt hơn, cỡ 1152 bổ sung các biển nhỏ. Bước nén cuối dùng NVENC khi card hỗ trợ, nếu không thì dùng CPU.
 
 Trên GPU, bản medium đọc nội dung chữ. Lượt quét chính tìm vùng chữ bằng bản nhỏ, vì bản medium bỏ sót biển nghiêng và chữ rất lớn trong các đoạn thử. Hai tệp `det_medium.onnx` và `rec_medium.onnx` đặt trong `src/ai_engines/models/pp-ocrv6`, lấy từ kho RapidAI/RapidOCR trên ModelScope, bản v3.9.1. Thiếu tệp thì ứng dụng dùng bản nhỏ đi kèm thư viện.

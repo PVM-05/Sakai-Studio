@@ -1,6 +1,7 @@
 """Phục hồi nền sau chữ chuyển động bằng điểm ảnh thật ở khung khác, phần còn lại giao cho mô hình."""
 from __future__ import annotations
 
+import time
 from collections import deque
 
 import cv2
@@ -393,6 +394,7 @@ class VideoPainter:
     def __init__(self, inpaint, chunk=32, margin=8, area=230_000, stop=None, rescue=None):
         # `rescue` paints one frame by itself when even the smallest size does not fit in graphics memory.
         self.rescue = rescue
+        self.fits = None  # (size that fitted after a failure, when to try the full size again)
         self.inpaint, self.chunk, self.margin, self.area, self.stop = inpaint, chunk, margin, area, stop
         self.past = deque(maxlen=margin)
         self.waiting = []
@@ -442,7 +444,7 @@ class VideoPainter:
             pad = 64
             x0, y0, x1, y1 = max(0, x-pad), max(0, y-pad), min(w, x+bw+pad), min(h, y+bh+pad)
             roi = np.s_[y0:y1, x0:x1]
-            area = self.area
+            area = self.fits[0] if self.fits and time.monotonic() < self.fits[1] else self.area
             holes = _hide_passing_objects([work[roi] for _, work, _ in steps],
                                           [self._unusable(item, rest, roi) for item, _, rest in steps])
             while True:
@@ -456,6 +458,7 @@ class VideoPainter:
                         clean = [self.rescue(work[roi], hole) for (_, work, _), hole in zip(steps, holes)]
                         break
                     area //= 2
+                    self.fits = area, time.monotonic()+60
             for (item, work, rest), painted in list(zip(steps, clean))[first:first+count]:
                 if rest is not None and rest[roi].any():
                     _soft_paste(work[roi], painted, rest[roi], item.hole[roi])

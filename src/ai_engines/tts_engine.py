@@ -1273,10 +1273,11 @@ class TTSEngine:
                     asr_model_name=self.asr_model_name,
                 )
 
-            from src.ai_engines.text_reader import rest_all
+            from src.ai_engines.text_reader import rest_all, within_free_memory
             rest_all()
             try:
-                self.model = load(device, dtype)
+                with within_free_memory():
+                    self.model = load(device, dtype)
             except RuntimeError as exc:
                 if device == "cpu" or "out of memory" not in str(exc).lower():
                     raise
@@ -1310,15 +1311,18 @@ class TTSEngine:
         def full(exc):
             return "out of memory" in str(exc).lower()
 
+        from src.ai_engines.text_reader import within_free_memory
         try:
-            return self.model.generate(**kwargs)
+            with within_free_memory():
+                return self.model.generate(**kwargs)
         except RuntimeError as exc:
             if not full(exc):
                 raise
         gc.collect()
         torch.cuda.empty_cache()
         try:
-            return self.model.generate(**kwargs)
+            with within_free_memory():
+                return self.model.generate(**kwargs)
         except RuntimeError as exc:
             if not full(exc) or not hasattr(self.model, "parameters"):
                 raise

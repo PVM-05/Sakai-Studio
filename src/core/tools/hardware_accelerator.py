@@ -131,8 +131,8 @@ class HardwareAccelerator:
             return 0
         if self.__cuda:
             try:
-                free_vram = torch.cuda.mem_get_info()[0]  # (free, total)
-                return free_vram / (1024 * 1024)
+                from src.ai_engines.text_reader import free_mb
+                return free_mb()
             except Exception:
                 return 0
         if self.__mps:
