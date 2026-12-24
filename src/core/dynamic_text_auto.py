@@ -20,7 +20,61 @@ def _flag_uncertain(tracks):
     """Keep ambiguous single glyphs and short-lived OCR noise for review."""
     for t in tracks:
         if dt.ambiguous_glyph(t.text):
+            middle = (t.start+t.end)//2
+            # The last glyph of a line that OCR split off belongs to that line.
+            if not (dt.is_chinese(t.text) and any(
+                    u is not t and u.start<=middle<=u.end and not dt.ambiguous_glyph(u.text)
+                    and _beside(t.quad(middle),u.quad(middle)) for u in tracks)):
+                t.action = "keep"
+
+
+def _keep_moving_signs(tracks):
+    """Subtitles stay in place. A line that travels with the scene is printed on something in it."""
+    for t in tracks:
+        if t.action=="erase" and t.end-t.start >= 6:
+            a,b = (t.quad(t.start+round(share*(t.end-t.start))) for share in (0.2,0.8))
+            if np.linalg.norm(b.mean(0)-a.mean(0)) > min(dt._dimensions(a)):
+                t.action = "keep"
+
+
+def _keep_body_text(tracks, shape):
+    """Leave the fine print of a page alone when OCR reads it differently every time.
+
+    Erasing such lines smears the page, and their readings are too poor to translate.
+    """
+    small = [t for t in tracks if t.action=="erase" and
+             min(dt._dimensions(t.quad(t.start))) < 0.045*shape[0]]
+    if len(small) < 12:
+        return
+
+    def rereads(t):
+        for u in small:
+            if u is t or u.start > t.end+4 or t.start > u.end+4:
+                continue
+            k = min(max(t.start,u.start),t.end)
+            other = u.quad(min(max(k,u.start),u.end))
+            if _overlap(t.quad(k),other) and SequenceMatcher(None,t.text,u.text).ratio() < 0.6:
+                return True
+        return False
+
+    doubtful = {id(t) for t in small if rereads(t)}
+    for t in small:
+        page = [u for u in small if u.start<=t.end and u.end>=t.start]
+        if len(page) >= 12 and sum(id(u) in doubtful for u in page) >= 0.3*len(page):
             t.action = "keep"
+
+
+def _beside(q, line):
+    """Whether a small box continues a text line, measured along that line."""
+    w,h = dt._dimensions(line)
+    if w < h or min(dt._dimensions(q)) < 4:
+        return False
+    flat = np.float32([[0,0],[w,0],[w,h],[0,h]])
+    local = cv2.perspectiveTransform(q[None].astype(np.float32),cv2.getPerspectiveTransform(np.float32(line),flat))[0]
+    left,top = local.min(0)
+    right,bottom = local.max(0)
+    return (0.4*h <= bottom-top <= 1.7*h and abs((top+bottom)/2-h/2) <= 0.45*h
+            and -0.6*h <= max(left-w,-right) <= 0.6*h)
 
 
 def _bounds(q):
@@ -43,17 +97,79 @@ def _readable(text):
     return sum(c.isalpha() for c in text) >= 2
 
 
-def wanted(readings, shape, scope="chinese"):
+def _level(q):
+    """A line of text lying flat. Subtitles always do, signs seen at an angle do not."""
+    dx,dy = q[1]-q[0]
+    return dx > 0 and abs(dy) < 0.07*dx
+
+
+def locate_captions(readings, shape):
+    """Rows where the video keeps printing new centred lines, as (height on screen, line height).
+
+    Takes the readings of frames spread over the whole video. Empty when there is no such habit.
+    """
+    h,w = shape[:2]
+    rows,low = [],set()
+    for k,frame in enumerate(readings):
+        for text,q in frame:
+            x,y,r,b = _bounds(q)
+            middle,line = (y+b)/2/h,(b-y)/h
+            if middle < 0.7 or r-x < 1.2*(b-y) or not _readable(text) or not 0.25 < (x+r)/2/w < 0.75:
+                continue
+            low.add(k)
+            if abs((x+r)/2/w-0.5) > 0.03:
+                continue
+            for row in rows:
+                if abs(middle-np.median(row["y"])) < 0.012 and 0.65 < line/np.median(row["h"]) < 1.5:
+                    break
+            else:
+                row = {"y":[],"h":[],"frames":set(),"texts":[]}
+                rows.append(row)
+            row["y"].append(middle)
+            row["h"].append(line)
+            row["frames"].add(k)
+            row["texts"].append(text)
+    # A sign or a channel name also stays in its row, but it repeats the same words.
+    rows = [r for r in rows if len(r["frames"]) >= 4 and len(set(r["texts"])) >= 0.7*len(r["texts"])]
+    if len(set().union(*(r["frames"] for r in rows))) < 0.6*len(low):
+        return []
+    return [(float(np.median(r["y"])),float(np.median(r["h"]))) for r in rows]
+
+
+def _captions(readings, shape, rows):
+    """Readings printed in the subtitle rows, with the lines wrapped above or below them."""
+    h,w = shape[:2]
+    boxes = [_bounds(q) for _,q in readings]
+    centred = lambda x,r: abs((x+r)/2/w-0.5) <= 0.05
+    picked = set()
+    for middle,line in rows:
+        row = [i for i,(x,y,r,b) in enumerate(boxes) if _level(readings[i][1])
+               and abs((y+b)/2/h-middle) <= 0.4*line and 0.5 < (b-y)/h/line < 1.8]
+        # OCR may split one line into pieces that are only centred together.
+        if row and centred(min(boxes[i][0] for i in row),max(boxes[i][2] for i in row)):
+            picked.update(row)
+        else:
+            picked.update(i for i in row if centred(boxes[i][0],boxes[i][2]))
+    front = picked
+    while front:
+        front = {i for i,(x,y,r,b) in enumerate(boxes) if i not in picked and centred(x,r) and _level(readings[i][1])
+                 and any(_attached(readings[i][1],readings[j][1]) and 0.5 < (b-y)/(boxes[j][3]-boxes[j][1]) < 1.8 for j in front)}
+        picked |= front
+    return picked
+
+
+def wanted(readings, shape, scope="chinese", rows=()):
     """Pick the readings to process and tell which ones only translate a Chinese line.
 
     "chinese" takes Chinese text and the lines attached to it, "subtitle" only horizontal
-    lines near the bottom centre, "all" every readable line.
+    lines near the bottom centre, "all" every readable line. `rows` from `locate_captions` tells
+    exactly where the subtitles of this video are.
     """
     h,w = shape[:2]
 
     def caption(q):
         x,y,r,b = _bounds(q)
-        return (y+b)/2 > 0.75*h and r-x > 1.2*(b-y) and 0.25*w < (x+r)/2 < 0.75*w
+        return _level(q) and (y+b)/2 > 0.75*h and r-x > 1.2*(b-y) and 0.25*w < (x+r)/2 < 0.75*w
 
     chinese = {i for i,(text,_) in enumerate(readings) if dt.is_chinese(text)}
     others = {i for i,(text,_) in enumerate(readings) if i not in chinese and _readable(text)}
@@ -63,7 +179,7 @@ def wanted(readings, shape, scope="chinese"):
         companions |= front
     picked = chinese|companions if scope=="chinese" else chinese|others
     if scope=="subtitle":
-        picked = {i for i in picked if caption(readings[i][1])}
+        picked &= _captions(readings,shape,rows) if rows else {i for i in picked if caption(readings[i][1])}
     return picked,companions
 
 
@@ -80,19 +196,157 @@ def mark_companions(tracks):
 
 def choose(tracks, shape, scope, protect_corner):
     """Rows of a finished scan that the automatic run would have processed."""
-    picked = []
+    picked,logos,rows = [],[],()
+    total = max((t.end for t in tracks),default=0)+1
+    if total >= 600:
+        frames = [[(t.text,t.quad(i)) for t in tracks if t.start<=i<=t.end]
+                  for i in (int((k+0.5)*total/24) for k in range(24))]
+        logos = locate_logos(frames[::2],shape) if protect_corner else []
+        rows = locate_captions(frames,shape) if scope=="subtitle" else ()
+
+    def logo(t):
+        q = t.quad(t.start)
+        return not _without_logos([(t.text,q)],logos) if logos else dt.logo_corner(q,shape)
+
     for t in tracks:
         group = [u for u in tracks if u.start<=t.start<=u.end]
-        rows,_ = wanted([(u.text,u.quad(t.start)) for u in group],shape,scope)
-        if (group.index(t) in rows and t.action!="protect" and not dt.ambiguous_glyph(t.text)
-                and not (protect_corner and dt.logo_corner(t.quad(t.start),shape))):
+        inside,_ = wanted([(u.text,u.quad(t.start)) for u in group],shape,scope,rows)
+        if (group.index(t) in inside and t.action!="protect" and not dt.ambiguous_glyph(t.text)
+                and not (protect_corner and logo(t))):
             picked.append(t)
     return picked
 
 
-def _reader(protect_corner, stop, *, samples=None, scope="chinese"):
+def _split_logo(readings, logos, shape):
+    """Take the channel name out of a line that OCR joined to the text beside it.
+
+    The name is known from the frames where it was read alone.
+    """
+    corner = [(text,q) for text,q in readings if dt.logo_corner(q,shape)]
+    names = [text for text,_ in corner if dt.is_chinese(text) and len(text) >= 4]
+    for name in names:
+        logos[name] = max(_bounds(q)[2] for _,q in corner)
+    result = []
+    for text,q in readings:
+        name = next((n for n in logos if text.startswith(n) and len(text) >= len(n)+2),None)
+        width,height = q[1,0]-q[0,0],q[3,1]-q[0,1]
+        if (name is None or dt.logo_corner(q,shape) or q[:,1].mean() > 0.1*shape[0]
+                or q[0,0] > logos[name] or logos[name] > q[1,0]-height):
+            result.append((text,q))
+            continue
+        share = max(0,(logos[name]-q[0,0])/width)
+        rest = q.copy()
+        rest[0],rest[3] = q[0]+(q[1]-q[0])*share,q[3]+(q[2]-q[3])*share
+        result += [(name,np.float32([q[0],rest[0],rest[3],q[3]])),(text[len(name):],rest)]
+    return result
+
+
+def locate_logos(readings, shape):
+    """Boxes of the channel names that stay in one corner while everything else changes.
+
+    Takes the readings of frames spread over the whole video. A scene never lasts through
+    half of them, a channel name does.
+    """
+    h,w = shape[:2]
+    clusters = []
+    for k,frame in enumerate(readings):
+        for text,q in frame:
+            x,y = q.mean(0)/[w,h]
+            left,top,right,bottom = _bounds(q)
+            if 0.3 < x < 0.7 or 0.15 < y < 0.85 or bottom-top > 0.12*h or right-left > 0.4*w:
+                continue
+            for c in clusters:
+                a = c["box"]
+                same = min(bottom,a[3])-max(top,a[1]) > 0.6*min(bottom-top,a[3]-a[1])
+                if same and min(right,a[2])-max(left,a[0]) > 0.6*min(right-left,a[2]-a[0]):
+                    c["boxes"].append((left,top,right,bottom))
+                    c["seen"].add(k)
+                    c["texts"].append(text)
+                    c["box"] = tuple(np.median(c["boxes"],0))
+                    break
+            else:
+                clusters.append({"box":(left,top,right,bottom),"boxes":[(left,top,right,bottom)],
+                                 "seen":{k},"texts":[text]})
+    found = []
+    for c in clusters:
+        # Subtitles also return to one place, but never with the same words.
+        # The reading that most others agree with stands for the name, as OCR spells it many ways.
+        alike = max(sum(name in t or t in name or SequenceMatcher(None,name,t).ratio() >= 0.6 for t in c["texts"])
+                    for name in set(c["texts"]))
+        if len(c["seen"]) >= max(4,0.4*len(readings)) and alike >= 0.7*len(c["texts"]):
+            boxes = np.float32(c["boxes"])
+            # OCR reads the name and the site beside it as one line or as two.
+            found.append((*np.percentile(boxes[:,:2],10,axis=0),*np.percentile(boxes[:,2:],90,axis=0)))
+    return [tuple(float(v) for v in box) for box in found]
+
+
+def survey(source, stop, protect_corner, scope):
+    """Channel names and subtitle rows of the whole video, whichever the choices call for."""
+    if scope != "subtitle":
+        return (find_logos(source,stop) if protect_corner else None),()
+    readings,shape = _look_over(source,stop,24)
+    if not readings:
+        return None,()
+    return (locate_logos(readings,shape) if protect_corner else None),locate_captions(readings,shape)
+
+
+def find_logos(source, stop, count=12):
+    """Channel names of the video. None when it is too short to tell."""
+    readings,shape = _look_over(source,stop,count)
+    return locate_logos(readings,shape) if readings else None
+
+
+def _look_over(source, stop, count):
+    """Read frames spread over the video before scanning it. Nothing when it is under 20 seconds."""
+    _,fps,total = jobs.read_frame(source,0)
+    if total < 20*fps:
+        return [],None
+    read = dt.read_ocr(832)
+    readings,shape = [],None
+    for k in range(count):
+        dt.check_stop(stop)
+        try:
+            frame,_,_ = jobs.read_frame(source,int((k+0.5)*total/count))
+        except ValueError:
+            continue
+        shape = frame.shape
+        readings.append(read(frame))
+    return readings,shape
+
+
+def _without_logos(readings, logos):
+    """Drop the channel names and cut them off the lines that OCR joined to them."""
+    result = []
+    for text,q in readings:
+        for left,top,right,bottom in logos:
+            x0,y0,x1,y1 = _bounds(q)
+            row = min(y1,bottom)-max(y0,top)
+            if row < 0.5*min(y1-y0,bottom-top) or y1-y0 > 1.6*(bottom-top):
+                continue
+            covered = min(x1,right)-max(x0,left)
+            if covered <= 0.3*(bottom-top):
+                continue
+            if covered >= 0.75*(x1-x0) or len(text) < 4:
+                break
+            # Keep the longer part beside the name.
+            start,end = (0,(left-x0)/(x1-x0)) if left-x0 > x1-right else ((right-x0)/(x1-x0),1)
+            if (end-start)*(x1-x0) < 0.8*(y1-y0):
+                break
+            a,b,c,d = q
+            q = np.float32([a+(b-a)*start,a+(b-a)*end,d+(c-d)*end,d+(c-d)*start])
+            text = text[round(start*len(text)):round(end*len(text))]
+        else:
+            if text:
+                result.append((text,q))
+    return result
+
+
+def _reader(protect_corner, stop, *, samples=None, scope="chinese", logos=None, rows=()):
     primary = dt.read_ocr(832,dense=True)
     secondary = None
+    names = {}
+    # Without a survey of the video, spare the corner where channel names usually are.
+    corner = protect_corner and not logos
 
     def detect(index, frame):
         nonlocal secondary
@@ -106,13 +360,17 @@ def _reader(protect_corner, stop, *, samples=None, scope="chinese"):
         for engine in engines:
             dt.check_stop(stop)
             readings = engine(frame)
-            for i in sorted(wanted(readings,frame.shape,scope)[0]):
+            if protect_corner and logos:
+                readings = _without_logos(readings,logos)
+            elif corner:
+                readings = _split_logo(readings,names,frame.shape)
+            for i in sorted(wanted(readings,frame.shape,scope,rows)[0]):
                 text,q = readings[i]
                 if not cv2.isContourConvex(q):
                     continue
                 if cv2.contourArea(q) < max(10,120*w*h/(1920*1080)):
                     continue
-                if protect_corner and dt.logo_corner(q,frame.shape):
+                if corner and dt.logo_corner(q,frame.shape):
                     continue
                 if not any(_overlap(q,p) for _,p in found):
                     found.append((text,q))
@@ -217,7 +475,34 @@ def _scan(frames,detect,offset,count,stop,update):
 
     cuts = set()
     found = dt.scan_motion(frames,read,6,stop,update,count,repair,cuts=cuts)
-    return dt.settle_static(_close_gaps(_bridge_same_text(found,cuts),cuts))
+    return dt.settle_static(_complete(_close_gaps(_bridge_same_text(found,cuts),cuts),cuts))
+
+
+def _complete(tracks,cuts):
+    """A moving line read without some letters takes the box of the full reading next to it."""
+    for p in tracks:
+        if len(p.text) < 2 or p.corrections:
+            continue
+        for t in tracks:
+            if t is p or p.text==t.text or p.text not in t.text:
+                continue
+            at,to = (p.end,t.start) if t.start>p.end else (p.start,t.end) if t.end<p.start else (None,None)
+            if at is None or abs(at-to)>2 or any(k in cuts for k in range(min(at,to)+1,max(at,to)+1)):
+                continue
+            old,full = p.quad(at),t.quad(to)
+            (w,h),(fw,fh) = dt._dimensions(old),dt._dimensions(full)
+            if not _overlap(old,full) or not 0.7*h <= fh <= 1.6*h or not w < fw <= 2.2*w:
+                continue
+            samples = {}
+            for k in range(p.start,p.end+1):
+                move,_ = cv2.estimateAffinePartial2D(old,p.quad(k))
+                if move is None:
+                    break
+                samples[k] = cv2.transform(full[None],move)[0].astype(np.float32)
+            else:
+                p.samples,p.keys = samples,sorted(samples)
+            break
+    return tracks
 
 
 def _close_gaps(tracks,cuts,limit=6):
@@ -338,7 +623,7 @@ def _style_tracks(tracks,shape,samples):
             t.outline = False
 
 
-def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_corner=True,overlay=False,stabilize=False,quality="compact",scope="chinese"):
+def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_corner=True,overlay=False,stabilize=False,quality="compact",scope="chinese",careful=False):
     """Translate before loading LaMa. An incomplete translation never replaces the destination."""
     dt.check_stop(stop)
     if Path(draft).exists() or Path(draft).resolve()==Path(destination).resolve():
@@ -355,9 +640,13 @@ def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_co
             def update(n,count):
                 progress(n//3,f"Đang tìm chữ {n}/{total} · {count} cụm")
             samples = {}
-            found = _scan(jobs.frames(cap,stop),_reader(protect_corner,stop,samples=samples,scope=scope),0,total,stop,update)
+            logos,rows = survey(source,stop,protect_corner,scope)
+            found = _scan(jobs.frames(cap,stop),_reader(protect_corner,stop,samples=samples,scope=scope,logos=logos,rows=rows),0,total,stop,update)
             detected = list(_new_tracks(found,0,result,stop))
             _flag_uncertain(detected)
+            if scope=="subtitle" and not rows:
+                _keep_moving_signs(detected)
+            _keep_body_text(detected,first.shape)
             mark_companions(detected)
             _style_tracks(detected,first.shape,samples)
             result.extend(detected)
@@ -386,11 +675,11 @@ def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_co
             raise ValueError(f"Còn {count} dòng chưa dịch được. Mở bản nháp để bổ sung trước khi xuất.")
     dt.check_stop(stop)
     jobs.export(source,destination,result,mode,stop,
-                lambda n,msg:progress((total+n)//2,msg),stabilize=stabilize)
+                lambda n,msg:progress((total+n)//2,msg),stabilize=stabilize,careful=careful)
     return str(destination),str(draft),result
 
 
-def run(source, destination, tracks, stop, progress, *, protect_corner=True, batch_size=600, draft=None, quality="compact", scope="chinese"):
+def run(source, destination, tracks, stop, progress, *, protect_corner=True, batch_size=600, draft=None, quality="compact", scope="chinese", careful=False):
     """Retain existing decisions and use translated geometry as erase-only anchors."""
     dt.check_stop(stop)
     path = Path(destination)
@@ -402,7 +691,8 @@ def run(source, destination, tracks, stop, progress, *, protect_corner=True, bat
         if anchor.action=="replace":
             anchor.action="erase"
     result = list(anchors)
-    total = jobs.read_frame(source,0)[2]
+    opening,_,total = jobs.read_frame(source,0)
+    shape = opening.shape
     furthest,notify = 0,progress
 
     def progress(n,msg):
@@ -412,7 +702,9 @@ def run(source, destination, tracks, stop, progress, *, protect_corner=True, bat
         notify(furthest,msg)
 
     def groups():
-        detect = _reader(protect_corner,stop,scope=scope)
+        progress(0,"Đang tìm vị trí logo")
+        logos,rows = survey(source,stop,protect_corner,scope)
+        detect = _reader(protect_corner,stop,scope=scope,logos=logos,rows=rows)
         with jobs.video(source) as cap:
             stream = jobs.frames(cap,stop)
             for start in range(0,total,batch_size):
@@ -426,6 +718,9 @@ def run(source, destination, tracks, stop, progress, *, protect_corner=True, bat
                 detected = _scan(islice(stream,length),detect,start,length,stop,update)
                 additions = list(_new_tracks(detected,start,existing,stop))
                 _flag_uncertain(additions)
+                if scope=="subtitle" and not rows:
+                    _keep_moving_signs(additions)
+                _keep_body_text(additions,shape)
                 mark_companions(additions)
                 result.extend(additions)
                 dt.check_stop(stop)
@@ -446,7 +741,7 @@ def run(source, destination, tracks, stop, progress, *, protect_corner=True, bat
 
     batches = groups()
     try:
-        jobs.export(source,path,[],quality,stop,report,batches=batches)
+        jobs.export(source,path,[],quality,stop,report,batches=batches,careful=careful)
     finally:
         batches.close()
     return str(path),str(draft),sorted(result,key=lambda t:t.start)

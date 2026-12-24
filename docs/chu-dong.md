@@ -82,4 +82,36 @@ Nếu nền đã sạch hoặc có hiệu ứng nhấp nháy cố ý, để tùy
 
 Trước khi lấy nền từ khung khác, ứng dụng xét riêng từng đoạn chữ. Nếu nét chữ ở khung đó vẫn y nguyên thì chỗ đó được giao cho mô hình, vì bước nhận diện có thể đã bỏ sót. Khung cuối của mỗi cảnh luôn được đọc chữ. Chữ mờ dần được xóa cả trong những khung mà bước nhận diện chưa đọc ra, tối đa 6 khung mỗi đầu.
 
+Với chữ do máy nhận diện, ứng dụng chỉ xóa nét chữ và viền chữ, không xóa cả khung. Nhờ vậy mép biển hiệu, khuôn mặt hoặc khung cửa nằm giữa các chữ được giữ nguyên. Chữ đen hoặc trắng trên biển màu rực còn được tách theo màu mực để giữ viền màu của biển. Khi chữ quá mờ, bị che hoặc nằm trên nét gạch cùng độ sáng, ứng dụng quay về xóa cả khung. Khung do bạn tự khoanh hoặc đã chỉnh tay luôn được xóa toàn bộ.
+
+Đường viền khung, mép cờ và đốm nền chạy qua khung chữ được giữ lại. Chữ khác màu trong cùng một dòng vẫn được xóa. Chữ trong suốt đổi màu theo nền phía sau cũng được bổ sung khi bước tách nét bỏ trống cả chữ. Nếu tên kênh ở góc bị nhận diện dính vào dòng chữ bên cạnh, ứng dụng tách tên kênh ra khi mục Bỏ qua góc trên trái đang bật và tên đó đã được đọc riêng ở khung trước. Hình nhỏ nằm cùng dòng với chữ, chẳng hạn ngôi sao hoặc phong bì, vẫn có thể bị xóa. Khi đó, bật **Giữ chi tiết kỹ** hoặc dùng vùng bảo vệ. Chữ li ti trên trang báo mà bộ nhận diện đọc mỗi lần một khác được tự đặt Giữ, vì xóa sẽ làm nhòe cả trang. Muốn xóa, đổi dòng đó sang Xóa.
+
 Chữ lớn trên vật xoay hoặc phóng nhanh, chẳng hạn tờ giấy kín chữ, vẫn có thể để lại vệt lem. Khi đó, đặt các dòng ấy thành **Giữ**, hoặc chọn **Chỉ phụ đề phía dưới**.
+
+## Tự tìm tên kênh
+
+Khi mục **Bỏ qua góc trên trái** đang bật và video dài từ 20 giây, ứng dụng xem trước 12 khung trải đều cả video. Tên kênh hiện ở cùng một chỗ gần mép trong nhiều khung được giữ lại, dù nằm ở góc nào. Chữ khác xuất hiện ở góc trên trái khi đó vẫn được xóa. Nếu không tìm thấy tên kênh, ứng dụng bỏ qua góc trên trái như trước. Tắt mục này nếu muốn xóa cả tên kênh.
+
+## Giữ chi tiết kỹ
+
+Mục này mặc định tắt. Khi bật, ứng dụng dùng thêm một mô hình tách nét chữ để thu hẹp vùng xóa quanh từng nét. Nhờ vậy ngôi sao, hình vẽ nhỏ và viền biển hiệu nằm sát chữ được giữ lại nhiều hơn. Chỗ nào mô hình không đọc rõ chữ thì giữ nguyên vùng xóa thường. Khung tự khoanh hoặc đã chỉnh tay vẫn được xóa toàn bộ.
+
+Mỗi dòng chữ cần thêm khoảng nửa giây. Dòng đứng yên hoặc trôi đều dùng lại kết quả trong tối đa 12 khung. Nếu thiếu bộ nhớ đồ họa, dòng đó dùng cách tách thường và thanh tiến độ ghi số lượt. Hình cùng màu và cùng độ dày với nét chữ, chẳng hạn tia sét, vẫn có thể bị xóa. Huy hiệu nằm sát đầu dòng, chỉ lấn một phần vào khung chữ, được giữ lại.
+
+Mục này cần GPU NVIDIA và tệp `src/ai_engines/models/hi-sam/tach-net.safetensors` nặng 203 MB. Tệp không nằm trong kho mã. Lệnh `python -m scripts.tao_mo_hinh_tach_net thu_muc` tạo tệp này từ hai tệp gốc, địa chỉ tải ghi ở đầu tệp lệnh. Mô hình rút gọn từ Hi-SAM, giấy phép Apache 2.0.
+
+## Tự tìm hàng phụ đề
+
+Khi chọn **Chỉ phụ đề phía dưới** và video dài từ 20 giây, ứng dụng xem trước 24 khung trải đều cả video để tìm hàng phụ đề. Đó là hàng ở phần dưới, canh giữa, có chữ khác nhau ở ít nhất 4 khung. Khi tìm thấy, ứng dụng chỉ xử lý chữ nằm đúng hàng và đúng cỡ đó, kèm dòng bị xuống hàng ngay cạnh. Trang chữ, biển hiệu và tiêu đề ở phần dưới được giữ lại.
+
+Nếu phụ đề của video không có vị trí cố định, ứng dụng xét chữ nằm ngang ở phần dưới như trước. Khi đó, dòng trôi theo cảnh quá một chiều cao chữ được tự đặt **Giữ** vì là chữ in trên vật. Bảng thông báo đứng yên ở phần dưới vẫn có thể bị coi là phụ đề. Phụ đề canh trái hoặc nằm phía trên không thuộc cách tự tìm này.
+
+## Chấm điểm sau mỗi lần sửa
+
+Lệnh `python -m scripts.cham_diem_xoa_chu` vẽ mười kiểu chữ khó lên nền đã biết rồi đo hai số: phần nét chữ còn sót và phần nền bị xóa nhầm. Thêm `--nen` cùng một thư mục ảnh không có chữ để chấm trên nền thật, và `--anh` để lưu ảnh xem vùng xóa. Hãy chạy trước và sau khi sửa bước tách nét. Tệp `test/test_cham_diem_xoa_chu.py` báo lỗi khi điểm tụt quá giới hạn. Bộ này chỉ chấm vùng xóa, không chấm chất lượng nền được vẽ lại.
+
+## Đọc chữ bằng GPU
+
+Phần đọc chữ dùng PP-OCRv6 qua `src/ai_engines/text_reader.py` và luôn ưu tiên GPU. Khi card còn dưới 1500 MB trống hoặc báo hết bộ nhớ, ứng dụng tạm đọc bằng CPU với bản nhỏ, rồi thử lại GPU sau 20 giây. Trước mỗi lượt vẽ nền, bộ đọc trả lại bộ nhớ đồ họa cho ProPainter.
+
+Trên GPU, bản medium đọc nội dung chữ. Lượt quét chính tìm vùng chữ bằng bản nhỏ, vì bản medium bỏ sót biển nghiêng và chữ rất lớn trong các đoạn thử. Hai tệp `det_medium.onnx` và `rec_medium.onnx` đặt trong `src/ai_engines/models/pp-ocrv6`, lấy từ kho RapidAI/RapidOCR trên ModelScope, bản v3.9.1. Thiếu tệp thì ứng dụng dùng bản nhỏ đi kèm thư viện.

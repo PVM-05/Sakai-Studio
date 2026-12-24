@@ -137,3 +137,29 @@ def test_video_painter_masks_lettering_that_is_only_blocked():
     out.extend(background.flush())
     assert seen == [255]*6
     assert all(np.array_equal(f, frame) for i, f in out if i >= 3)
+
+
+def test_object_passing_over_the_text_is_hidden_from_the_video_model():
+    """Con dấu đỏ đè lên chữ ở vài khung không được làm mẫu màu cho các khung còn lại."""
+    page = np.full((H, W, 3), 190, np.uint8)
+    text, hole = lettered(page, 60, 90)
+    stamped, free = text.copy(), hole.copy()
+    stamped[20:150, 40:130], free[20:150, 40:130] = (20, 20, 220), 0
+    seen = []
+
+    def inpaint(images, masks):
+        seen.extend(zip(images, masks))
+        return [np.full_like(image, 190) for image in images]
+
+    items = [(text, hole)]*6 + [(stamped, free)]*3 + [(text, hole)]*6
+    result, _ = restore(items, VideoPainter(inpaint, chunk=32, margin=4))
+    assert len(seen) == 15
+    for image, mask in seen[6:9]:
+        red = image[..., 2].astype(int)-image[..., 0] > 100
+        ys, xs = np.nonzero(red & (mask == 0))
+        top, left = np.nonzero(seen[0][1])[0].min(), np.nonzero(seen[0][1])[1].min()
+        bottom = np.nonzero(seen[0][1])[0].max()
+        inner = (ys > top+4) & (ys < bottom-4) & (xs > left+4)
+        assert red.any() and not inner.any()
+    # Con dấu vẫn nguyên vẹn trong video xuất ra.
+    assert all((frame[25:145, 45:125] == (20, 20, 220)).all() for frame in result[6:9])

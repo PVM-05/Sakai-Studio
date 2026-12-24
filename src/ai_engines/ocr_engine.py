@@ -353,43 +353,14 @@ class VideoOcrEngine:
             except Exception as e:
                 logger.error(f"Lỗi khởi tạo PaddleX: {e}. Đang chuyển sang RapidOCR.")
         
-        # Fallback hoặc chọn RapidOCR (tôn trọng cấu hình hardwareAcceleration)
+        # Dự phòng hoặc chọn RapidOCR: tự dùng GPU, chỉ chuyển sang CPU khi hết bộ nhớ đồ họa
         try:
-            import onnxruntime as ort
-            available_providers = ort.get_available_providers()
-            hw_on = bool(config.hardwareAcceleration.value)
-            use_cuda = hw_on and ("CUDAExecutionProvider" in available_providers)
-            use_tensorrt = hw_on and ("TensorrtExecutionProvider" in available_providers)
-            
-            params = {}
-            if use_tensorrt:
-                params["EngineConfig.onnxruntime.use_tensorrt"] = True
-                params["EngineConfig.onnxruntime.use_cuda"] = True
-                params["EngineConfig.onnxruntime.cuda_ep_cfg.device_id"] = 0
-                logger.info("Main OCR khởi tạo với RapidOCR (TensorRT)")
-            elif use_cuda:
-                params["EngineConfig.onnxruntime.use_cuda"] = True
-                params["EngineConfig.onnxruntime.cuda_ep_cfg.device_id"] = 0
-                logger.info("Main OCR khởi tạo với RapidOCR (CUDA)")
+            import rapidocr  # noqa: F401
         except ImportError:
-            params = {}
-            
-        try:
-            from rapidocr import RapidOCR
-            try:
-                return RapidOCR(params=params) if params else RapidOCR()
-            except Exception:
-                return RapidOCR()
-        except ImportError:
-            try:
-                from rapidocr_onnxruntime import RapidOCR
-                try:
-                    return RapidOCR(det_use_cuda=bool(params.get("EngineConfig.onnxruntime.use_cuda", False)))
-                except Exception:
-                    return RapidOCR()
-            except ImportError:
-                logger.warning("RapidOCR không khả dụng. OCR sẽ bị bỏ qua.")
-                return None
+            logger.warning("RapidOCR không khả dụng. OCR sẽ bị bỏ qua.")
+            return None
+        from src.ai_engines.text_reader import TextReader
+        return TextReader()
 
     def _get_sample_step(self, fps: float) -> int:
         """Tính bước nhảy mẫu theo chế độ OCR."""
@@ -545,6 +516,12 @@ class VideoOcrEngine:
                             
             return " ".join(lines).strip()
         except Exception as e:
+            from src.ai_engines.text_reader import TextReader, out_of_memory
+            if out_of_memory(e) and not isinstance(ocr, TextReader):
+                if getattr(self, "_spare_reader", None) is None:
+                    logger.warning("Hết bộ nhớ đồ họa khi đọc phụ đề, chuyển sang bộ đọc dự phòng.")
+                    self._spare_reader = TextReader()
+                return self._ocr_single_frame(self._spare_reader, crop)
             logger.debug(f"OCR frame error: {e}")
         return ""
 

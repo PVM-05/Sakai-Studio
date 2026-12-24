@@ -213,7 +213,7 @@ def test_compact_lama_preserves_source_resolution_and_unselected_pixels():
             assert image.size<=320*224*3
             return np.zeros_like(image)
     original = scene()
-    result = dt.render(original,[dt.Track("中国",{0:box()},action="erase")],0,CompactLama(Stub()))
+    result = dt.render(original,[dt.Track("",{0:box()},action="erase")],0,CompactLama(Stub()))
     assert original.shape==result.shape and not result[30:54,30:100].any()
     assert np.array_equal(original[:,135:],result[:,135:])
 
@@ -287,8 +287,8 @@ def test_auto_ui_runs_without_manual_scan(monkeypatch,tmp_path):
     dest = tmp_path/"out.mp4"
     monkeypatch.setattr(ui.torch.cuda,"is_available",lambda:False)
     expected = "compact"
-    def run(path,output,tracks,stop,report,*,protect_corner,draft,quality,scope):
-        assert quality==expected
+    def run(path,output,tracks,stop,report,*,protect_corner,draft,quality,scope,careful):
+        assert quality==expected and careful is False
         assert not tracks and protect_corner and draft.parent==tmp_path
         return output,str(draft),[dt.Track("中国",{0:box()},action="erase")]
     monkeypatch.setattr(ui.auto,"run",run)
@@ -367,7 +367,7 @@ def test_localize_translates_missing_only_and_preserves_input(tmp_path,monkeypat
     def translate(texts,*args):
         assert texts==["中国"]
         return {"中国":"Trung Quốc"}
-    def export(src,path,rows,mode,*args,stabilize=False):
+    def export(src,path,rows,mode,*args,stabilize=False,careful=False):
         assert mode=="overlay"
         assert [t.action for t in rows]==["replace","replace","keep","replace"]
         assert [t.vi for t in rows]==["Giá sốc","Trung Quốc","","Trung Quốc"]
@@ -689,3 +689,305 @@ def test_static_line_read_without_its_last_letters_takes_the_full_box():
     dt.settle_static([short,full,other])
     assert short.quad(3)[1,0]==180 and short.end==5
     assert other.quad(10)[0,1]==69
+
+
+def _printed_sign():
+    """Dark street, a yellow sign with a red rim, and outlined black letters close to that rim."""
+    image = np.full((200,420,3),(45,40,38),np.uint8)
+    sign = np.int32([[[70,62],[120,60],[150,40],[190,58],[230,38],[262,58],[320,52],[304,90],
+                      [335,110],[304,125],[330,180],[70,180]]])
+    cv2.fillPoly(image,sign,(40,200,225))
+    cv2.polylines(image,sign,True,(40,40,200),6,cv2.LINE_AA)
+    rim = np.zeros(image.shape[:2],np.uint8)
+    cv2.polylines(rim,sign,True,255,6)
+    ink = np.zeros(image.shape[:2],np.uint8)
+    for x in (110,175,240):
+        cv2.rectangle(ink,(x,72),(x+44,130),255,8)
+        cv2.line(ink,(x+22,72),(x+22,130),255,8)
+        cv2.line(ink,(x,100),(x+44,100),255,8)
+    outlined = cv2.dilate(ink,np.ones((7,7),np.uint8)) > 0
+    image[outlined] = 235
+    image[ink>0] = 25
+    q = np.float32([[90,45],[310,45],[310,150],[90,150]])
+    box = np.zeros(image.shape[:2],np.uint8)
+    cv2.fillConvexPoly(box,q.astype(np.int32),1)
+    return image,outlined,(rim>0)&(box>0)&~outlined,q
+
+
+def test_removing_letters_keeps_the_rim_of_the_sign_behind_them():
+    image,letters,rim,q = _printed_sign()
+    hole,blocked = dt.removal_mask(image.shape,[dt.Track("惊爆价",{0:q},action="erase")],0,image)
+    assert hole[letters].all() and blocked[hole>0].all()
+    assert (hole[rim]>0).mean() < 0.25
+
+
+def test_box_drawn_or_corrected_by_hand_is_erased_whole():
+    image,_,_,q = _printed_sign()
+    drawn = dt.Track("",{0:q},action="erase")
+    fixed = dt.Track("惊爆价",{0:q},action="erase",corrections={0:q})
+    for t in (drawn,fixed):
+        assert np.array_equal(dt.removal_mask(image.shape,[t],0,image)[0],
+                              dt.removal_mask(image.shape,[t],0)[0])
+
+
+def test_faint_lettering_falls_back_to_the_whole_box():
+    flat = np.full((90,160,3),60,np.uint8)
+    cv2.putText(flat,"ABC",(28,54),0,1,(63,63,63),3)
+    assert dt.lettering(flat,box()) is None
+    t = dt.Track("中国",{0:box()},action="erase")
+    assert np.array_equal(dt.removal_mask(flat.shape,[t],0,flat)[0],dt.removal_mask(flat.shape,[t],0)[0])
+
+
+def test_line_missing_letters_takes_the_box_of_the_full_reading():
+    from src.core import dynamic_text_auto as auto
+    def pair(text):
+        short = dt.Track("惊爆",{k:box(k) for k in range(5)},action="erase")
+        full = dt.Track(text,{k:box(k)+np.float32([[0,0],[40,0],[40,0],[0,0]]) for k in range(5,9)},action="erase")
+        return short,full
+    short,full = pair("惊爆价")
+    right = short.quad(2)[1,0]
+    auto._complete([short,full],set())
+    assert short.quad(2)[1,0] > right+30 and (short.start,short.end)==(0,4)
+    for text,cuts in (("惊爆价",{5}),("你好吗",set())):
+        short,full = pair(text)
+        auto._complete([short,full],cuts)
+        assert short.quad(2)[1,0]==right
+
+
+def test_single_glyph_split_from_its_line_is_erased_with_it():
+    from src.core import dynamic_text_auto as auto
+    line = dt.Track("惊爆",{0:np.float32([[20,20],[100,20],[100,60],[20,60]])})
+    beside = np.float32([[104,22],[140,22],[140,58],[104,58]])
+    assert auto._beside(beside,line.quad(0))
+    assert not auto._beside(beside+[120,0],line.quad(0))
+    assert not auto._beside(beside+[0,60],line.quad(0))
+
+
+def test_narrow_slivers_between_erased_lines_are_closed():
+    mask = np.zeros((60,120),np.uint8)
+    mask[5:25,10:110] = mask[29:50,10:110] = 255
+    closed = dt._close_slivers(mask)
+    assert closed[5:50,15:105].all() and not closed[:5].any() and not closed[50:].any()
+
+
+def _line_of_glyphs(image, colours, left=40, top=50, step=50):
+    """Blocky glyphs 40 px tall, one colour each. Returns their mask and the text box."""
+    ink = np.zeros(image.shape[:2],np.uint8)
+    for n,colour in enumerate(colours):
+        x = left+n*step
+        one = np.zeros_like(ink)
+        cv2.rectangle(one,(x,top),(x+34,top+38),255,5)
+        cv2.line(one,(x+17,top),(x+17,top+38),255,5)
+        cv2.line(one,(x,top+19),(x+34,top+19),255,5)
+        image[one>0] = colour
+        ink |= one
+    right = left+len(colours)*step-step+42
+    return ink>0,np.float32([[left-8,top-8],[right,top-8],[right,top+46],[left-8,top+46]])
+
+
+def test_frame_line_next_to_the_text_is_not_erased():
+    image = np.full((150,320,3),190,np.uint8)
+    cv2.rectangle(image,(12,45),(300,130),(30,30,30),4)
+    frame_line = np.zeros(image.shape[:2],np.uint8)
+    cv2.rectangle(frame_line,(12,45),(300,130),255,4)
+    ink,q = _line_of_glyphs(image,[(25,25,25)]*4,top=68,step=62)
+    q[:2,1] -= 18
+    hole,_ = dt.removal_mask(image.shape,[dt.Track("我的奋斗",{0:q},action="erase")],0,image)
+    whole,_ = dt.removal_mask(image.shape,[dt.Track("我的奋斗",{0:q},action="erase")],0)
+    assert hole[ink].all()
+    assert whole[frame_line>0].any() and np.count_nonzero(hole[frame_line>0]) < 0.3*np.count_nonzero(whole[frame_line>0])
+
+
+@pytest.mark.parametrize("ground,colours",[
+    ((25,30,28),[(30,20,235)]*2+[(250,250,250)]*4),
+    ((150,150,150),[(245,245,245)]*4+[(25,25,25)]*2),
+])
+def test_letters_of_a_second_colour_on_the_same_line_are_erased(ground,colours):
+    image = np.full((150,360,3),ground,np.uint8)
+    ink,q = _line_of_glyphs(image,colours)
+    hole,_ = dt.removal_mask(image.shape,[dt.Track("巴巴罗萨计划",{0:q},action="erase")],0,image)
+    assert (hole[ink]>0).mean() > 0.97
+
+
+def test_channel_name_joined_to_a_line_is_split_off():
+    from src.core import dynamic_text_auto as auto
+    def row(x,r,y=40):
+        return np.float32([[x,y],[r,y],[r,y+36],[x,y+36]])
+    shape,logos = (1080,1920,3),{}
+    alone = [("果冻骑士刘剑神",row(40,300)),("bilibili",row(310,450))]
+    assert auto._split_logo(alone,logos,shape)==alone
+    name,rest = auto._split_logo([("果冻骑士刘剑神我是你爹",row(40,900))],logos,shape)
+    assert dt.logo_corner(name[1],shape) and not dt.logo_corner(rest[1],shape)
+    assert rest[0]=="我是你爹" and abs(rest[1][0,0]-450)<=2 and rest[1][1,0]==900
+    below = [("果冻骑士刘剑神我是你爹",row(40,900,600))]
+    assert auto._split_logo(below,logos,shape)==below
+
+
+def _row(x0,x1,y=60,h=40):
+    return np.float32([[x0,y],[x1,y],[x1,y+h],[x0,y+h]])
+
+
+def test_channel_name_is_found_in_any_corner_and_scene_text_is_not():
+    from src.core import dynamic_text_auto as auto
+    titles = ["考研失败","三年之后","回到柏林","餐厅开业","大年初一","最后一天"]*2
+    shape = (1080,1920,3)
+    readings = []
+    for k in range(12):
+        frame = [(f"第{k}句台词不同",_row(700,1200,950)),(titles[k],_row(60,400))]
+        if k%3 == 0:
+            frame += [("摸鱼佬临风",_row(1550,1710)),("bilibili",_row(1730,1880))]
+        elif k%3 == 1:
+            frame += [("摸鱼佬临风 bilibili",_row(1550,1880))]
+        readings.append(frame)
+    logos = auto.locate_logos(readings,shape)
+    assert logos and all(left > 1500 for left,*_ in logos)
+    kept = auto._without_logos([("摸鱼佬临风",_row(1550,1710)),("摸鱼佬临风 bilibili",_row(1550,1880)),
+                                ("开场标题",_row(60,400)),("大字标题很长",_row(900,1900,20,200))],logos)
+    assert [t for t,_ in kept]==["开场标题","大字标题很长"]
+
+
+def test_rows_of_a_scan_spare_the_channel_name_on_the_right():
+    from src.core import dynamic_text_auto as auto
+    name = dt.Track("摸鱼佬临风",{0:_row(1550,1710),1199:_row(1550,1710)})
+    title = dt.Track("回到柏林",{100:_row(60,400),160:_row(60,400)})
+    shape = (1080,1920,3)
+    assert auto.choose([name,title],shape,"chinese",True)==[title]
+    assert auto.choose([name,title],shape,"chinese",False)==[name,title]
+
+
+def test_line_joined_to_a_channel_name_loses_only_the_name():
+    from src.core import dynamic_text_auto as auto
+    logos = [(1550.,60.,1880.,100.)]
+    [(text,q)] = auto._without_logos([("今天天气真好呀摸鱼佬临风啊",_row(1160,1880))],logos)
+    assert text.startswith("今天天气") and "临风" not in text and q[:,0].max() <= 1551
+
+
+def _page(rows, reread):
+    """Lines of small print, read again after six frames as the same or as another text."""
+    glyphs = "天地玄黄宇宙洪荒日月盈昃辰宿列张寒来暑往秋收冬藏"
+    tracks = []
+    for n in range(rows):
+        q = np.float32([[100,60+n*50],[500,60+n*50],[500,96+n*50],[100,96+n*50]])
+        text = glyphs[n]+glyphs[n+1]+glyphs[n+2]
+        again = glyphs[n+5]+glyphs[n+6]+glyphs[n+7] if reread else text
+        tracks += [dt.Track(text,{0:q,5:q},action="erase"),dt.Track(again,{7:q,12:q},action="erase")]
+    return tracks
+
+
+def test_fine_print_that_ocr_cannot_read_steadily_is_kept():
+    from src.core import dynamic_text_auto as auto
+    title = dt.Track("我的奋斗",{0:np.float32([[600,100],[1200,100],[1200,300],[600,300]]),12:
+                               np.float32([[600,100],[1200,100],[1200,300],[600,300]])},action="erase")
+    page = _page(14,True)
+    auto._keep_body_text([title,*page],(1080,1920,3))
+    assert title.action=="erase" and {t.action for t in page}=={"keep"}
+    for steady in (_page(14,False),_page(5,True)):
+        auto._keep_body_text(steady,(1080,1920,3))
+        assert {t.action for t in steady}=={"erase"}
+
+
+def test_careful_option_reaches_every_job_and_is_off_by_default(monkeypatch,tmp_path):
+    from PySide6.QtWidgets import QApplication
+    from src.desktop.ui import dynamic_text_interface as ui
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(ui.jobs,"read_frame",lambda *_:(scene(),10,10))
+    monkeypatch.setattr(ui.text_strokes,"problem",lambda:"")
+    seen = []
+    monkeypatch.setattr(ui.jobs,"export",lambda *a,**k:seen.append(k["careful"]))
+    monkeypatch.setattr(ui.auto,"run",lambda *a,**k:seen.append(k["careful"]))
+    monkeypatch.setattr(ui.auto,"localize",lambda *a,**k:seen.append(k["careful"]))
+    monkeypatch.setattr(ui.jobs,"preview",lambda *a:seen.append(a[-1]))
+    w = ui.DynamicTextInterface()
+    try:
+        assert not w.careful.isChecked()
+        w.load_video("test.mp4")
+        assert w.careful.isEnabled()
+        monkeypatch.setattr(w,"_run",lambda task,worker:worker(Event(),lambda *_:None))
+
+        def every_job():
+            for translating,tracks in ((False,[]),(False,[dt.Track("中国",{0:box()},action="erase")]),(True,[])):
+                w.set_translating(translating)
+                w._show_tracks(tracks)
+                w.start(str(tmp_path/"out.mp4"))
+            w._preview()
+        every_job()
+        assert seen==[False]*4
+        w.careful.setChecked(True)
+        every_job()
+        assert seen[4:]==[True]*4
+        w.mode.setCurrentIndex(ui.MODELS.index("overlay"))
+        assert not w._careful() and w.careful.isHidden()
+        w.no_careful = "Thiếu tệp"
+        w.mode.setCurrentIndex(ui.MODELS.index("video"))
+        assert not w._careful() and not w.careful.isEnabled()
+    finally:
+        w.close()
+        app.processEvents()
+
+
+def _talk(k):
+    """One frame of a video with a Chinese caption and its translation in fixed rows."""
+    return [(f"第{k}句台词不同",_row(700,1220,930,60)),(f"Line number {k} here",_row(620,1300,985,50))]
+
+
+def test_subtitle_rows_are_learned_and_spare_pages_and_signs():
+    from src.core import dynamic_text_auto as auto
+    shape = (1080,1920,3)
+    page = [(f"资料页第{k}行文字",_row(560,1500,760+60*k,50)) for k in range(4)]
+    rows = auto.locate_captions([_talk(k) if k%3 else page for k in range(24)],shape)
+    assert len(rows)==2 and abs(rows[0][0]-960/1080)<.01 and abs(rows[1][0]-1010/1080)<.01
+    pick = lambda readings: [readings[i][0] for i in sorted(auto.wanted(readings,shape,"subtitle",rows)[0])]
+    assert pick(_talk(99))==["第99句台词不同","Line number 99 here"]
+    assert pick([("商店招牌大字",_row(500,1300,820,120)),("右边的小字",_row(1250,1500,930,60))])==[]
+    # A wrapped line above, and a translation that OCR split in two.
+    wrapped = [("第一行很长的台词",_row(650,1270,868,60)),*_talk(1)[:1],
+               ("Line num",_row(620,860,985,50)),("ber one here",_row(880,1300,985,50))]
+    assert len(pick(wrapped))==4
+    # Without a habit, the lower middle of the picture counts as before.
+    assert auto.locate_captions([page]*24,shape)==[]
+    assert auto.wanted(_talk(1),shape,"subtitle")[0]=={0,1}
+
+
+def test_scattered_captions_do_not_make_a_row():
+    from src.core import dynamic_text_auto as auto
+    frames = [[(f"第{k}句台词不同",_row(600+20*(k%3),1320,(780,850,910,965)[k%4],50+15*(k%4)))] if k%2 else [] for k in range(12)]
+    assert auto.locate_captions(frames,(1080,1920,3))==[]
+
+
+def test_a_line_that_travels_with_the_scene_is_kept_as_a_sign():
+    from src.core import dynamic_text_auto as auto
+    still = dt.Track("字幕台词",{0:_row(700,1200,950),30:_row(700,1200,950)},action="erase")
+    sign = dt.Track("商店招牌",{0:_row(700,1200,950),30:_row(900,1400,950)},action="erase")
+    auto._keep_moving_signs([still,sign])
+    assert [still.action,sign.action]==["erase","keep"]
+
+
+def test_survey_only_reads_what_the_choices_need(monkeypatch):
+    from src.core import dynamic_text_auto as auto
+    asked = []
+    monkeypatch.setattr(auto,"_look_over",lambda source,stop,count: asked.append(count) or ([_talk(k) for k in range(count)],(1080,1920,3)))
+    assert auto.survey("v",Event(),False,"chinese")==(None,()) and not asked
+    assert auto.survey("v",Event(),True,"chinese")==([],()) and asked==[12]
+    logos,rows = auto.survey("v",Event(),False,"subtitle")
+    assert logos is None and len(rows)==2 and asked==[12,24]
+    monkeypatch.setattr(auto,"_look_over",lambda *_:([],None))
+    assert auto.survey("v",Event(),True,"subtitle")==(None,())
+
+
+def test_channel_name_is_found_when_ocr_spells_it_in_many_ways():
+    from src.core import dynamic_text_auto as auto
+    joined = _row(1520,1902)
+    readings = [[("摸鱼佬临风 bilibili",joined)]]*3+[[("bilibili",_row(1720,1900)),("摸鱼佬临风",_row(1532,1734))]]*4
+    readings += [[("摸鱼佬临风 Lilibili",joined)]]*2+[[]]*3
+    for shift in range(12):
+        assert auto.locate_logos(readings[shift:]+readings[:shift],(1080,1920,3))
+
+
+def test_upright_lines_are_never_turned_over(monkeypatch):
+    import rapidocr
+    from src.ai_engines.text_reader import TextReader
+    seen = []
+    monkeypatch.setattr(rapidocr,"RapidOCR",lambda params:seen.append(params))
+    TextReader()._build(False)
+    TextReader(limit=448)._build(False)
+    assert [p["Global.use_cls"] for p in seen] == [False,False]

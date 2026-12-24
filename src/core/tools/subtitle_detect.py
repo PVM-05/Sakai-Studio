@@ -56,15 +56,12 @@ class _RapidPolygons:
     """Dùng RapidOCR với cùng kiểu kết quả của PaddleX khi máy không có PaddleOCR."""
 
     def __init__(self):
-        from rapidocr_onnxruntime import RapidOCR
-        try:
-            self.engine = RapidOCR(det_use_cuda=bool(config.hardwareAcceleration.value), use_cls=False, use_rec=False)
-        except Exception:
-            self.engine = RapidOCR(use_cls=False, use_rec=False)
+        from src.ai_engines.text_reader import ListReader
+        self.engine = ListReader(recognize=False)
 
     def predict(self, frame):
-        boxes, _ = self.engine(frame, use_det=True, use_cls=False, use_rec=False)
-        return [{"dt_polys": np.asarray(box).tolist()} for box in (boxes if boxes is not None else [])]
+        lines, _ = self.engine(frame)
+        return [{"dt_polys": line[0]} for line in lines or []]
 
 
 class SubtitleDetect:
@@ -206,6 +203,13 @@ class SubtitleDetect:
             err_lower = str(e).lower()
             if isinstance(e, MemoryError) or "unable to allocate" in err_lower or "out of memory" in err_lower:
                 self._release_ocr_memory()
+                if not isinstance(self.text_detector, _RapidPolygons):
+                    # Bộ đọc dự phòng tự chọn GPU hoặc CPU, nên không bỏ sót chữ của khung này.
+                    from src.ai_engines.text_reader import ListReader
+                    if getattr(self, "_spare_reader", None) is None:
+                        self._spare_reader = ListReader(recognize=False)
+                    lines, _ = self._spare_reader(img)
+                    return [np.asarray(line[0], dtype=np.int32) for line in lines or []]
             print(f"[Phát hiện chữ] Lỗi trích xuất đa giác: {e}")
         return polygons
 

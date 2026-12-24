@@ -1,0 +1,129 @@
+"""Bộ đọc chữ PP-OCRv6 dùng chung. Luôn chạy bằng GPU, chỉ dùng CPU khi hết bộ nhớ đồ họa."""
+
+import gc
+import logging
+import time
+import weakref
+from pathlib import Path
+from threading import RLock
+
+logger = logging.getLogger(__name__)
+MODELS = Path(__file__).parent/"models"/"pp-ocrv6"
+# Một bộ đọc giữ khoảng 1,2 GB, gồm cả phần cố định của CUDA.
+NEEDED_MB = 1500
+RETRY_SECONDS = 20
+_alive = weakref.WeakSet()
+
+
+def out_of_memory(exc):
+    text = str(exc).lower()
+    return isinstance(exc, MemoryError) or any(part in text for part in (
+        "out of memory", "failed to allocate", "unable to allocate", "bad allocation", "resourceexhausted",
+        "available memory of"))
+
+
+def free_mb():
+    """Free graphics memory. Zero when the graphics card is off or missing.
+
+    Windows moves what does not fit to system memory instead of failing, so ask before loading.
+    """
+    try:
+        import torch
+        from src.core.config import config
+        if not config.hardwareAcceleration.value or not torch.cuda.is_available():
+            return 0
+        torch.cuda.empty_cache()
+        return torch.cuda.mem_get_info()[0]/2**20
+    except (ImportError, AttributeError, RuntimeError):
+        return 0
+
+
+def rest_all():
+    """Leave the graphics memory to a video model. Every reader comes back by itself on its next call."""
+    for reader in list(_alive):
+        reader.rest()
+
+
+class TextReader:
+    """Call it with a BGR frame to get the RapidOCR result."""
+
+    def __init__(self, *, recognize=True, limit=None):
+        self.recognize, self.limit = recognize, limit
+        self.engine, self.on_gpu, self.retry_at = None, False, 0.
+        self.lock = RLock()
+        _alive.add(self)
+
+    def _build(self, gpu):
+        from rapidocr import RapidOCR
+        # The direction check sometimes turns an upright subtitle over and reads nonsense.
+        params = {"EngineConfig.onnxruntime.intra_op_num_threads": 4,
+                  "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+                  "Global.use_cls": False, "Global.use_rec": self.recognize}
+        if self.limit:
+            params["Det.limit_side_len"] = self.limit
+        if gpu:
+            import onnxruntime
+            from src.ai_engines.onnxruntime_cuda import preload_onnxruntime_cuda_dlls_if_needed
+            preload_onnxruntime_cuda_dlls_if_needed(onnxruntime, ["CUDAExecutionProvider"])
+            cuda = "EngineConfig.onnxruntime.cuda_ep_cfg."
+            # An exhaustive search repeats for every new text size and takes many seconds.
+            params.update({"EngineConfig.onnxruntime.use_cuda": True, cuda+"cudnn_conv_algo_search": "HEURISTIC",
+                           cuda+"arena_extend_strategy": "kSameAsRequested"})
+            # The larger model is too slow for the processor.
+            files = {"Det.model_path": MODELS/"det_medium.onnx", "Rec.model_path": MODELS/"rec_medium.onnx"}
+            if all(path.is_file() for path in files.values()):
+                if self.limit:
+                    # The small detector finds more of the tilted signs and huge letters.
+                    del files["Det.model_path"]
+                params.update({key: str(path) for key,path in files.items()})
+        engine = RapidOCR(params=params)
+        if gpu and "CUDAExecutionProvider" not in engine.text_det.session.session.get_providers():
+            raise RuntimeError("ONNX Runtime không mở được GPU.")
+        return engine
+
+    def _ready(self):
+        if self.engine is not None and (self.on_gpu or time.monotonic() < self.retry_at):
+            return
+        if free_mb() >= NEEDED_MB:
+            self.rest()
+            try:
+                self.engine, self.on_gpu = self._build(True), True
+                return
+            except Exception as exc:
+                self.rest()
+                logger.warning("Không đọc chữ bằng GPU được, tạm dùng CPU: %s", exc)
+        self.retry_at = time.monotonic()+RETRY_SECONDS
+        if self.engine is None:
+            self.engine, self.on_gpu = self._build(False), False
+
+    def rest(self):
+        with self.lock:
+            if self.engine is not None and self.on_gpu:
+                self.engine, self.on_gpu = None, False
+                gc.collect()
+
+    def __call__(self, frame):
+        with self.lock:
+            self._ready()
+            try:
+                return self.engine(frame)
+            except Exception as exc:
+                if not self.on_gpu or not out_of_memory(exc):
+                    raise
+                logger.warning("Hết bộ nhớ đồ họa khi đọc chữ, tạm dùng CPU.")
+            self.rest()
+            self.engine, self.retry_at = self._build(False), time.monotonic()+RETRY_SECONDS
+            return self.engine(frame)
+
+
+class ListReader(TextReader):
+    """The same reader with the older result: a list of box, text and score, and the time taken."""
+
+    def __call__(self, frame):
+        found = super().__call__(frame)
+        if found.boxes is None:
+            return None, None
+        boxes = [box.tolist() for box in found.boxes]
+        if not self.recognize:
+            return [[box] for box in boxes], None
+        return [[box,text,float(score)] for box,text,score in zip(boxes,found.txts,found.scores)], None

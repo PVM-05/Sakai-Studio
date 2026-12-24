@@ -1405,9 +1405,8 @@ class HomeInterface(QWidget):
                 try:
                     if detect_mode_val == SubtitleDetectMode.RAPID_OCR.value:
                         if self._cached_rapid_engine is None:
-                            from rapidocr_onnxruntime import RapidOCR
-                            providers = ['CUDAExecutionProvider', 'CPUExecutionProvider'] if config.hardwareAcceleration.value else ['CPUExecutionProvider']
-                            self._cached_rapid_engine = RapidOCR(providers=providers)
+                            from src.ai_engines.text_reader import ListReader
+                            self._cached_rapid_engine = ListReader()
                         result_rapid, _ = self._cached_rapid_engine(frame)
                         if result_rapid:
                             for line in result_rapid:

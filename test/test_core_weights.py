@@ -47,7 +47,7 @@ def test_unknown_file_is_left_alone(tmp_path):
 
 @pytest.mark.parametrize("mode", ["RAPID_OCR", "PP_OCRv5_SERVER"])
 def test_text_is_found_without_paddle(mode, monkeypatch):
-    pytest.importorskip("rapidocr_onnxruntime")
+    pytest.importorskip("rapidocr")
     from src.core.config import config
     from src.core.tools import subtitle_detect
     from src.core.tools.constant import SubtitleDetectMode
@@ -60,3 +60,25 @@ def test_text_is_found_without_paddle(mode, monkeypatch):
     assert len(polygons) == 1 and polygons[0][:, 1].min() > 140
     xmin, xmax, ymin, ymax = detector._get_coordinates_from_paddle(frame)[0]
     assert xmin < 140 and xmax > 450 and 140 < ymin < ymax < 230
+
+
+def test_running_out_of_memory_reads_the_frame_with_the_spare_reader(monkeypatch):
+    from src.ai_engines import text_reader
+    from src.core.tools import subtitle_detect
+
+    class Full:
+        def predict(self, frame):
+            raise MemoryError("Unable to allocate")
+
+    class Spare:
+        def __init__(self, recognize=True):
+            pass
+
+        def __call__(self, frame):
+            return [[[[1, 1], [9, 1], [9, 5], [1, 5]]]], None
+
+    monkeypatch.setattr(text_reader, "ListReader", Spare)
+    detector = subtitle_detect.SubtitleDetect.__new__(subtitle_detect.SubtitleDetect)
+    detector.__dict__["text_detector"] = Full()
+    polygons = detector._get_polygons_from_ocr(np.zeros((20, 20, 3), np.uint8))
+    assert [p.tolist() for p in polygons] == [[[1, 1], [9, 1], [9, 5], [1, 5]]]

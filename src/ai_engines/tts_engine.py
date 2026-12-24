@@ -1263,14 +1263,28 @@ class TTSEngine:
             self.log("Không phát hiện GPU NVIDIA. Đang nạp OmniVoice trên CPU (float32)...")
 
         try:
-            self.model = OmniVoice.from_pretrained(
-                self.model_name_or_path,
-                device_map=device,
-                dtype=dtype,
-                low_cpu_mem_usage=True,
-                load_asr=self.load_asr,
-                asr_model_name=self.asr_model_name,
-            )
+            def load(device, dtype):
+                return OmniVoice.from_pretrained(
+                    self.model_name_or_path,
+                    device_map=device,
+                    dtype=dtype,
+                    low_cpu_mem_usage=True,
+                    load_asr=self.load_asr,
+                    asr_model_name=self.asr_model_name,
+                )
+
+            from src.ai_engines.text_reader import rest_all
+            rest_all()
+            try:
+                self.model = load(device, dtype)
+            except RuntimeError as exc:
+                if device == "cpu" or "out of memory" not in str(exc).lower():
+                    raise
+                self.log("Hết bộ nhớ đồ họa khi nạp OmniVoice, chuyển sang CPU. Tốc độ sẽ chậm hơn nhiều.")
+                exc.__traceback__ = None
+                gc.collect()
+                torch.cuda.empty_cache()
+                self.model = load("cpu", torch.float32)
             if self.model.sampling_rate:
                 self.sample_rate = int(self.model.sampling_rate)
 
@@ -1290,6 +1304,35 @@ class TTSEngine:
         except Exception as e:
             self.log(f"Lỗi khi tải mô hình OmniVoice: {str(e)}")
             raise e
+
+    def _generate(self, **kwargs):
+        """Tạo giọng bằng GPU. Khi hết bộ nhớ đồ họa, dọn bộ nhớ và thử lại, rồi mới dùng CPU cho câu này."""
+        def full(exc):
+            return "out of memory" in str(exc).lower()
+
+        try:
+            return self.model.generate(**kwargs)
+        except RuntimeError as exc:
+            if not full(exc):
+                raise
+        gc.collect()
+        torch.cuda.empty_cache()
+        try:
+            return self.model.generate(**kwargs)
+        except RuntimeError as exc:
+            if not full(exc) or not hasattr(self.model, "parameters"):
+                raise
+        self.log("Hết bộ nhớ đồ họa, câu này được tạo bằng CPU nên sẽ chậm hơn.")
+        tensors = [*self.model.parameters(), *self.model.buffers()]
+        homes = [(t.device, t.dtype) for t in tensors]
+        try:
+            for t in tensors:
+                t.data = t.data.to("cpu", torch.float32 if t.dtype == torch.float16 else t.dtype)
+            torch.cuda.empty_cache()
+            return self.model.generate(**kwargs)
+        finally:
+            for t, (device, dtype) in zip(tensors, homes):
+                t.data = t.data.to(device, dtype)
 
     def unload_model(self):
         """Giải phóng hoàn toàn bộ nhớ VRAM của mô hình OmniVoice và bộ nhớ đệm giọng nói."""
@@ -1720,7 +1763,7 @@ class TTSEngine:
 
             try:
                 gen_config = self.build_generation_config()
-                res = self.model.generate(
+                res = self._generate(
                     text=target_sample,
                     language=self.language or "vi",
                     instruct=target_ins,
@@ -2771,7 +2814,7 @@ class TTSEngine:
             else:
                 gen_kwargs["instruct"] = "male, young adult, moderate pitch"
 
-        result = self.model.generate(**gen_kwargs)
+        result = self._generate(**gen_kwargs)
 
         if isinstance(result, (list, tuple)) and len(result) > 0:
             first_item = result[0]
@@ -2832,7 +2875,7 @@ class TTSEngine:
         elif self.speed != 1.0:
             kwargs["speed"] = self.speed
 
-        results = self.model.generate(**kwargs)
+        results = self._generate(**kwargs)
         return [np.squeeze(np.asarray(r, dtype=np.float32)) for r in results]
 
     def synthesize_preview(self, text: str, output_path: Optional[str] = None) -> Optional[str]:
