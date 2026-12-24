@@ -168,3 +168,22 @@ def test_object_passing_over_the_text_is_hidden_from_the_video_model():
         assert red.any() and not inner.any()
     # Con dấu vẫn nguyên vẹn trong video xuất ra.
     assert all((frame[25:145, 45:125] == (20, 20, 220)).all() for frame in result[6:9])
+
+
+def test_a_line_that_never_moves_is_given_to_the_painter_without_comparing_frames(monkeypatch):
+    """Khung nào cũng bị chính dòng chữ đó che, nên so khớp chỉ tốn thời gian."""
+    from src.core.tools import moving_background as mb
+    looks = []
+    monkeypatch.setattr(mb._View, "look", lambda self, other: looks.append(other.index))
+    frame, hole = lettered(texture(W), 60, 90)
+    restore([(frame, hole)]*8, FramePainter(lambda image, mask: image))
+    assert not looks
+    moved, other = lettered(texture(W), 60, 20)
+    restore([(frame, hole)]*4+[(moved, other)]*4, FramePainter(lambda image, mask: image))
+    assert looks, "dòng chữ rời đi thì phải thử lấy nền thật"
+
+
+def test_strongest_channel_matches_numpy():
+    from src.core.tools.moving_background import _peak
+    image = np.random.default_rng(1).normal(size=(20, 30, 3)).astype(np.float32)
+    assert np.array_equal(_peak(image), image.max(axis=2))
