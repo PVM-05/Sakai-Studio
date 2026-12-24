@@ -981,3 +981,13 @@ def test_channel_name_is_found_when_ocr_spells_it_in_many_ways():
     readings += [[("摸鱼佬临风 Lilibili",joined)]]*2+[[]]*3
     for shift in range(12):
         assert auto.locate_logos(readings[shift:]+readings[:shift],(1080,1920,3))
+
+
+def test_upright_lines_are_never_turned_over(monkeypatch):
+    import rapidocr
+    from src.core import dynamic_text as dt
+    seen = []
+    monkeypatch.setattr(rapidocr,"RapidOCR",lambda params:seen.append(params))
+    dt.read_ocr(832)
+    dt.read_ocr(832,dense=True)
+    assert [p["Global.use_cls"] for p in seen] == [False,False]
