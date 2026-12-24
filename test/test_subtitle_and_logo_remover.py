@@ -862,6 +862,7 @@ def test_propainter_adaptive_load_resolution_scaling(monkeypatch):
     mock_torch.cuda.is_available.return_value = True
     mock_torch.cuda.mem_get_info.return_value = fake_mem
     monkeypatch.setattr(main_mod, "torch", mock_torch)
+    monkeypatch.setattr(main_mod, "card_free_mb", lambda: None)
 
     remover = GUISubtitleRemover.__new__(GUISubtitleRemover)
     remover.append_output = MagicMock()

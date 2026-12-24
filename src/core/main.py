@@ -38,6 +38,7 @@ try:
 except ImportError:
     LamaInpaint = None
 from src.ai_engines.inpaint.opencv_inpaint import OpenCVInpaint
+from src.ai_engines.text_reader import card_free_mb
 try:
     from src.ai_engines.inpaint.propainter_inpaint import PropainterInpaint
 except ImportError:
@@ -2200,6 +2201,9 @@ class GUISubtitleRemover:
 
         try:
             free_bytes, total_bytes = torch.cuda.mem_get_info()
+            # Trên Windows, torch không thấy phần bộ nhớ của chương trình khác.
+            card = card_free_mb()
+            free_bytes = free_bytes if card is None else min(free_bytes, card * 1024 ** 2)
             free_vram_gb = free_bytes / (1024 ** 3)
             total_vram_gb = total_bytes / (1024 ** 3)
 
@@ -2327,6 +2331,9 @@ class GUISubtitleRemover:
 
         try:
             free_bytes, total_bytes = torch.cuda.mem_get_info()
+            # Trên Windows, torch không thấy phần bộ nhớ của chương trình khác.
+            card = card_free_mb()
+            free_bytes = free_bytes if card is None else min(free_bytes, card * 1024 ** 2)
             free_vram_gb = free_bytes / (1024 ** 3)
             total_vram_gb = total_bytes / (1024 ** 3)
 

@@ -342,7 +342,10 @@ def _without_logos(readings, logos):
 
 
 def _reader(protect_corner, stop, *, samples=None, scope="chinese", logos=None, rows=()):
+    # Large tilted letters are found best at 832 pixels wide, but signs with letters under 10 pixels high are lost.
+    # The wider pass only adds what the first one missed.
     primary = dt.read_ocr(832,dense=True)
+    fine = dt.read_ocr(1152,dense=True,engine=getattr(primary,"engine",None))
     secondary = None
     names = {}
     # Without a survey of the video, spare the corner where channel names usually are.
@@ -351,7 +354,7 @@ def _reader(protect_corner, stop, *, samples=None, scope="chinese", logos=None, 
     def detect(index, frame):
         nonlocal secondary
         found = []
-        engines = [primary]
+        engines = [primary,fine]
         if index % 30 == 0:
             if secondary is None:
                 secondary = dt.read_ocr(832)
