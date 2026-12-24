@@ -57,8 +57,10 @@ def test_text_is_found_without_paddle(mode, monkeypatch):
     cv2.putText(frame, "HELLO SUBTITLE", (120, 200), 0, 1.4, (255, 255, 255), 3)
     detector = subtitle_detect.SubtitleDetect.__new__(subtitle_detect.SubtitleDetect)
     polygons = detector._get_polygons_from_ocr(frame)
-    assert len(polygons) == 1 and polygons[0][:, 1].min() > 140
-    xmin, xmax, ymin, ymax = detector._get_coordinates_from_paddle(frame)[0]
+    # Bản tìm vùng chữ lớn hơn tách hai từ thành hai khung, miễn là cả dòng được phủ.
+    assert len(polygons) in (1, 2) and all(p[:, 1].min() > 140 for p in polygons)
+    found = np.array(detector._get_coordinates_from_paddle(frame))
+    xmin, xmax, ymin, ymax = found[:, 0].min(), found[:, 1].max(), found[:, 2].min(), found[:, 3].max()
     assert xmin < 140 and xmax > 450 and 140 < ymin < ymax < 230
 
 
