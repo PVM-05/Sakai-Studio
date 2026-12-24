@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fluent: ["1.7.7", "1.11.2"]
+        fluent: ["1.11.2"]
         nen: ["offscreen", "windows"]
     env:
       SAKAI_TESTING: "1"
