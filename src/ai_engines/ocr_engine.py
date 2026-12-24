@@ -28,6 +28,8 @@ from difflib import SequenceMatcher
 import cv2
 import numpy as np
 
+from src.core.tools.app_data import data_file
+
 logger = logging.getLogger(__name__)
 
 
@@ -59,31 +61,28 @@ def frame_to_srt_timestamp(frame: int, fps: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}"
 
 
-_TYPO_MAP_CACHE = None
+_TYPO_MAP_CACHE = {}
+_TYPO_MAP_STAMP = None
 
 
 def apply_typo_map(text: str) -> str:
-    """Lọc và thay thế văn bản theo quy tắc trong tệp configs_data/typoMap.json (có bộ nhớ đệm)."""
-    global _TYPO_MAP_CACHE
+    """Thay thế văn bản theo quy tắc trong typoMap.json. Tệp được đọc lại khi người dùng vừa sửa."""
+    global _TYPO_MAP_CACHE, _TYPO_MAP_STAMP
     if not text:
         return ""
-    if _TYPO_MAP_CACHE is None:
-        _base_dir = Path(__file__).parent.parent
-        _root_dir = _base_dir.parent
-        loaded = {}
-        for candidate in (
-            _root_dir / "configs_data" / "typoMap.json",
-            _root_dir / "config" / "typoMap.json",
-            _base_dir / "config" / "typoMap.json",
-        ):
-            if candidate.exists():
-                try:
-                    with open(candidate, "r", encoding="utf-8") as f:
-                        loaded = json.load(f)
-                    break
-                except Exception:
-                    pass
-        _TYPO_MAP_CACHE = loaded if isinstance(loaded, dict) else {}
+    path = data_file("typoMap.json")
+    try:
+        stamp = (str(path), path.stat().st_mtime_ns)
+    except OSError:
+        stamp = None
+    if stamp != _TYPO_MAP_STAMP:
+        _TYPO_MAP_STAMP = stamp
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8-sig")) if stamp else {}
+        except (OSError, ValueError) as exc:
+            logger.warning("Bỏ qua typoMap.json vì không đọc được: %s", exc)
+            loaded = {}
+        _TYPO_MAP_CACHE = {k: v for k, v in loaded.items() if isinstance(v, str)} if isinstance(loaded, dict) else {}
     for k, v in _TYPO_MAP_CACHE.items():
         if k:
             text = text.replace(k, v)

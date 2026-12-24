@@ -7,15 +7,16 @@ Ghi nhớ vị trí thư mục mở gần nhất cho toàn bộ ứng dụng (QF
 from __future__ import annotations
 
 import os
-import json
 import logging
 from pathlib import Path
 from typing import Optional, Tuple, List
 from PySide6.QtWidgets import QFileDialog, QWidget
 
+from src.core.tools.app_data import data_file, read_json, write_json
+
 logger = logging.getLogger(__name__)
 
-MEMORY_FILE = Path(__file__).parent.parent.parent / "config" / "folder_memory.json"
+MEMORY_FILE = data_file("folder_memory.json")
 
 # In-memory cache
 _MEMORY_CACHE: dict[str, str] = {}
@@ -23,19 +24,13 @@ _MEMORY_CACHE: dict[str, str] = {}
 
 def _load_memory():
     global _MEMORY_CACHE
-    if not _MEMORY_CACHE and MEMORY_FILE.exists():
-        try:
-            data = json.loads(MEMORY_FILE.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                _MEMORY_CACHE = data
-        except Exception as e:
-            logger.warning(f"Failed to load folder memory: {e}")
+    if not _MEMORY_CACHE:
+        _MEMORY_CACHE = read_json(MEMORY_FILE)
 
 
 def _save_memory():
     try:
-        MEMORY_FILE.parent.mkdir(parents=True, exist_ok=True)
-        MEMORY_FILE.write_text(json.dumps(_MEMORY_CACHE, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_json(MEMORY_FILE, _MEMORY_CACHE)
     except Exception as e:
         logger.warning(f"Failed to save folder memory: {e}")
 

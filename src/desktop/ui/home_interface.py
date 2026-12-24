@@ -1,7 +1,6 @@
 import os
 import cv2
 import numpy as np
-import json
 from pathlib import Path
 import threading
 import multiprocessing
@@ -20,6 +19,7 @@ from src.desktop.ui.component.video_display_component import VideoDisplayCompone
 from src.desktop.ui.component.task_list_component import TaskListComponent, TaskStatus, TaskOptions
 from src.desktop.ui.icon.my_fluent_icon import MyFluentIcon
 from src.core.config import config, tr
+from src.core.tools.app_data import data_file, read_json, write_json
 from src.core.tools.constant import InpaintMode, SubtitleDetectMode
 from src.core.tools.subtitle_remover_remote_call import SubtitleRemoverRemoteCall
 from src.core.tools.process_manager import ProcessManager
@@ -878,17 +878,11 @@ class HomeInterface(QWidget):
             else:
                 mode_code = 'sttn_auto'
 
-            cfg_file = Path(__file__).resolve().parent.parent / "config" / "auto_pipeline_config.json"
-            cfg_file.parent.mkdir(parents=True, exist_ok=True)
-            data = {}
-            if cfg_file.exists():
-                try:
-                    data = json.loads(cfg_file.read_text(encoding="utf-8"))
-                except Exception:
-                    data = {}
+            cfg_file = data_file("auto_pipeline_config.json")
+            data = read_json(cfg_file)
 
             data["inpaint_mode"] = mode_code
-            cfg_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            write_json(cfg_file, data)
 
             display_names = {
                 "sttn_auto": "STTN xóa thông minh",

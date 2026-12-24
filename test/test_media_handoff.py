@@ -177,7 +177,6 @@ def test_downloaded_media_via_loopback(tmp_path, monkeypatch):
             self.wfile.write(payload)
 
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-    monkeypatch.setattr(dl, "resolve_cookies_file", lambda *a: None)
     with HTTPServer(("127.0.0.1", 0), LocalClip) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

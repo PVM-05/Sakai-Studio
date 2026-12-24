@@ -133,6 +133,7 @@ from src.desktop.ui.component.workflow import RevealButton
 from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ROW_REVIEW, ROW_UNASSIGNED, MoreButton, PageHeader,
                                              set_tone, show_when_enabled, style_step, tone_color)
 from src.core.config import config, app_config, BASE_DIR
+from src.core.tools.app_data import keep_voice_sample
 
 from src.core.tools.folder_memory import FolderMemoryDialog
 from src.core.tools.common_tools import is_video_file
@@ -2984,7 +2985,17 @@ class OmniVoiceInterface(ScrollArea):
 
         if self.current_ref_audio_path and os.path.exists(self.current_ref_audio_path):
 
-            self.lbl_ref_status.setText(f"Tệp giọng mẫu hiện tại: {self.current_ref_audio_path}")
+            self.current_ref_audio_path = keep_voice_sample(self.current_ref_audio_path)
+
+            if self.current_ref_audio_path != config.mmoTTSRefAudioPath.value:
+
+                config.set(config.mmoTTSRefAudioPath, self.current_ref_audio_path)
+
+            self.lbl_ref_status.setText(f"Giọng mẫu hiện tại: {os.path.basename(self.current_ref_audio_path)}")
+
+        elif self.current_ref_audio_path:
+
+            self.lbl_ref_status.setText(f"Không còn tệp giọng mẫu {os.path.basename(self.current_ref_audio_path)}. Hãy chọn lại.")
 
         self.edit_ref_text.setText(str(config.mmoTTSRefText.value or ""))
 
@@ -3072,6 +3083,7 @@ class OmniVoiceInterface(ScrollArea):
 
         config.set(config.mmoTTSAutoExtractRef, self.chk_auto_extract_video.isChecked())
 
+        self.current_ref_audio_path = keep_voice_sample(self.current_ref_audio_path)
         config.set(config.mmoTTSRefAudioPath, self.current_ref_audio_path)
 
         config.set(config.mmoTTSRefText, self.edit_ref_text.text().strip())
@@ -6019,7 +6031,7 @@ class OmniVoiceInterface(ScrollArea):
 
             self.current_ref_audio_path = filepath
 
-            self.lbl_ref_status.setText(f"Tệp giọng mẫu hiện tại: {filepath}")
+            self.lbl_ref_status.setText(f"Giọng mẫu hiện tại: {os.path.basename(filepath)}")
 
             self._save_ui_to_config()
 

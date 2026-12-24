@@ -27,6 +27,7 @@ from qfluentwidgets import (
     InfoBar,
 )
 from src.core.config import config, tr
+from src.core.tools.app_data import keep_voice_sample
 from src.ai_engines.tts_engine import TTSEngine
 from src.desktop.ui.component.design import PAGE_MARGINS, PageHeader, fit_setting_cards
 
@@ -319,7 +320,7 @@ class MMOSettingInterface(ScrollArea):
             "Chọn tệp giọng mẫu",
             FluentIcon.MUSIC,
             "Tệp âm thanh hoặc đặc trưng giọng mẫu",
-            ref_path if ref_path else "Chọn tệp âm thanh 3 đến 10 giây hoặc tệp đặc trưng giọng đã lưu để nhân bản.",
+            os.path.basename(ref_path) if ref_path else "Chọn tệp âm thanh 3 đến 10 giây hoặc tệp đặc trưng giọng đã lưu để nhân bản.",
             parent=self.cloneGroup,
         )
         self.refAudioCard.clicked.connect(self._choose_ref_audio)
@@ -501,8 +502,8 @@ class MMOSettingInterface(ScrollArea):
             "Tệp Giọng Mẫu (*.wav *.mp3 *.m4a *.flac *.ogg *.pt);;Tất cả tệp (*.*)",
         )
         if file_path:
-            config.set(config.mmoTTSRefAudioPath, file_path)
-            self.refAudioCard.setContent(file_path)
+            config.set(config.mmoTTSRefAudioPath, keep_voice_sample(file_path))
+            self.refAudioCard.setContent(os.path.basename(file_path))
             InfoBar.success("Đã chọn giọng mẫu", os.path.basename(file_path), parent=self, duration=2500)
 
     def _save_voice_prompt_dialog(self):

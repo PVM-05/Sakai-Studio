@@ -36,4 +36,4 @@ jobs:
 
       - name: Chạy bộ kiểm thử tự động không cần GPU
         run: |
-          python -m pytest test/test_background_stability.py test/test_auto_pipeline_reliability.py test/test_omnivoice_improvements.py test/test_omnivoice_pipeline.py test/test_srt_translator.py test/test_subtitle_and_logo_remover.py test_home_interface.py -v --timeout=90 --durations=10
+          python -m pytest test/test_du_lieu_ung_dung.py test/test_background_stability.py test/test_auto_pipeline_reliability.py test/test_omnivoice_improvements.py test/test_omnivoice_pipeline.py test/test_srt_translator.py test/test_subtitle_and_logo_remover.py test_home_interface.py -v --timeout=90 --durations=10

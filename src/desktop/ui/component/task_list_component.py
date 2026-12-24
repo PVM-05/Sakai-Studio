@@ -16,6 +16,7 @@ import subprocess
 
 from src.desktop.ui.component.design import set_tone, tone_color
 from src.core.config import config, tr
+from src.core.tools.app_data import data_file, reachable_dir
 from src.core.tools.common_tools import is_image_file, is_video_file
 
 @unique
@@ -52,7 +53,8 @@ class Task:
         """获取输出路径"""
         if self._output_path is not None:
             return self._output_path
-        save_directory = os.path.dirname(self.path) if not config.saveDirectory.value else config.saveDirectory.value
+        # Ổ đĩa đã chọn có thể đã rút ra, khi đó lưu cạnh video gốc
+        save_directory = reachable_dir(config.saveDirectory.value, os.path.dirname(self.path))
         if self.is_image:
             output_path = os.path.abspath(os.path.join(save_directory, f'{Path(self.path).stem}_no_sub.png'))
         else:
@@ -702,9 +704,7 @@ class TaskListComponent(QWidget):
             test_temp_dir = os.path.join(tempfile.gettempdir(), "sakai_test_session")
             os.makedirs(test_temp_dir, exist_ok=True)
             return os.path.join(test_temp_dir, f"{name}_test.json")
-        config_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "config"))
-        os.makedirs(config_dir, exist_ok=True)
-        return os.path.join(config_dir, f"{name}.json")
+        return str(data_file(f"{name}.json"))
 
     def save_session(self):
         """Lưu trạng thái danh sách hàng đợi vào cache JSON"""

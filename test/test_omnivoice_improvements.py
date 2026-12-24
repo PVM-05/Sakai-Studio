@@ -2035,7 +2035,8 @@ def test_drag_and_drop_pt_vs_audio_file(tmp_path):
     event = QDropEvent(QPointF(10, 10), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
 
     ui.dropEvent(event)
-    assert ui.current_ref_audio_path == pt_file
+    # Ứng dụng dùng bản sao riêng để xóa tệp gốc không làm mất giọng
+    assert ui.current_ref_audio_path != pt_file and Path(ui.current_ref_audio_path).read_bytes() == Path(pt_file).read_bytes()
     assert "đã mã hóa" in ui.lbl_ref_status.text()
     assert ui.btn_play_ref_audio.isEnabled() is False
 
@@ -2049,7 +2050,8 @@ def test_drag_and_drop_pt_vs_audio_file(tmp_path):
     event_wav = QDropEvent(QPointF(10, 10), Qt.CopyAction, mime_wav, Qt.LeftButton, Qt.NoModifier)
 
     ui.dropEvent(event_wav)
-    assert ui.current_ref_audio_path == wav_file
+    # Ứng dụng dùng bản sao riêng để xóa tệp gốc không làm mất giọng
+    assert ui.current_ref_audio_path != wav_file and Path(ui.current_ref_audio_path).read_bytes() == Path(wav_file).read_bytes()
     assert "Tệp âm thanh mẫu đang nạp" in ui.lbl_ref_status.text()
     assert ui.btn_play_ref_audio.isEnabled() is True
 

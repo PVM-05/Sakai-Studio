@@ -41,7 +41,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         def create_label(text):
             label = BodyLabel(text, parent)
             label.setMinimumHeight(26)
-            label.setFixedWidth(118)
+            label.setFixedWidth(94)
             label.setWordWrap(True)
             return label
 

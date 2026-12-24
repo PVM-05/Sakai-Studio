@@ -880,9 +880,8 @@ class Config(QConfig):
     mmoTTSPadDuration = ConfigItem("MMO", "TTSPadDuration", 0.08)
     mmoTTSFadeDuration = ConfigItem("MMO", "TTSFadeDuration", 0.03)
     mmoSpeakerModelPath = ConfigItem("MMO", "SpeakerModelPath", "", ConfigValidator())
-_PROJECT_ROOT = os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) else os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-# Cho phép kiểm thử dùng thư mục riêng, không ghi đè thiết lập của người dùng.
-CONFIG_FILE = os.path.join(os.environ.get('SAKAI_CONFIG_DIR') or os.path.join(_PROJECT_ROOT, 'config'), 'config.json')
+from src.core.tools.app_data import data_dir
+CONFIG_FILE = str(data_dir() / 'config.json')
 if not os.path.exists(CONFIG_FILE):
     os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
     if getattr(sys, 'frozen', False):

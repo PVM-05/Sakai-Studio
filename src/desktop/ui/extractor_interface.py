@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 import os
 import cv2
-import json
 import numpy as np
 from pathlib import Path
 from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QFileDialog, QSizePolicy
@@ -15,6 +14,7 @@ from src.desktop.ui.component.video_display_component import VideoDisplayCompone
 from src.desktop.ui.component.task_list_component import TaskListComponent, TaskStatus, TaskOptions
 from src.desktop.ui.component.workflow import RevealButton
 from src.core.config import config, tr
+from src.core.tools.app_data import data_file, read_json, write_json, write_text
 from src.core.tools.subtitle_exporter import SubtitleExporter
 from src.core.tools.common_tools import is_video_file
 from src.ai_engines.ocr_engine import VideoOcrEngine
@@ -355,14 +355,8 @@ class ExtractorInterface(QWidget):
 
     def _save_extractor_config(self):
         try:
-            cfg_file = Path(__file__).resolve().parent.parent / "config" / "auto_pipeline_config.json"
-            cfg_file.parent.mkdir(parents=True, exist_ok=True)
-            data = {}
-            if cfg_file.exists():
-                try:
-                    data = json.loads(cfg_file.read_text(encoding="utf-8"))
-                except Exception:
-                    data = {}
+            cfg_file = data_file("auto_pipeline_config.json")
+            data = read_json(cfg_file)
 
             lang_idx = self.lang_card.comboBox.currentIndex()
             lang_codes = list(config.ocrLanguage.validator.options)
@@ -370,7 +364,7 @@ class ExtractorInterface(QWidget):
             data["ocr_lang"] = lang_codes[lang_idx] if 0 <= lang_idx < len(lang_codes) else "auto"
             data["ocr_lang_label"] = self.lang_card.comboBox.currentText()
             data["ocr_mode"] = self.mode_card.comboBox.currentText()
-            cfg_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            write_json(cfg_file, data)
 
             InfoBar.success(
                 "Đã lưu cài đặt trích xuất",
@@ -382,12 +376,9 @@ class ExtractorInterface(QWidget):
             InfoBar.error("Lỗi", f"Không thể lưu cài đặt trích xuất: {e}", parent=self, duration=3000)
 
     def _on_open_typo_map(self):
-        project_root = Path(__file__).resolve().parent.parent.parent.parent
-        typo_file = os.path.join(str(project_root), "config", "typoMap.json")
-        if not os.path.exists(typo_file):
-            os.makedirs(os.path.dirname(typo_file), exist_ok=True)
-            with open(typo_file, "w", encoding="utf-8") as f:
-                f.write('{\n\t"l\'m": "I\'m"\n}')
+        typo_file = data_file("typoMap.json")
+        if not typo_file.exists():
+            write_text(typo_file, '{\n\t"l\'m": "I\'m"\n}')
         try:
             os.startfile(os.path.abspath(typo_file))
         except Exception as e:

@@ -39,6 +39,7 @@ from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ActionB
                                              caption, show_when_enabled)
 from src.desktop.ui.component.stepper import StepperWidget
 from src.desktop.ui.component.workflow import AUTO, NextButton, RevealButton, ask
+from src.core.tools.app_data import data_file, read_json, write_json
 from src.core.tools.folder_memory import FolderMemoryDialog
 from src.core.tools.common_tools import is_video_file
 from src.ai_engines.ocr_engine import VideoOcrEngine, SubtitleSegment
@@ -54,7 +55,7 @@ from src.desktop.ui.translation_interface import (
 from src.ai_engines.tts_engine import TTSEngine, parse_timestamp_to_seconds
 
 # Đường dẫn tệp cấu hình thống nhất cho Luồng Tự Động
-CONFIG_PIPELINE_FILE = Path(__file__).resolve().parent.parent / "config" / "auto_pipeline_config.json"
+CONFIG_PIPELINE_FILE = data_file("auto_pipeline_config.json")
 
 PIPELINE_SUCCESS = "SUCCESS"
 PIPELINE_PARTIAL = "PARTIAL_SUCCESS"
@@ -1857,22 +1858,22 @@ class AutoPipelineInterface(QWidget):
 
     def _save_pipeline_config(self):
         try:
-            cfg = {
+            # Màn hình Trích xuất và Xóa phụ đề cũng ghi vào tệp này
+            cfg = read_json(CONFIG_PIPELINE_FILE) | {
                 "ocr_lang_index": self.ocr_lang_combo.currentIndex(),
                 "target_lang_index": self.target_lang_combo.currentIndex(),
                 "style_index": self.style_combo.currentIndex(),
                 "conflict_mode_index": self.conflict_mode_combo.currentIndex(),
                 "pause_for_review": self.pause_review_checkbox.isChecked(),
             }
-            CONFIG_PIPELINE_FILE.parent.mkdir(parents=True, exist_ok=True)
-            CONFIG_PIPELINE_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+            write_json(CONFIG_PIPELINE_FILE, cfg)
         except Exception:
             pass
 
     def _load_pipeline_config(self):
         try:
             if CONFIG_PIPELINE_FILE.exists():
-                cfg = json.loads(CONFIG_PIPELINE_FILE.read_text(encoding="utf-8"))
+                cfg = read_json(CONFIG_PIPELINE_FILE)
                 if 0 <= cfg.get("ocr_lang_index", 0) < self.ocr_lang_combo.count():
                     self.ocr_lang_combo.setCurrentIndex(cfg["ocr_lang_index"])
                 if 0 <= cfg.get("target_lang_index", 0) < self.target_lang_combo.count():

@@ -7,7 +7,6 @@ Tích hợp nạp Video / Phụ đề, Trình phát Video Preview, Trích phụ 
 from __future__ import annotations
 
 import os
-import json
 import threading
 from pathlib import Path
 from PySide6.QtWidgets import (
@@ -25,125 +24,28 @@ from src.ai_engines.translator import SubtitleTranslator, parse_srt, blocks_to_s
 from src.ai_engines.translator import blocks_to_bilingual_srt
 from src.desktop.ui.component import workflow
 from src.desktop.ui.component.design import PAGE_MARGINS, PAGE_SPACING, ActionBar, Field, PageHeader, caption
+from src.core.tools.app_data import data_file, read_json, write_json
 from src.core.tools.folder_memory import FolderMemoryDialog
+from src.core.tools.secret_store import protect, unprotect
 
 # File cấu hình lưu API Settings người dùng
-CONFIG_API_FILE = Path(os.environ.get("SAKAI_CONFIG_DIR") or Path(__file__).parent.parent / "config") / "translation_api_config.json"
-
-_OBF_SECRET = b"SakaiStudio_LocalKeyProtection_v1"
-
-
-def _dpapi_protect(raw_bytes: bytes) -> str | None:
-    if os.name != "nt":
-        return None
-    try:
-        import base64
-        import ctypes
-        import ctypes.wintypes
-
-        class _DATA_BLOB(ctypes.Structure):
-            _fields_ = [
-                ("cbData", ctypes.wintypes.DWORD),
-                ("pbData", ctypes.POINTER(ctypes.c_char)),
-            ]
-
-        crypt32 = ctypes.windll.crypt32
-        kernel32 = ctypes.windll.kernel32
-        buf = ctypes.create_string_buffer(raw_bytes, len(raw_bytes))
-        blob_in = _DATA_BLOB(len(raw_bytes), buf)
-        blob_out = _DATA_BLOB()
-        if crypt32.CryptProtectData(
-            ctypes.byref(blob_in),
-            None,
-            None,
-            None,
-            None,
-            0x1,
-            ctypes.byref(blob_out),
-        ):
-            try:
-                protected = ctypes.string_at(blob_out.pbData, blob_out.cbData)
-                return "dpapi:" + base64.urlsafe_b64encode(protected).decode("ascii")
-            finally:
-                kernel32.LocalFree(blob_out.pbData)
-    except Exception:
-        pass
-    return None
-
-
-def _dpapi_unprotect(b64_payload: str) -> str | None:
-    if os.name != "nt":
-        return None
-    try:
-        import base64
-        import ctypes
-        import ctypes.wintypes
-
-        class _DATA_BLOB(ctypes.Structure):
-            _fields_ = [
-                ("cbData", ctypes.wintypes.DWORD),
-                ("pbData", ctypes.POINTER(ctypes.c_char)),
-            ]
-
-        crypt32 = ctypes.windll.crypt32
-        kernel32 = ctypes.windll.kernel32
-        enc_bytes = base64.urlsafe_b64decode(b64_payload.encode("ascii"))
-        buf = ctypes.create_string_buffer(enc_bytes, len(enc_bytes))
-        blob_in = _DATA_BLOB(len(enc_bytes), buf)
-        blob_out = _DATA_BLOB()
-        if crypt32.CryptUnprotectData(
-            ctypes.byref(blob_in),
-            None,
-            None,
-            None,
-            None,
-            0x1,
-            ctypes.byref(blob_out),
-        ):
-            try:
-                plain = ctypes.string_at(blob_out.pbData, blob_out.cbData)
-                return plain.decode("utf-8")
-            finally:
-                kernel32.LocalFree(blob_out.pbData)
-    except Exception:
-        pass
-    return None
+CONFIG_API_FILE = data_file("translation_api_config.json")
 
 
 def _encrypt_secret(plain_key: str) -> str:
-    """Bảo vệ khóa API bằng kho bảo mật hệ điều hành Windows DPAPI (hoặc mã hóa dự phòng đa nền tảng)."""
-    if not plain_key or not plain_key.strip():
-        return ""
-    raw = plain_key.strip()
-    if raw.startswith(("dpapi:", "obf:", "enc:")):
+    """Bảo vệ khóa API bằng kho bảo mật của Windows. Khóa đã mã hóa được giữ nguyên."""
+    raw = (plain_key or "").strip()
+    if not raw or raw.startswith(("dpapi:", "obf:", "enc:")):
         return raw
-    raw_bytes = raw.encode("utf-8")
-    dpapi_val = _dpapi_protect(raw_bytes)
-    if dpapi_val:
-        return dpapi_val
-    import base64
-    xored = bytes(b ^ _OBF_SECRET[i % len(_OBF_SECRET)] for i, b in enumerate(raw_bytes))
-    return "obf:" + base64.urlsafe_b64encode(xored).decode("ascii")
+    return protect(raw)
 
 
 def _decrypt_secret(stored_key: str) -> str:
-    """Giải mã khóa API đã lưu từ DPAPI hoặc định dạng cũ, tương thích ngược với khóa văn bản thuần."""
-    if not stored_key or not stored_key.strip():
-        return ""
-    val = stored_key.strip()
-    if val.startswith("dpapi:"):
-        res = _dpapi_unprotect(val[len("dpapi:") :])
-        return res if res is not None else ""
-    if val.startswith(("obf:", "enc:")):
-        import base64
-        prefix = "obf:" if val.startswith("obf:") else "enc:"
-        try:
-            payload = base64.urlsafe_b64decode(val[len(prefix) :].encode("ascii"))
-            plain_bytes = bytes(b ^ _OBF_SECRET[i % len(_OBF_SECRET)] for i, b in enumerate(payload))
-            return plain_bytes.decode("utf-8")
-        except Exception:
-            return ""
-    return val
+    """Giải mã khóa API đã lưu, chấp nhận cả khóa văn bản thuần của bản cũ."""
+    raw = (stored_key or "").strip()
+    if not raw.startswith(("dpapi:", "obf:", "enc:")):
+        return raw
+    return unprotect(raw) or ""
 
 
 obfuscate_api_key = _encrypt_secret
@@ -152,15 +54,10 @@ deobfuscate_api_key = _decrypt_secret
 
 def load_translation_api_config() -> dict:
     """Đọc và giải mã cấu hình dịch thuật thống nhất dùng chung cho cả Tab Dịch và Tab Tự Động."""
-    if not CONFIG_API_FILE.exists():
-        return {}
-    try:
-        data = json.loads(CONFIG_API_FILE.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and "api_key" in data:
-            data["api_key"] = _decrypt_secret(str(data.get("api_key", "")))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    data = read_json(CONFIG_API_FILE)
+    if "api_key" in data:
+        data["api_key"] = _decrypt_secret(str(data["api_key"] or ""))
+    return data
 
 
 LANG_MAP_SOURCE = {
@@ -1198,7 +1095,7 @@ class TranslationInterface(QWidget):
                 "model_name": model_name,
                 "custom_prompt": self.prompt_edit.text().strip(),
             }
-            CONFIG_API_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            write_json(CONFIG_API_FILE, data)
 
             if show_toast:
                 engine_label = f"Mô hình GGUF cục bộ ({model_name})" if engine_type == "gguf" else (

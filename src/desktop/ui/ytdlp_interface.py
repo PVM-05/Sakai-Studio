@@ -3,10 +3,10 @@
 @desc: YT-DLP Video Downloader Interface with Metadata Display, Action Links, Brand Logos, Download Queue, History, and Auto-Clipboard Paste
 """
 import os
-import json
 import shutil
 import urllib.request
 import base64
+from contextlib import contextmanager
 from PySide6 import QtWidgets, QtCore, QtGui
 from PySide6.QtCore import QThread, Signal, Slot
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QVBoxLayout, QGridLayout, 
@@ -21,11 +21,15 @@ except ImportError:
     yt_dlp = None
 from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, Fold, PageHeader, set_tone,
                                              show_when_enabled, show_with_rows)
+from src.desktop.ui.component import workflow
 from src.desktop.ui.component.workflow import NextButton, NextToolButton
 from src.core.config import config, tr, PROJECT_ROOT
+from src.core.tools import cookie_store
+from src.core.tools.app_data import data_file, reachable_dir, read_json, write_json
 from src.core.tools.folder_memory import FolderMemoryDialog
 
-SETTINGS_FILE = os.path.join(os.environ.get('SAKAI_CONFIG_DIR') or 'config', 'ytdlp_settings.json')
+SETTINGS_FILE = str(data_file('ytdlp_settings.json'))
+COOKIES_FILE_MODE = "Tệp cookies.txt"
 ICON_DIR = os.path.join(PROJECT_ROOT, 'assets', 'icons')
 
 SVG_ICONS = {
@@ -51,19 +55,12 @@ def ensure_icons():
                 print(f"Error writing icon {fname}:", e)
 
 def load_settings():
-    if os.path.exists(SETTINGS_FILE):
-        try:
-            with open(SETTINGS_FILE, 'r', encoding='utf-8') as f:
-                return json.load(f)
-        except Exception as e:
-            print("Error loading yt-dlp settings:", e)
-    return {}
+    return read_json(SETTINGS_FILE)
+
 
 def save_settings(settings):
     try:
-        os.makedirs(os.path.dirname(SETTINGS_FILE), exist_ok=True)
-        with open(SETTINGS_FILE, 'w', encoding='utf-8') as f:
-            json.dump(settings, f, ensure_ascii=False, indent=4)
+        write_json(SETTINGS_FILE, settings)
     except Exception as e:
         print("Error saving yt-dlp settings:", e)
 
@@ -141,7 +138,9 @@ def translate_ytdlp_error(err):
     err_str = str(err)
     err_str = re.sub(r'\x1b\[[0-9;]*m', '', err_str)
     err_lower = err_str.lower()
-    
+
+    if isinstance(err, cookie_store.CookieError) or 'hãy chọn lại tệp cookies.txt' in err_lower:
+        return err_str
     if 'bytes read' in err_lower and 'more expected' in err_lower:
         return "Máy chủ ngắt kết nối đột ngột. Hệ thống tự động khôi phục đã được kích hoạt, vui lòng tải lại để tiếp tục phần đang dở."
     elif 'fresh cookies' in err_lower or ('douyin' in err_lower and ('cookie' in err_lower or '403' in err_lower)):
@@ -264,38 +263,24 @@ class ThumbnailDownloader(QThread):
             self.finished_sig.emit(thumb_data)
 
 
-def resolve_cookies_file(cookiefile=None, url=""):
-    """
-    Intelligently select the best cookies.txt file:
-    1. If targeting douyin.com:
-       - Check if specified cookiefile has douyin cookies. If not, fallback to root cookies.txt if it has douyin cookies!
-    2. If specified cookiefile exists, use it.
-    3. Fallback to 'cookies.txt' in working directory if present.
-    """
-    root_cookie = os.path.abspath('cookies.txt')
-    has_root = os.path.exists(root_cookie)
-    is_douyin = 'douyin.com' in (url or '').lower()
-    
-    if cookiefile and os.path.exists(cookiefile):
-        if is_douyin:
-            try:
-                with open(cookiefile, 'r', encoding='utf-8', errors='ignore') as f:
-                    if 'douyin' in f.read():
-                        return cookiefile
-            except Exception:
-                pass
-            if has_root:
-                try:
-                    with open(root_cookie, 'r', encoding='utf-8', errors='ignore') as f:
-                        if 'douyin' in f.read():
-                            return root_cookie
-                except Exception:
-                    pass
-        return cookiefile
+@contextmanager
+def open_ydl(ydl_opts, browser_cookies):
+    """Mở yt-dlp kèm cookies đã chọn. Cookies trong kho chỉ được giải mã trong bộ nhớ, không ghi ra đĩa."""
+    if yt_dlp is None:
+        raise RuntimeError("Thư viện yt_dlp chưa được cài đặt trong môi trường hiện tại.")
+    options = dict(ydl_opts)
+    if browser_cookies == COOKIES_FILE_MODE:
+        with cookie_store.session() as stream:
+            if stream is not None:
+                options['cookiefile'] = stream
+            with yt_dlp.YoutubeDL(options) as ydl:
+                yield ydl
+        return
+    if browser_cookies and browser_cookies != "Không dùng":
+        options['cookiesfrombrowser'] = (browser_cookies.lower(),)
+    with yt_dlp.YoutubeDL(options) as ydl:
+        yield ydl
 
-    if has_root:
-        return root_cookie
-    return None
 
 def normalize_video_url(url):
     import re
@@ -309,10 +294,9 @@ class YtdlpAnalysisWorker(QThread):
     finished_sig = Signal(dict)
     error_sig = Signal(str)
 
-    def __init__(self, url, cookiefile=None, browser_cookies=None, parent=None):
+    def __init__(self, url, browser_cookies=None, parent=None):
         super().__init__(parent)
         self.url = normalize_video_url(url)
-        self.cookiefile = cookiefile
         self.browser_cookies = browser_cookies
 
     def run(self):
@@ -335,16 +319,8 @@ class YtdlpAnalysisWorker(QThread):
                     'youtube': ['player_client=web,android']
                 }
             }
-            if self.browser_cookies and self.browser_cookies not in ["Không dùng", "Tệp cookies.txt"]:
-                ydl_opts['cookiesfrombrowser'] = (self.browser_cookies.lower(),)
-            elif self.browser_cookies == "Tệp cookies.txt" or not self.browser_cookies:
-                cookie_path = resolve_cookies_file(self.cookiefile, self.url)
-                if cookie_path:
-                    ydl_opts['cookiefile'] = cookie_path
 
-            if yt_dlp is None:
-                raise RuntimeError("Thư viện yt_dlp chưa được cài đặt trong môi trường hiện tại.")
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            with open_ydl(ydl_opts, self.browser_cookies) as ydl:
                 result_info = ydl.extract_info(self.url, download=False)
         except Exception as e:
             error_msg = str(e)
@@ -366,14 +342,13 @@ class YtdlpWorker(QThread):
     error_sig = Signal(str)            # Error message
     finished_sig = Signal(str)         # Path of the downloaded file
 
-    def __init__(self, url, save_dir, format_opt, selected_format_id=None, selected_format_type=None, cookiefile=None, preferred_container=None, preferred_audio_format=None, concurrent_fragments=4, custom_filename=None, browser_cookies=None, parent=None):
+    def __init__(self, url, save_dir, format_opt, selected_format_id=None, selected_format_type=None, preferred_container=None, preferred_audio_format=None, concurrent_fragments=4, custom_filename=None, browser_cookies=None, parent=None):
         super().__init__(parent)
         self.url = normalize_video_url(url)
         self.save_dir = save_dir
         self.format_opt = format_opt
         self.selected_format_id = selected_format_id
         self.selected_format_type = selected_format_type
-        self.cookiefile = cookiefile
         self.browser_cookies = browser_cookies
         self.preferred_container = preferred_container or 'mp4'
         self.preferred_audio_format = preferred_audio_format or 'mp3'
@@ -480,12 +455,6 @@ class YtdlpWorker(QThread):
             }
         }
 
-        if self.browser_cookies and self.browser_cookies not in ["Không dùng", "Tệp cookies.txt"]:
-            ydl_opts['cookiesfrombrowser'] = (self.browser_cookies.lower(),)
-        elif self.browser_cookies == "Tệp cookies.txt" or not self.browser_cookies:
-            cookie_path = resolve_cookies_file(self.cookiefile, self.url)
-            if cookie_path:
-                ydl_opts['cookiefile'] = cookie_path
 
         audio_ext = self.preferred_audio_format.lower()
         # Lossless wav/flac doesn't need bitrate compression settings
@@ -520,10 +489,8 @@ class YtdlpWorker(QThread):
         error_msg = None
         cancelled = False
         try:
-            if yt_dlp is None:
-                raise RuntimeError("Thư viện yt_dlp chưa được cài đặt trong môi trường hiện tại.")
             self.status_sig.emit('downloading')
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            with open_ydl(ydl_opts, self.browser_cookies) as ydl:
                 info = ydl.extract_info(self.url, download=True)
                 if not info or not isinstance(info, dict):
                     raise RuntimeError("Không thể trích xuất dữ liệu video từ nguồn tải.")
@@ -772,28 +739,15 @@ class YtdlpInterface(ScrollArea):
         self.cookies_layout = QHBoxLayout()
         
         self.browser_cookies_combo = ComboBox(self.card)
-        self.browser_cookies_combo.addItems(["Không dùng", "Tệp cookies.txt", "Chrome", "Edge", "Firefox", "Brave", "Opera", "Vivaldi", "Safari"])
+        self.browser_cookies_combo.addItems(["Không dùng", COOKIES_FILE_MODE, "Chrome", "Edge", "Firefox", "Brave", "Opera", "Vivaldi", "Safari"])
         saved_browser = self.settings.get('browser_cookies')
         if not saved_browser:
-            saved_browser = 'Tệp cookies.txt' if self.settings.get('cookies_file') else 'Không dùng'
+            saved_browser = COOKIES_FILE_MODE if self.settings.get('cookies_file') else 'Không dùng'
         self.browser_cookies_combo.setCurrentText(saved_browser)
         self.browser_cookies_combo.currentTextChanged.connect(self.on_browser_cookies_changed)
         
-        self.cookies_input = LineEdit(self.card)
-        self.cookies_input.setReadOnly(True)
-        
-        saved_cookie = self.settings.get('cookies_file', '')
-        default_cookie = os.path.join(os.getcwd(), 'cookies.txt')
-        if not saved_cookie and os.path.exists(default_cookie):
-            saved_cookie = default_cookie
-            self.settings['cookies_file'] = saved_cookie
-            save_settings(self.settings)
-        elif saved_cookie and not os.path.exists(saved_cookie) and os.path.exists(default_cookie):
-            saved_cookie = default_cookie
-            self.settings['cookies_file'] = saved_cookie
-            save_settings(self.settings)
-            
-        self.cookies_input.setText(saved_cookie)
+        self.cookies_status = CaptionLabel(self.card)
+        self.cookies_status.setWordWrap(True)
         
         self.choose_cookies_btn = PushButton(self.card)
         self.choose_cookies_btn.setIcon(FluentIcon.VPN)
@@ -801,24 +755,22 @@ class YtdlpInterface(ScrollArea):
 
         self.clear_cookies_btn = PushButton(self.card)
         self.clear_cookies_btn.setIcon(FluentIcon.DELETE)
-        self.clear_cookies_btn.setToolTip("Xóa tệp cookies đã chọn")
+        self.clear_cookies_btn.setToolTip("Xóa cookies đã lưu trong ứng dụng")
         self.clear_cookies_btn.clicked.connect(self.clear_cookies_file)
         
         self.cookies_layout.addWidget(self.browser_cookies_combo)
-        self.cookies_layout.addWidget(self.cookies_input)
         self.cookies_layout.addWidget(self.choose_cookies_btn)
         self.cookies_layout.addWidget(self.clear_cookies_btn)
         
-        is_file_mode = (saved_browser == "Tệp cookies.txt")
-        self.cookies_input.setVisible(is_file_mode)
-        self.choose_cookies_btn.setVisible(is_file_mode)
-        self.clear_cookies_btn.setVisible(is_file_mode)
-        
+        self._adopt_cookies_file()
+        self._show_saved_cookies()
+
         self.cookies_container = QtWidgets.QWidget(self.card)
         cookies_column = QVBoxLayout(self.cookies_container)
         cookies_column.setContentsMargins(0, 0, 0, 0)
         cookies_column.addWidget(self.cookies_label)
         cookies_column.addLayout(self.cookies_layout)
+        cookies_column.addWidget(self.cookies_status)
 
         # Save Directory and Preferred Container preferences
         self.settings_row_layout = QHBoxLayout()
@@ -832,8 +784,7 @@ class YtdlpInterface(ScrollArea):
         self.save_dir_input_layout = QHBoxLayout()
         self.save_dir_input = LineEdit(self.save_dir_container)
         self.save_dir_input.setReadOnly(True)
-        default_dir = self.settings.get('save_dir', config.saveDirectory.value if config.saveDirectory.value else os.getcwd())
-        self.save_dir_input.setText(default_dir)
+        self.save_dir_input.setText(self._default_save_dir())
         self.choose_dir_btn = PushButton(self.save_dir_container)
         self.choose_dir_btn.setIcon(FluentIcon.FOLDER)
         self.choose_dir_btn.clicked.connect(self.choose_save_dir)
@@ -900,7 +851,7 @@ class YtdlpInterface(ScrollArea):
         options_row.setSpacing(12)
         for box, stretch in ((self.container_container, 1), (self.audio_format_container, 1),
                              (self.threads_container, 1), (self.cookies_container, 2)):
-            options_row.addWidget(box, stretch)
+            options_row.addWidget(box, stretch, QtCore.Qt.AlignTop)
         self.options = Fold("Tùy chọn tải", options, self.card)
         self.card_layout.addWidget(self.options)
 
@@ -1061,7 +1012,6 @@ class YtdlpInterface(ScrollArea):
         self.analyze_btn.setText(tr['Ytdlp']['BtnAnalyze'])
         self.platforms_title.setText(tr['Ytdlp']['Platforms'])
         self.cookies_label.setText(tr['Ytdlp']['Cookies'])
-        self.cookies_input.setPlaceholderText(tr['Ytdlp']['CookiesPlaceholder'])
         self.choose_cookies_btn.setText(tr['Ytdlp']['CookiesSelect'])
         self.clear_cookies_btn.setText("Xóa")
         
@@ -1124,6 +1074,10 @@ class YtdlpInterface(ScrollArea):
         if not self.worker and not self.analysis_worker:
             self.status_label.setText(tr['Ytdlp']['StatusIdle'])
 
+    def _default_save_dir(self):
+        downloads = QtCore.QStandardPaths.writableLocation(QtCore.QStandardPaths.DownloadLocation)
+        return reachable_dir(self.settings.get('save_dir') or config.saveDirectory.value, downloads)
+
     def choose_save_dir(self):
         folder = FolderMemoryDialog.getExistingDirectory(self, tr['Ytdlp']['SelectFolder'], category="video")
         if folder:
@@ -1139,22 +1093,68 @@ class YtdlpInterface(ScrollArea):
             category="default"
         )
         if file_path:
-            self.cookies_input.setText(file_path)
-            self.settings['cookies_file'] = file_path
-            save_settings(self.settings)
+            self._import_cookies(file_path)
+
+    def _import_cookies(self, file_path):
+        try:
+            sites = cookie_store.import_file(file_path)
+        except cookie_store.CookieError as e:
+            InfoBar.error("Không nạp được cookies", str(e), parent=self, duration=6000)
+            return False
+        self._show_saved_cookies()
+        InfoBar.success("Đã mã hóa và lưu cookies", f"{', '.join(sites[:3])}. Bạn có thể xóa tệp gốc.",
+                        parent=self, duration=5000)
+        return True
+
+    def _adopt_cookies_file(self):
+        """Bản cũ chỉ nhớ đường dẫn tệp. Nạp tệp đó vào kho một lần rồi bỏ đường dẫn."""
+        old_path = self.settings.get('cookies_file')
+        if old_path is None:
+            return
+        if old_path and os.path.isfile(old_path):
+            try:
+                cookie_store.import_file(old_path)
+            except cookie_store.CookieError as e:
+                print("Không chuyển được cookies cũ:", e)
+                return  # Giữ đường dẫn để thử lại lần mở sau
+        del self.settings['cookies_file']
+        save_settings(self.settings)
+
+    def _show_saved_cookies(self):
+        """Hiện các trang đã có cookies, không bao giờ hiện nội dung cookies."""
+        is_file_mode = self.browser_cookies_combo.currentText() == COOKIES_FILE_MODE
+        tooltip = "Cookies được mã hóa và lưu trong ứng dụng, không cần giữ tệp gốc."
+        try:
+            sites = cookie_store.sites()
+            saved = bool(sites)
+            if saved:
+                more = f" và {len(sites) - 3} trang khác" if len(sites) > 3 else ""
+                text = f"Đã mã hóa và lưu cookies của {', '.join(sites[:3])}{more}."
+            else:
+                text = tr['Ytdlp']['CookiesPlaceholder']
+            if saved:
+                tooltip = f"{tooltip}\n" + "\n".join(sites[:20])
+        except cookie_store.CookieError as e:
+            saved, text, tooltip = True, str(e), str(e)
+        self.cookies_status.setText(text)
+        self.cookies_status.setToolTip(tooltip)
+        self.cookies_status.setVisible(is_file_mode)
+        self.choose_cookies_btn.setVisible(is_file_mode)
+        self.clear_cookies_btn.setVisible(is_file_mode and saved)
 
     def on_browser_cookies_changed(self, text):
         self.settings['browser_cookies'] = text
         save_settings(self.settings)
-        is_file_mode = (text == "Tệp cookies.txt")
-        self.cookies_input.setVisible(is_file_mode)
-        self.choose_cookies_btn.setVisible(is_file_mode)
-        self.clear_cookies_btn.setVisible(is_file_mode)
+        self._show_saved_cookies()
 
     def clear_cookies_file(self):
-        self.cookies_input.clear()
-        self.settings['cookies_file'] = ''
-        save_settings(self.settings)
+        if not workflow.ask(self, "Xóa cookies đã lưu?", "Muốn dùng lại, bạn phải chọn lại tệp cookies.txt.", "Xóa"):
+            return
+        try:
+            cookie_store.clear()
+        except cookie_store.CookieError as e:
+            InfoBar.error("Không xóa được cookies", str(e), parent=self, duration=5000)
+        self._show_saved_cookies()
 
     def select_all_playlist_items(self):
         for row in range(self.playlist_table.rowCount()):
@@ -1365,9 +1365,8 @@ class YtdlpInterface(ScrollArea):
         self.open_folder_btn.hide()
         self.next_btn.set_result(None)
 
-        cookies_file = self.cookies_input.text().strip()
         browser_cookies = self.browser_cookies_combo.currentText()
-        self.analysis_worker = YtdlpAnalysisWorker(url, cookies_file, browser_cookies, parent=self)
+        self.analysis_worker = YtdlpAnalysisWorker(url, browser_cookies, parent=self)
         self.track_thread(self.analysis_worker)
         self.analysis_worker.finished_sig.connect(self.on_analysis_success)
         self.analysis_worker.error_sig.connect(self.on_analysis_failed)
@@ -1634,8 +1633,7 @@ class YtdlpInterface(ScrollArea):
             return
 
         url = self.url_input.text().strip()
-        save_dir = self.save_dir_input.text().strip() or os.getcwd()
-        cookies_file = self.cookies_input.text().strip()
+        save_dir = self.save_dir_input.text().strip() or self._default_save_dir()
         browser_cookies = self.browser_cookies_combo.currentText()
         pref_container = self.container_combo.currentText()
         pref_audio = self.audio_format_combo.currentText()
@@ -1684,7 +1682,6 @@ class YtdlpInterface(ScrollArea):
                         'selected_format_id': selected_format_id,
                         'selected_format_type': selected_format_type,
                         'format_desc': format_desc,
-                        'cookie_file': cookies_file,
                         'browser_cookies': browser_cookies,
                         'save_dir': save_dir,
                         'preferred_container': pref_container,
@@ -1765,7 +1762,6 @@ class YtdlpInterface(ScrollArea):
             'selected_format_id': selected_format_id,
             'selected_format_type': selected_format_type,
             'format_desc': f"[{selected_format['quality']}] {selected_format['type']} ({selected_format['ext']})",
-            'cookie_file': cookies_file,
             'browser_cookies': browser_cookies,
             'save_dir': save_dir,
             'preferred_container': pref_container,
@@ -1981,7 +1977,6 @@ class YtdlpInterface(ScrollArea):
             format_opt=item['format_opt'],
             selected_format_id=item['selected_format_id'],
             selected_format_type=item['selected_format_type'],
-            cookiefile=item['cookie_file'],
             preferred_container=item['preferred_container'],
             preferred_audio_format=item.get('preferred_audio_format', 'mp3'),
             concurrent_fragments=item.get('concurrent_fragments', 4),
@@ -2197,13 +2192,12 @@ class YtdlpInterface(ScrollArea):
 
         save_dir = self.save_dir_input.text().strip()
         if not save_dir:
-            save_dir = os.getcwd()
+            save_dir = self._default_save_dir()
 
         self.settings['last_url'] = url
         self.settings['save_dir'] = save_dir
         save_settings(self.settings)
 
-        cookies_file = self.cookies_input.text().strip()
         pref_container = self.container_combo.currentText()
         pref_audio = self.audio_format_combo.currentText()
 
@@ -2273,7 +2267,7 @@ class YtdlpInterface(ScrollArea):
         custom_fn = self.filename_input.text().strip() if hasattr(self, 'filename_input') else None
         browser_cookies = self.browser_cookies_combo.currentText()
         self.worker = YtdlpWorker(
-            url, save_dir, format_opt, selected_format_id, selected_format_type, cookies_file, pref_container, pref_audio, self.get_selected_threads(), custom_fn, browser_cookies, parent=self
+            url, save_dir, format_opt, selected_format_id, selected_format_type, pref_container, pref_audio, self.get_selected_threads(), custom_fn, browser_cookies, parent=self
         )
         self.worker.progress_sig.connect(self.on_progress)
         self.worker.speed_sig.connect(self.on_speed)

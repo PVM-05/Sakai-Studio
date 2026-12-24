@@ -37,7 +37,7 @@ def test_queue_reports_failures_for_current_run(panel, monkeypatch, tmp_path, su
     item = dict(title="clip", format_desc="mp4", save_dir=str(tmp_path),
                 status=labels["StatusQueuePending"], progress=0, thumbnail_bytes=None,
                 url="https://example.org/clip", format_opt="best", selected_format_id=None,
-                selected_format_type=None, cookie_file=None, preferred_container="mp4")
+                selected_format_type=None, preferred_container="mp4")
     panel.download_queue = [dict(item, status=labels["StatusQueueFailed"])]
     panel.download_queue.extend(item.copy() for _ in range(successes + 1))
     # Drive the real queue slots synchronously without network or timer delays.
@@ -68,7 +68,7 @@ def test_cancel_between_downloads_ignores_old_callback(panel, monkeypatch, tmp_p
     pending = dict(title="clip", format_desc="mp4", save_dir=str(tmp_path),
                    status=labels["StatusQueuePending"], progress=0, thumbnail_bytes=None,
                    url="https://example.org/clip", format_opt="best", selected_format_id=None,
-                   selected_format_type=None, cookie_file=None, preferred_container="mp4")
+                   selected_format_type=None, preferred_container="mp4")
     panel.download_queue = [pending.copy() for _ in range(3)]
     starts, callbacks = [], []
     monkeypatch.setattr(downloader.YtdlpWorker, "start", lambda worker: starts.append(worker))
