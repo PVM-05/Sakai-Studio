@@ -10,7 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         fluent: ["1.11.2"]
-        nen: ["offscreen", "windows"]
+        nen: ["offscreen"]
     env:
       SAKAI_TESTING: "1"
       QT_QPA_PLATFORM: ${{ matrix.nen }}

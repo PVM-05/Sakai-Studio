@@ -4,6 +4,9 @@ import sys
 
 os.environ.setdefault("SAKAI_TESTING", "1")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+if sys.platform == "win32":
+    # Chế độ ẩn không tự tìm phông chữ của Windows, thiếu phông thì kích thước chữ đo ra bị sai
+    os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
 
 import torch  # noqa: F401  Phải nạp trước PySide6
 import pytest
@@ -83,8 +86,7 @@ def test_main_buttons_are_visible_in_smallest_window(window):
         QTest.qWait(300)
         corner = button.mapTo(window, QPoint(button.width(), button.height()))
         assert button.isVisible() and corner.x() <= window.width() and corner.y() <= window.height(), button.text()
-        # Phông chữ ở chế độ ẩn trên Windows làm nút thấp hơn cửa sổ thật 1 đến 2 điểm ảnh
-        assert button.height() >= 26, button.text()
+        assert button.height() >= 28, button.text()
         assert button.visibleRegion().boundingRect() == button.rect(), button.text()
 
 
