@@ -15,7 +15,7 @@ Tài liệu này quy định các tiêu chuẩn bắt buộc về thiết kế g
 ## 2. Quy tắc Kiến trúc và Phân chia Chức năng
 - Mỗi thẻ giao diện chỉ đảm nhận một nhóm nhiệm vụ chuyên biệt, tuyệt đối không chèn trùng lặp tính năng giữa các thẻ:
   - Thẻ Tự Động: Xử lý lần lượt nhiều video trên máy qua các bước nhận diện chữ, dịch, xóa chữ, ghép và lồng tiếng.
-  - Thẻ Công Cụ: Chứa bốn công cụ Tải video, Trích xuất phụ đề, Dịch phụ đề và Xóa phụ đề.
+  - Nhóm Công cụ ở thanh bên: Mở thẳng từng công cụ Tải video, Trích xuất phụ đề, Dịch phụ đề và Xóa phụ đề bằng một lần bấm.
   - Công cụ Xóa phụ đề: Quét vùng chữ, phục hồi nền và chèn bản dịch theo chuyển động trong cùng một công cụ.
   - Công cụ Trích xuất phụ đề: Chỉ thực hiện nhiệm vụ nhận diện chữ hình ảnh và chuyển giọng nói thành tệp phụ đề.
   - Công cụ Dịch phụ đề: Chỉ thực hiện nhiệm vụ chuyển ngữ và biên dịch tệp phụ đề.
@@ -31,3 +31,8 @@ Tài liệu này quy định các tiêu chuẩn bắt buộc về thiết kế g
 - Khi một tính năng tự động được bật, các công cụ điều chỉnh thủ công liên quan phải tự động vô hiệu hóa để tránh xung đột.
 - Các nút thao tác liên kết giữa các thẻ phải tự động mở khóa khi dữ liệu đầu ra sẵn sàng.
 - Luôn sử dụng icon của fluent hoặc icon khác, không bao giờ sử dụng emoji
+- Mỗi màn hình có đầu trang gồm tên việc, một dòng hướng dẫn và các nút chọn nguồn ở bên phải. Video hoặc bảng nằm ở giữa. Thanh tác vụ nằm dưới cùng, nút chính luôn ở góc dưới bên phải.
+- Mỗi màn hình chỉ có một nút chính màu nhấn cho bước tiếp theo. Màu vàng phụ đề chỉ dùng trên khung video.
+- Chữ trên nút, tiêu đề và nhãn chỉ viết hoa chữ đầu câu và tên riêng.
+- Màn hình mở ra chỉ hiện việc chính. Tùy chọn ít dùng nằm trong mục Tinh chỉnh thu gọn, thao tác ít dùng nằm trong nút Thêm hoặc Công cụ khác.
+- Ẩn nút, bảng và thẻ chưa dùng được thay vì để mờ hoặc trống. Giữ nút chính luôn hiện để người dùng biết bước tiếp theo.

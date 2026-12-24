@@ -5,6 +5,7 @@ __pycache__/
 dist/
 build/
 *.spec
+!dong_goi/SakaiStudio.spec
 
 # Virtual environment
 venv/

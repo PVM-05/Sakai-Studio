@@ -11,6 +11,7 @@
 - Chỉ đọc kỹ năng liên quan đến phần đang sửa. Không tải toàn bộ danh mục hoặc lập nhiều kế hoạch cho cùng một việc.
 - Dùng `code-index` để tìm hàm trong tệp lớn. Ưu tiên truy vấn theo tệp và chỉ đọc đoạn liên quan.
 - Với giao diện, dùng `thiet-ke-giao-dien` và `pyside6-fluent-testing`. Nạp torch trước PySide6, đặt SAKAI_TESTING=1 và đóng cửa sổ sau kiểm thử.
+- Sau khi sửa giao diện, dùng `chup-man-hinh` để tự xem ảnh ở nền sáng, nền tối và cửa sổ nhỏ. Khi thiết kế lại cả màn hình hoặc làm màn hình mới, đọc thêm `frontend-design`, bản gốc tiếng Anh của Anthropic, không sửa tệp này. Quy tắc trong `design-rules.md` luôn được ưu tiên hơn.
 - Với xóa phụ đề theo vùng và mô hình video, dùng `video-ai-engineering` và lưu ý giới hạn bộ nhớ đồ họa 6 GB. Với bám chữ và Việt hóa, dùng `viet-hoa-chu-dong`. Với phân vai giọng nói, dùng `omnivoice-diarization-casting`.
 - Tái hiện lỗi, thêm kiểm thử hồi quy và chạy kiểm tra liên quan trước khi báo kết quả. Chỉ trích phần nhật ký cần chẩn đoán.
 - Giữ thay đổi có sẵn của người dùng.
@@ -31,3 +32,10 @@ Bộ Superpowers 7.1.0 nằm trong `.agents/skills`, giữ nguyên bản gốc t
 - Chỉ dùng `subagent-driven-development`, `dispatching-parallel-agents` hoặc `using-git-worktrees` khi người dùng yêu cầu.
 - Không tự gộp nhánh, tạo yêu cầu gộp, xóa mã có sẵn hoặc gửi báo cáo ra ngoài chỉ vì một kỹ năng yêu cầu.
 - Lệnh mẫu trong bộ này dùng npm. Trong dự án, thay bằng lệnh pytest ở kỹ năng `pyside6-fluent-testing`.
+
+## 5. Khi ngữ cảnh sắp đầy
+
+- Khi cửa sổ ngữ cảnh đã dùng khoảng 80%, báo ngay cho người dùng ở đầu câu trả lời, trước khi làm tiếp việc lớn.
+- Nêu hai cách để chọn: nén ngữ cảnh nếu còn làm dở cùng một việc, trong Claude Code là lệnh `/compact`, hoặc mở đoạn chat mới nếu chuyển sang việc khác.
+- Kèm bản tóm tắt ngắn để dán sang đoạn chat mới: việc đang làm, đã xong, còn lại, nhánh và tệp đang sửa.
+- Lưu thay đổi đang dở trước khi chuyển. Nếu không xem được mức dùng, báo khi cuộc trò chuyện đã dài hoặc vừa bị tóm tắt.

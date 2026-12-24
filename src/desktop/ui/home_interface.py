@@ -12,8 +12,10 @@ from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtCore import Slot, QRect, Signal, Qt, QThread, QTimer
 from PySide6 import QtWidgets, QtCore
 from datetime import datetime
-from qfluentwidgets import (PushButton, PrimaryPushButton, CardWidget, TextEdit, FluentIcon, InfoBar, InfoBarPosition, ScrollArea, SubtitleLabel, CaptionLabel, BodyLabel, ProgressBar)
+from qfluentwidgets import (PushButton, PrimaryPushButton, CardWidget, TextEdit, FluentIcon, InfoBar, InfoBarPosition, ScrollArea, SubtitleLabel, CaptionLabel, BodyLabel, ProgressBar, TransparentPushButton)
 from src.desktop.ui.setting_interface import SettingInterface
+from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ActionBar, MoreButton, PageHeader, set_tone,
+                                             show_when_enabled, show_with_rows)
 from src.desktop.ui.component.video_display_component import VideoDisplayComponent
 from src.desktop.ui.component.task_list_component import TaskListComponent, TaskStatus, TaskOptions
 from src.desktop.ui.icon.my_fluent_icon import MyFluentIcon
@@ -544,9 +546,11 @@ class HomeInterface(QWidget):
 
     def __init_widgets(self):
         """Khởi tạo bố cục chính với QSplitter co giãn hai cột."""
-        main_layout = QHBoxLayout(self)
-        main_layout.setSpacing(0)
-        main_layout.setContentsMargins(16, 16, 16, 16)
+        main_layout = QVBoxLayout(self)
+        main_layout.setSpacing(PAGE_SPACING)
+        main_layout.setContentsMargins(*PAGE_MARGINS)
+        self.header = PageHeader("Xóa phụ đề", "Chọn việc cần làm, kiểm tra vùng chữ trên khung hình rồi bấm Chạy.", self)
+        main_layout.addWidget(self.header)
 
         self.main_splitter = QSplitter(Qt.Horizontal, self)
         self.main_splitter.setChildrenCollapsible(False)
@@ -567,7 +571,9 @@ class HomeInterface(QWidget):
         self.video_display_component.freehand_strokes_changed.connect(self._on_freehand_strokes_changed)
         self.video_display_component.auto_detect_clicked.connect(self._on_auto_detect_clicked)
         self.video_display_component.compare_mode_changed.connect(self._on_compare_mode_changed)
+        self.video_display_component.set_empty_text("Thả video hoặc ảnh vào đây hoặc bấm để chọn")
         self.video_display_component.enable_fit_to_space()
+        self.video_display_component.open_requested.connect(self.open_file)
         left_layout.addWidget(self.video_display_component, 1)
 
         self.video_display = self.video_display_component.video_display
@@ -583,16 +589,10 @@ class HomeInterface(QWidget):
         self.output_text.document().setMaximumBlockCount(1000)
         self.output_text.verticalScrollBar().valueChanged.connect(self.on_scroll_change)
 
-        self.status_bar_card = CardWidget(self)
-        status_card_layout = QVBoxLayout(self.status_bar_card)
-        status_card_layout.setContentsMargins(12, 8, 12, 8)
-        status_card_layout.setSpacing(6)
-        self.status_card_layout = status_card_layout
-
-        summary_row = QHBoxLayout()
-        summary_row.setContentsMargins(0, 0, 0, 0)
-        summary_row.setSpacing(8)
-        self.summary_row = summary_row
+        # Thanh tác vụ chung cho cả hai cột, nút Chạy luôn thấy dù cửa sổ nhỏ
+        self.status_bar_card = ActionBar(self)
+        self.status_card_layout = status_card_layout = self.status_bar_card.body
+        self.summary_row = summary_row = self.status_bar_card.row
 
         self.status_summary_label = BodyLabel("Sẵn sàng xử lý video", self)
         # Một dòng, phần dài xem ở chú thích hoặc nhật ký để không đẩy lệch bố cục
@@ -605,6 +605,7 @@ class HomeInterface(QWidget):
         self.btn_compare_preview.setEnabled(False)
         self.btn_compare_preview.setToolTip("Bật hoặc tắt màn kéo chia đôi so sánh trước và sau khi xem trước")
         self.btn_compare_preview.clicked.connect(self._toggle_compare_preview)
+        show_when_enabled(self.btn_compare_preview)
         summary_row.addWidget(self.btn_compare_preview)
 
         self.btn_open_last_output = PushButton("Mở kết quả", self)
@@ -612,6 +613,7 @@ class HomeInterface(QWidget):
         self.btn_open_last_output.setEnabled(False)
         self.btn_open_last_output.setToolTip("Mở thư mục chứa tệp vừa xuất")
         self.btn_open_last_output.clicked.connect(self._open_last_output_location)
+        show_when_enabled(self.btn_open_last_output)
         summary_row.addWidget(self.btn_open_last_output)
 
         self.btn_toggle_log = PushButton("Xem nhật ký", self)
@@ -619,9 +621,6 @@ class HomeInterface(QWidget):
         self.btn_toggle_log.setCheckable(True)
         self.btn_toggle_log.setChecked(False)
         self.btn_toggle_log.clicked.connect(self._toggle_log_panel)
-        summary_row.addWidget(self.btn_toggle_log)
-
-        status_card_layout.addLayout(summary_row)
 
         self.progress_detail_widget = QWidget(self)
         progress_detail_layout = QHBoxLayout(self.progress_detail_widget)
@@ -666,8 +665,6 @@ class HomeInterface(QWidget):
         self.log_panel.setVisible(False)
         status_card_layout.addWidget(self.log_panel)
 
-        self.status_bar_card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
-        left_layout.addWidget(self.status_bar_card)
         left_container.setMinimumWidth(460)
         self.main_splitter.addWidget(left_container)
 
@@ -739,65 +736,56 @@ class HomeInterface(QWidget):
         task_list_layout.addWidget(self.task_list_component)
         task_list_container.setLayout(task_list_layout)
         task_list_container.setMinimumHeight(110)
-        right_layout.addWidget(task_list_container, 1)  # 占满剩余空间
+        right_layout.addWidget(task_list_container, 1)
+        show_with_rows(task_list_container, self.task_list_component.table, 2)
         
-        # Thẻ chứa các nút bấm hành động (3 hàng cân đối, chuẩn Fluent UI)
-        button_container = CardWidget(self)
-        button_layout = QGridLayout(button_container)
-        button_layout.setContentsMargins(16, 16, 16, 16)
-        button_layout.setSpacing(10)
-        self.button_layout = button_layout
-        
-        # Hàng 0: Mở tệp / Tạm dừng hàng đợi & Thêm vùng xóa
         self.file_button = PushButton(tr['SubtitleExtractorGUI']['Open'], self)
         self.file_button.setIcon(FluentIcon.FOLDER)
         self.file_button.clicked.connect(self.open_file)
-        button_layout.addWidget(self.file_button, 0, 0)
         
-        self.add_area_button = PushButton(tr['Setting']['AddArea'], self)
+        self.add_area_button = TransparentPushButton(tr['Setting']['AddArea'], self)
         self.add_area_button.setIcon(FluentIcon.ADD)
         self.add_area_button.setToolTip(tr['Setting']['AddAreaTooltip'])
         self.add_area_button.clicked.connect(self.add_area_button_clicked)
-        button_layout.addWidget(self.add_area_button, 0, 1)
+        tools = self.setting_interface.tools_flow
+        tools.insertWidget(tools.count() - 1, self.add_area_button)
         
-        # Hàng 1: Xem trước mặt nạ và nút Chạy / Dừng
         self.mask_preview_button = PushButton(tr['Setting']['MaskPreview'], self)
         self.mask_preview_button.setIcon(FluentIcon.VIEW)
         self.mask_preview_button.setToolTip(tr['Setting']['MaskPreviewTooltip'])
         self.mask_preview_button.clicked.connect(self.mask_preview_button_clicked)
-        button_layout.addWidget(self.mask_preview_button, 1, 0)
+        summary_row.addWidget(self.mask_preview_button)
         
         self.run_button = PrimaryPushButton(tr['SubtitleExtractorGUI']['Run'], self)
         self.run_button.setIcon(FluentIcon.PLAY)
         self.run_button.clicked.connect(self.run_button_clicked)
-        button_layout.addWidget(self.run_button, 1, 1)
+        summary_row.addWidget(self.run_button)
         
         self.stop_button = PushButton(tr['SubtitleExtractorGUI']['Stop'], self)
         self.stop_button.setIcon(MyFluentIcon.Stop)
         self.stop_button.setVisible(False)
         self.stop_button.clicked.connect(self.stop_button_clicked)
-        button_layout.addWidget(self.stop_button, 1, 1)
+        summary_row.addWidget(self.stop_button)
         
         self.pause_resume_button = PushButton(tr['Setting'].get('PauseQueue', "Tạm dừng hàng đợi"), self)
         self.pause_resume_button.setIcon(FluentIcon.PAUSE)
         self.pause_resume_button.setVisible(False)
         self.pause_resume_button.clicked.connect(self.pause_resume_button_clicked)
-        button_layout.addWidget(self.pause_resume_button, 0, 0)
         
-        # Hàng 2: Lưu cài đặt
         self.btn_save_config = PushButton("Lưu cài đặt", self)
         self.btn_save_config.setIcon(FluentIcon.SAVE)
         self.btn_save_config.clicked.connect(self.save_remover_config)
-        button_layout.addWidget(self.btn_save_config, 2, 0, 1, 2)
+        self.more_button = MoreButton("Thêm", (self.btn_toggle_log, self.btn_save_config), self)
+        self.header.add(self.more_button, self.pause_resume_button, self.file_button)
 
-        right_layout.addWidget(button_container)
 
         # Bảng cài đặt không có thanh cuộn ngang nên cột phải phải đủ rộng cho nội dung
         right_container.setMinimumWidth(max(330, self.settings_container.minimumSizeHint().width() + 8))
         self.main_splitter.addWidget(right_container)
         self.main_splitter.setStretchFactor(0, 2)
         self.main_splitter.setStretchFactor(1, 1)
-        main_layout.addWidget(self.main_splitter)
+        main_layout.addWidget(self.main_splitter, 1)
+        main_layout.addWidget(self.status_bar_card)
 
         self.setAcceptDrops(True)
 
@@ -1438,7 +1426,6 @@ class HomeInterface(QWidget):
                                     from src.core.tools.model_config import ModelConfig
                                     det_dir = ModelConfig().DET_MODEL_DIR
                                 self._cached_paddle_engine = build_paddle_text_detector(
-                                    lang=paddle_lang,
                                     device="gpu" if config.hardwareAcceleration.value else "cpu",
                                     model_dir=det_dir,
                                 )
@@ -1903,7 +1890,7 @@ class HomeInterface(QWidget):
                 self.btn_compare_preview.setChecked(False)
             if hasattr(self, 'status_summary_label'):
                 self.status_summary_label.setText("Sẵn sàng xử lý video")
-                self.status_summary_label.setStyleSheet("")
+                set_tone(self.status_summary_label)
             if hasattr(self, 'video_display_component'):
                 self.video_display_component.clear_display()
 
@@ -2649,10 +2636,8 @@ class HomeInterface(QWidget):
             summary_text = text if len(text) <= 160 else f"{text[:157]}..."
             self.status_summary_label.setText(summary_text)
             self.status_summary_label.setToolTip(text)
-            if color != '#2980b9':
-                self.status_summary_label.setStyleSheet(f"color: {color};")
-            else:
-                self.status_summary_label.setStyleSheet("")
+            set_tone(self.status_summary_label,
+                     {'#e74c3c': "error", '#27ae60': "success", '#f39c12': "warning"}.get(color, "normal"))
         try:
             print(*args)
         except Exception:
@@ -2698,7 +2683,7 @@ class HomeInterface(QWidget):
             self.output_text.clear()
         if hasattr(self, 'status_summary_label') and self.status_summary_label:
             self.status_summary_label.setText("Đã xóa nhật ký hoạt động")
-            self.status_summary_label.setStyleSheet("")
+            set_tone(self.status_summary_label)
 
     def _open_last_output_location(self):
         """Mở thư mục chứa tệp kết quả vừa xử lý xong."""

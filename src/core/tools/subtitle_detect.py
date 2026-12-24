@@ -1,3 +1,4 @@
+import importlib.util
 import sys
 import logging
 logging.getLogger("RapidOCR").setLevel(logging.ERROR)
@@ -51,6 +52,18 @@ def overlaps_selected_region(box, roi, min_ratio=0.15):
     return center_inside or (overlap_ratio >= min_ratio)
 
 
+class _RapidPolygons:
+    """Dùng RapidOCR với cùng kiểu kết quả của PaddleX khi máy không có PaddleOCR."""
+
+    def __init__(self):
+        from src.ai_engines.text_reader import ListReader
+        self.engine = ListReader(recognize=False)
+
+    def predict(self, frame):
+        lines, _ = self.engine(frame)
+        return [{"dt_polys": line[0]} for line in lines or []]
+
+
 class SubtitleDetect:
     """
     文本框检测类，用于检测视频帧中是否存在文本框
@@ -97,8 +110,10 @@ class SubtitleDetect:
         mode_val = mode.value if hasattr(mode, 'value') else str(mode)
         
         if mode_val == SubtitleDetectMode.RAPID_OCR.value:
-            from src.ai_engines.text_reader import ListReader
-            return ListReader(recognize=False)
+            return _RapidPolygons()
+        elif importlib.util.find_spec("paddleocr") is None:
+            # Bản cài đặt không kèm PaddleOCR để giảm dung lượng.
+            return _RapidPolygons()
         elif mode_val == SubtitleDetectMode.PADDLE_OCR.value:
             # PaddleOCR cổ điển: dùng build_paddleocr không truyền model dir
             from src.ai_engines.paddle_compat import build_paddleocr
@@ -170,37 +185,25 @@ class SubtitleDetect:
 
     def _get_polygons_from_ocr(self, img):
         """Trích xuất danh sách đa giác nguyên bản (N, 2) từ RapidOCR hoặc PaddleOCR."""
-        mode = config.subtitleDetectMode.value
-        mode_val = mode.value if hasattr(mode, 'value') else str(mode)
         polygons = []
         try:
-            if mode_val == SubtitleDetectMode.RAPID_OCR.value:
-                result_rapid, _ = self.text_detector(img)
-                if result_rapid:
-                    for line in result_rapid:
-                        if isinstance(line, (list, tuple)) and len(line) >= 1:
-                            box = line[0]
-                            pts = np.asarray(box, dtype=np.int32)
-                            if pts.ndim == 2 and pts.shape[0] >= 3:
-                                polygons.append(pts)
-            else:
-                results = self.text_detector.predict(img)
-                for res in results:
-                    dt_polys = res.get('dt_polys') if isinstance(res, dict) else getattr(res, 'dt_polys', None)
-                    if dt_polys is None or len(dt_polys) == 0:
-                        continue
-                    poly_list = dt_polys.tolist() if hasattr(dt_polys, 'tolist') else dt_polys
-                    if poly_list and isinstance(poly_list[0][0], (int, float)):
-                        poly_list = [poly_list]
-                    for p in poly_list:
-                        pts = np.asarray(p, dtype=np.int32)
-                        if pts.ndim == 2 and pts.shape[0] >= 3:
-                            polygons.append(pts)
+            results = self.text_detector.predict(img)
+            for res in results:
+                dt_polys = res.get('dt_polys') if isinstance(res, dict) else getattr(res, 'dt_polys', None)
+                if dt_polys is None or len(dt_polys) == 0:
+                    continue
+                poly_list = dt_polys.tolist() if hasattr(dt_polys, 'tolist') else dt_polys
+                if poly_list and isinstance(poly_list[0][0], (int, float)):
+                    poly_list = [poly_list]
+                for p in poly_list:
+                    pts = np.asarray(p, dtype=np.int32)
+                    if pts.ndim == 2 and pts.shape[0] >= 3:
+                        polygons.append(pts)
         except Exception as e:
             err_lower = str(e).lower()
             if isinstance(e, MemoryError) or "unable to allocate" in err_lower or "out of memory" in err_lower:
                 self._release_ocr_memory()
-                if mode_val != SubtitleDetectMode.RAPID_OCR.value:
+                if not isinstance(self.text_detector, _RapidPolygons):
                     # Bộ đọc dự phòng tự chọn GPU hoặc CPU, nên không bỏ sót chữ của khung này.
                     from src.ai_engines.text_reader import ListReader
                     if getattr(self, "_spare_reader", None) is None:
@@ -318,33 +321,19 @@ class SubtitleDetect:
     def _get_coordinates_from_paddle(self, img):
         """Run PaddleOCR/RapidOCR and return coordinates in (xmin,xmax,ymin,ymax) format."""
         
-        mode = config.subtitleDetectMode.value
-        mode_val = mode.value if hasattr(mode, 'value') else str(mode)
-        
-        if mode_val == SubtitleDetectMode.RAPID_OCR.value:
-            # RapidOCR returns a tuple (result, _)
-            # result is a list of [box, text, score]
-            result_rapid, _ = self.text_detector(img)
-            coordinate_list = []
-            if result_rapid:
-                for line in result_rapid:
-                    box, text, score = line
-                    coordinate_list.extend(get_coordinates([box]))
-            return coordinate_list
-        else:
-            # PaddleOCR wrapper returns a list of {'dt_polys': box}
-            results = self.text_detector.predict(img)
-            coordinate_list = []
-            for res in results:
-                dt_polys = res.get('dt_polys') if isinstance(res, dict) else getattr(res, 'dt_polys', None)
-                if dt_polys is None or len(dt_polys) == 0:
-                    continue
-                poly_list = dt_polys.tolist() if hasattr(dt_polys, 'tolist') else dt_polys
-                # Handle both single polygon (list of points) and list of polygons
-                if poly_list and isinstance(poly_list[0][0], (int, float)):
-                    poly_list = [poly_list]
-                coordinate_list.extend(get_coordinates(poly_list))
-            return coordinate_list
+        # Every wrapper returns a list of {'dt_polys': box}
+        results = self.text_detector.predict(img)
+        coordinate_list = []
+        for res in results:
+            dt_polys = res.get('dt_polys') if isinstance(res, dict) else getattr(res, 'dt_polys', None)
+            if dt_polys is None or len(dt_polys) == 0:
+                continue
+            poly_list = dt_polys.tolist() if hasattr(dt_polys, 'tolist') else dt_polys
+            # Handle both single polygon (list of points) and list of polygons
+            if poly_list and isinstance(poly_list[0][0], (int, float)):
+                poly_list = [poly_list]
+            coordinate_list.extend(get_coordinates(poly_list))
+        return coordinate_list
 
     def _merge_close_boxes(self, boxes, x_thresh=50, y_thresh=15):
         """

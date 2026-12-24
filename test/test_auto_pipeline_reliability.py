@@ -836,7 +836,7 @@ Dialogue: 0,0:00:05.00,0:00:07.80,Default,Người nói 2,0,0,0,,Câu thoại AS
 
     def test_step0_has_identify_button_enabled_only_when_srt_and_video_present(self):
         """
-        Xác minh Bước 1 (Nguồn Đầu Vào) có nút 'Nhận Diện Nhân Vật Từ Video + SRT':
+        Xác minh Bước 1 (Nguồn Đầu Vào) có nút 'Nhận diện nhân vật từ video + SRT':
         1. Nút bị vô hiệu hóa khi chưa nạp cả SRT lẫn video.
         2. Nút bị vô hiệu hóa khi chỉ có SRT mà chưa có video.
         3. Nút được kích hoạt khi cả SRT hợp lệ và video đều đã được nạp.
@@ -1044,13 +1044,13 @@ Dialogue: 0,0:00:05.00,0:00:07.80,Default,Người nói 2,0,0,0,,Câu thoại AS
         ui.subtitle_blocks = [b1, b2, b3]
         ui._populate_subtitle_table()
 
-        bg2 = ui.sub_table.item(1, 0).background().color()
-        self.assertGreater(bg2.red(), 240)
-        self.assertGreater(bg2.green(), 230)
+        from src.desktop.ui.component.design import ROW_REVIEW, ROW_UNASSIGNED
 
-        bg3 = ui.sub_table.item(2, 0).background().color()
-        self.assertGreater(bg3.red(), 240)
-        self.assertLess(bg3.green(), 240)
+        self.assertEqual(ui.sub_table.item(0, 0).background().color().alpha(), 0)
+        self.assertEqual(ui.sub_table.item(1, 0).background().color(), ROW_REVIEW)
+        self.assertEqual(ui.sub_table.item(2, 0).background().color(), ROW_UNASSIGNED)
+        # Màu phải đủ trong để chữ trắng vẫn đọc được ở nền tối
+        self.assertLess(max(ROW_REVIEW.alpha(), ROW_UNASSIGNED.alpha()), 80)
 
     def test_batch_assign_speaker_updates_selected_rows_and_locks(self):
         """
@@ -1266,7 +1266,7 @@ Dialogue: 0,0:00:05.00,0:00:07.80,Default,Người nói 2,0,0,0,,Câu thoại AS
 
         # Tạo một nút con trong một container tạm rồi xóa container
         temp_container = QWidget()
-        btn = PushButton("Nghe Thử Giọng", temp_container)
+        btn = PushButton("Nghe thử giọng", temp_container)
         ui._active_audition_button = btn
 
         # Xóa container khiến đối tượng C++ của btn bị delete

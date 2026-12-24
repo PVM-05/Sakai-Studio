@@ -1340,8 +1340,8 @@ def test_character_voice_profiles_overview_layout_and_count(tmp_path):
 
 def test_sub_table_voice_source_column_display_and_sync(tmp_path):
     """
-    Xác minh Cột 4 'Loại Giọng & Nguồn':
-    - Tiêu đề cột phải là 'Loại Giọng & Nguồn'.
+    Xác minh Cột 4 'Loại giọng và nguồn':
+    - Tiêu đề cột phải là 'Loại giọng và nguồn'.
     - Định dạng hiển thị chuẩn: 'Nhân bản giọng từ video', 'Giọng thiết kế: {tên}', 'Chưa có giọng'.
     - Khi thay đổi Nhân vật ở Cột 3, Cột 4 phải tự động cập nhật đúng loại giọng của nhân vật mới.
     """
@@ -1356,7 +1356,7 @@ def test_sub_table_voice_source_column_display_and_sync(tmp_path):
     sf.write(ref_wav, _make_sine_wave(1.5, 16000), 16000)
 
     header_col4 = ui.sub_table.horizontalHeaderItem(4).text()
-    assert header_col4 == "Loại Giọng & Nguồn"
+    assert header_col4 == "Loại giọng và nguồn"
 
     b1 = SubtitleBlock(1, "00:00:01,000", "00:00:03,000", "Câu 1", speaker="Nhân vật 1", voice_ref_path=ref_wav)
     b2 = SubtitleBlock(2, "00:00:04,000", "00:00:06,000", "Câu 2", speaker="Nhân vật 2", voice_instruct="Nam trầm")
@@ -1484,20 +1484,20 @@ def test_audition_rejects_missing_clone_audio_sample():
     launch_called = []
     ui._launch_worker = lambda *a, **k: launch_called.append(True)
 
-    btn = PushButton("Nghe Thử Giọng")
+    btn = PushButton("Nghe thử giọng")
     ui._audition_character_voice("Nhân vật Thiếu Mẫu", btn)
 
     # Worker không được phép chạy
     assert len(launch_called) == 0
     # Nút phải được mở khóa và phục hồi văn bản
-    assert btn.text() == "Nghe Thử Giọng"
+    assert btn.text() == "Nghe thử giọng"
     assert btn.isEnabled() is True
 
 
 def test_audition_button_recovers_on_playback_end():
     """
     Xác minh phục hồi trạng thái nút nghe thử sau khi phát xong hoặc dừng phát:
-    - Khi phát xong (EndOfMedia), nút phải tự động chuyển về 'Nghe Thử Giọng' và được mở khóa.
+    - Khi phát xong (EndOfMedia), nút phải tự động chuyển về 'Nghe thử giọng' và được mở khóa.
     """
     from PySide6.QtWidgets import QApplication
     from PySide6.QtMultimedia import QMediaPlayer
@@ -1506,17 +1506,17 @@ def test_audition_button_recovers_on_playback_end():
 
     app = QApplication.instance() or QApplication([])
     ui = OmniVoiceInterface()
-    btn = PushButton("Nghe Thử Giọng")
+    btn = PushButton("Nghe thử giọng")
     ui._active_audition_button = btn
 
     # Giả lập trạng thái đang phát
-    btn.setText("Dừng Phát")
+    btn.setText("Dừng phát")
     btn.setEnabled(True)
 
     # Báo hiệu phát xong qua mediaStatusChanged
     ui._on_player_media_status_changed(QMediaPlayer.MediaStatus.EndOfMedia)
 
-    assert btn.text() == "Nghe Thử Giọng"
+    assert btn.text() == "Nghe thử giọng"
     assert btn.isEnabled() is True
     assert ui._active_audition_button is None
 
@@ -1910,7 +1910,7 @@ def test_character_overview_card_marks_review_needed_for_dict_profile(tmp_path):
 def test_audition_button_not_stuck_when_worker_is_running():
     """
     Xác minh khi hệ thống đang bận chạy tác vụ ngầm:
-    Bấm 'Nghe Thử Giọng' sẽ bị từ chối an toàn và nút không bị khóa ở trạng thái 'Đang tạo giọng...'.
+    Bấm 'Nghe thử giọng' sẽ bị từ chối an toàn và nút không bị khóa ở trạng thái 'Đang tạo giọng...'.
     """
     from unittest.mock import MagicMock
     from PySide6.QtWidgets import QApplication
@@ -1923,11 +1923,11 @@ def test_audition_button_not_stuck_when_worker_is_running():
     ui._worker = MagicMock()
     ui._worker.isRunning.return_value = True
 
-    btn = PushButton("Nghe Thử Giọng")
+    btn = PushButton("Nghe thử giọng")
     ui._audition_character_voice("Nhân vật 1", btn)
 
     # Nút không được phép bị chuyển sang Đang tạo giọng và phải luôn mở khóa
-    assert btn.text() == "Nghe Thử Giọng"
+    assert btn.text() == "Nghe thử giọng"
     assert btn.isEnabled() is True
 
 
@@ -2274,8 +2274,8 @@ def test_audition_all_speakers_queues_and_plays_sequentially():
     )
     ui.speaker_profiles = {"Nhân vật 1": prof1, "Nhân vật 2": prof2}
 
-    btn1 = PushButton("Nghe Thử Giọng")
-    btn2 = PushButton("Nghe Thử Giọng")
+    btn1 = PushButton("Nghe thử giọng")
+    btn2 = PushButton("Nghe thử giọng")
     ui._character_cards = [
         {"name": "Nhân vật 1", "button": btn1},
         {"name": "Nhân vật 2", "button": btn2},
@@ -2302,7 +2302,7 @@ def test_audition_all_speakers_queues_and_plays_sequentially():
     ui._stop_audition_all()
     assert ui._audition_all_active is False
     assert ui._audition_queue == []
-    assert "Toàn Bộ" in ui.btn_audition_all_speakers.text()
+    assert "toàn bộ" in ui.btn_audition_all_speakers.text()
 
 
 # ==============================================================================
@@ -2543,8 +2543,8 @@ def test_audition_all_queue_continues_on_individual_failure(running, monkeypatch
 def test_casting_table_has_two_separate_listen_buttons():
     """
     Xác minh bảng phân vai có đúng 2 nút nghe riêng biệt cho mỗi nhân vật:
-    - Nút 'Nghe Giọng Gốc' (phát mẫu âm thanh gốc).
-    - Nút 'Nghe Thử Giọng Trí Tuệ Nhân Tạo' (tổng hợp câu thử).
+    - Nút 'Nghe giọng gốc' (phát mẫu âm thanh gốc).
+    - Nút 'Nghe thử giọng trí tuệ nhân tạo' (tổng hợp câu thử).
     Không có nút chỉ mang tên 'Nghe Thử' không rõ nguồn gốc.
     """
     from PySide6.QtWidgets import QApplication, QPushButton
@@ -2569,8 +2569,8 @@ def test_casting_table_has_two_separate_listen_buttons():
     buttons = cell_widget.findChildren(QPushButton)
     btn_texts = [b.text() for b in buttons]
 
-    assert any("Giọng Gốc" in t for t in btn_texts), f"Thiếu nút Nghe Giọng Gốc, chỉ có: {btn_texts}"
-    assert any("Trí Tuệ Nhân Tạo" in t for t in btn_texts), f"Thiếu nút Nghe Thử Giọng TTNNT, chỉ có: {btn_texts}"
+    assert any("Giọng gốc" in t for t in btn_texts), f"Thiếu nút Nghe Giọng Gốc, chỉ có: {btn_texts}"
+    assert any("Giọng mới" in t for t in btn_texts), f"Thiếu nút Nghe Thử Giọng TTNNT, chỉ có: {btn_texts}"
     assert not any(t.strip() == "Nghe Thử" for t in btn_texts), f"Nút không rõ nguồn 'Nghe Thử' vẫn còn: {btn_texts}"
 
 
@@ -2598,7 +2598,7 @@ def test_voice_recommendation_widget_shows_top3_for_character():
     widget = ui._build_voice_recommendation_widget("Nhân vật thử nghiệm")
     assert widget is not None
 
-    apply_buttons = [b for b in widget.findChildren(QPushButton) if "Áp Dụng" in b.text()]
+    apply_buttons = [b for b in widget.findChildren(QPushButton) if "Áp dụng" in b.text()]
     assert 1 <= len(apply_buttons) <= 3, f"Số nút Áp Dụng phải từ 1 đến 3, hiện có: {len(apply_buttons)}"
 
     labels = widget.findChildren(QLabel)
@@ -2685,7 +2685,7 @@ def test_step0_default_voice_settings_collapsible_and_adaptive_mode():
 def test_step1_batch_actions_menu_and_safe_reset_dialog():
     """
     Xác minh Bước 1 (Quản Lý Nhân Vật):
-    1. Có nút menu 'Thao Tác Khác' chứa các tác vụ hàng loạt thay vì phơi ra nhiều nút bấm.
+    1. Có nút menu 'Thao tác khác' chứa các tác vụ hàng loạt thay vì phơi ra nhiều nút bấm.
     2. Thao tác đặt lại toàn bộ giọng có cơ chế xác nhận an toàn.
     """
     from PySide6.QtWidgets import QApplication
@@ -2697,7 +2697,7 @@ def test_step1_batch_actions_menu_and_safe_reset_dialog():
 
     # 1. Có nút menu thao tác khác
     assert hasattr(ui, "btn_more_actions"), "Thiếu nút menu Thao Tác Khác"
-    assert ui.btn_more_actions.text() == "Thao Tác Khác"
+    assert ui.btn_more_actions.text() == "Thao tác khác"
 
     # 2. Kiểm tra thao tác đặt lại toàn bộ có xác nhận
     ui.speaker_profiles = {
@@ -3219,7 +3219,7 @@ def test_subtitle_table_has_7_columns_with_listen_button():
 
     assert ui.sub_table.columnCount() == 7
     header_texts = [ui.sub_table.horizontalHeaderItem(c).text() for c in range(7)]
-    assert "Nghe Gốc" in header_texts[5] or "Nghe gốc" in header_texts[5]
+    assert "Nghe gốc" in header_texts[5] or "Nghe gốc" in header_texts[5]
 
     btn_listen = ui.sub_table.cellWidget(0, 5)
     assert isinstance(btn_listen, QPushButton)

@@ -3,12 +3,13 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QVBoxLayout, QWidget
 from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, ComboBox, InfoBar, MessageBox, ScrollArea)
 
 from src.core.config import config
 from src.core.dynamic_text import Track
 from src.core.tools.common_tools import is_image_file
+from src.desktop.ui.component.design import caption
 from src.desktop.ui.component.task_list_component import TaskStatus
 from src.desktop.ui.dynamic_text_interface import DynamicTextInterface
 from src.desktop.ui.home_interface import HomeInterface
@@ -45,11 +46,9 @@ class RemovalWorkspace(QWidget):
         self.goal = ComboBox(card)
         self.goal.addItems([name for name, _ in GOALS])
         body.addWidget(self.goal)
-        self.about = CaptionLabel(card)
-        self.about.setWordWrap(True)
+        self.about = caption(parent=card)
         body.addWidget(self.about)
-        self.hint = CaptionLabel(card)
-        self.hint.setWordWrap(True)
+        self.hint = caption(parent=card, tone="accent")
         body.addWidget(self.hint)
         home.right_layout.insertWidget(0, card)
 
@@ -69,19 +68,12 @@ class RemovalWorkspace(QWidget):
         self.remaining = CaptionLabel(home)
         self.remaining.hide()
         home.summary_row.insertWidget(2, self.remaining)
-        # Hai nút dùng chung một ô. Đặt chồng trong lưới thì nút ẩn làm mất khoảng cách giữa các hàng.
-        for shared, extra, row, column in ((home.add_area_button, editor.draw, 0, 1),
-                                           (home.mask_preview_button, editor.preview, 1, 0)):
-            home.button_layout.removeWidget(shared)
-            cell = QHBoxLayout()
-            cell.addWidget(shared)
-            cell.addWidget(extra)
-            home.button_layout.addLayout(cell, row, column)
+        # Nút của phần bám chữ đứng cạnh nút cùng vai trò, mỗi lúc chỉ một nút hiện
+        home.summary_row.insertWidget(home.summary_row.indexOf(home.mask_preview_button)+1, editor.preview)
         editor.slider.hide()
         self.region_parts = (home.settings_scroll, home.setting_interface.tools_card, home.status_summary_label,
-                             home.btn_compare_preview, home.add_area_button, home.mask_preview_button,
-                             home.btn_save_config)
-        self.text_parts = (self.text_scroll, editor.tools, editor.status, editor.draw, editor.preview)
+                             home.mask_preview_button)
+        self.text_parts = (self.text_scroll, editor.tools, editor.status, editor.preview)
         # Bảng chữ không có thanh cuộn ngang nên cột phải phải đủ rộng cho cả hai bảng
         column = home.right_layout.parentWidget()
         column.setMinimumWidth(max(column.minimumWidth(), editor.panel.minimumSizeHint().width() + 8))
@@ -111,12 +103,15 @@ class RemovalWorkspace(QWidget):
     def _goal_changed(self, *_):
         goal = self.goal.currentIndex()
         text = goal != REGION
-        view = self.home.video_display_component
+        home = self.home
+        view = home.video_display_component
         self.about.setText(GOALS[goal][1])
         for part in self.region_parts:
             part.setVisible(not text)
         for part in self.text_parts:
             part.setVisible(text)
+        home.btn_compare_preview.setVisible(not text and home.btn_compare_preview.isEnabled())
+        home.more_button.set_sources((home.btn_toggle_log,) if text else (home.btn_toggle_log, home.btn_save_config))
         view.set_regions_enabled(not text)
         if text:
             view.set_compare_mode(False)
@@ -318,7 +313,7 @@ class RemovalWorkspace(QWidget):
         done = sum(status == TaskStatus.COMPLETED for status, _ in self.results)
         failed = len(self.results)-done
         if failed:
-            InfoBar.warning("Xóa phụ đề", f"Xong {done} video, {failed} video bị lỗi. Bấm Xem nhật ký để biết lý do.",
+            InfoBar.warning("Xóa phụ đề", f"Xong {done} video, {failed} video bị lỗi. Mở Thêm rồi chọn Xem nhật ký để biết lý do.",
                             parent=self.window(), duration=6000)
         elif done:
             InfoBar.success("Xóa phụ đề", f"Đã xử lý xong {done} video.", parent=self.window())

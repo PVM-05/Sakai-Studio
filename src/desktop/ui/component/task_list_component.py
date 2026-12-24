@@ -14,6 +14,7 @@ from PySide6.QtGui import QColor, QBrush
 import platform
 import subprocess
 
+from src.desktop.ui.component.design import set_tone, tone_color
 from src.core.config import config, tr
 from src.core.tools.common_tools import is_image_file, is_video_file
 
@@ -124,10 +125,11 @@ class TaskListComponent(QWidget):
         self.table.clicked.connect(self.on_task_clicked)
         self.table.currentCellChanged.connect(self._on_current_cell_changed)
 
-        self.empty_state_label = CaptionLabel("Chưa có video nào. Kéo thả tệp vào đây hoặc bấm Mở", self)
+        self.empty_state_label = CaptionLabel("Hàng đợi trống. Thả một hoặc nhiều video vào đây.", self)
         self.empty_state_label.setAlignment(Qt.AlignCenter)
         self.empty_state_label.setWordWrap(True)
-        self.empty_state_label.setStyleSheet("color: #888888; padding: 14px;")
+        self.empty_state_label.setMargin(14)
+        set_tone(self.empty_state_label, "muted")
         
         self.setAcceptDrops(True)
         self.table.setAcceptDrops(True)
@@ -136,13 +138,14 @@ class TaskListComponent(QWidget):
             self.table.viewport().installEventFilter(self)
 
         layout.addWidget(self.table, 1)
-        layout.addWidget(self.empty_state_label)
+        layout.addWidget(self.empty_state_label, 1)
         self._sync_empty_state()
 
     def _sync_empty_state(self):
         has_rows = len(self.tasks) > 0
         if hasattr(self, 'empty_state_label'):
             self.empty_state_label.setVisible(not has_rows)
+            self.table.setVisible(has_rows)
 
     def eventFilter(self, watched, event):
         if self.acceptDrops() and watched in (self.table, getattr(self.table, 'viewport', lambda: None)()):
@@ -296,19 +299,19 @@ class TaskListComponent(QWidget):
                     TaskStatus.PENDING: tr['TaskList']['Pending'],
                     TaskStatus.PROCESSING: tr['TaskList']['Processing'],
                     TaskStatus.COMPLETED: tr['TaskList']['Completed'],
-                    TaskStatus.WARNING: TaskStatus.WARNING.value,
+                    TaskStatus.WARNING: "Cần kiểm tra",
                     TaskStatus.FAILED: tr['TaskList']['Failed'],
                 }
                 status_item.setText(status_map.get(status, status.value))
 
                 if status == TaskStatus.COMPLETED:
-                    status_item.setForeground(QBrush(QColor("#2ecc71")))
+                    status_item.setForeground(QBrush(tone_color("success")))
                 elif status == TaskStatus.WARNING:
-                    status_item.setForeground(QBrush(QColor("#f39c12")))
+                    status_item.setForeground(QBrush(tone_color("warning")))
                 elif status == TaskStatus.PROCESSING:
-                    status_item.setForeground(QBrush(QColor("#3498db")))
+                    status_item.setForeground(QBrush(tone_color("accent")))
                 elif status == TaskStatus.FAILED:
-                    status_item.setForeground(QBrush(QColor("#e74c3c")))
+                    status_item.setForeground(QBrush(tone_color("error")))
                 else:
                     status_item.setForeground(QBrush())
 
@@ -621,7 +624,7 @@ class TaskListComponent(QWidget):
                 TaskStatus.PENDING: tr['TaskList']['Pending'],
                 TaskStatus.PROCESSING: tr['TaskList']['Processing'],
                 TaskStatus.COMPLETED: tr['TaskList']['Completed'],
-                TaskStatus.WARNING: TaskStatus.WARNING.value,
+                TaskStatus.WARNING: "Cần kiểm tra",
                 TaskStatus.FAILED: tr['TaskList']['Failed']
             }
             status_text = status_map.get(task.status, task.status.value)
@@ -634,13 +637,13 @@ class TaskListComponent(QWidget):
             
             # Cập nhật màu sắc chữ trạng thái
             if task.status == TaskStatus.COMPLETED:
-                item2.setForeground(QBrush(QColor("#2ecc71")))
+                item2.setForeground(QBrush(tone_color("success")))
             elif task.status == TaskStatus.WARNING:
-                item2.setForeground(QBrush(QColor("#f39c12")))
+                item2.setForeground(QBrush(tone_color("warning")))
             elif task.status == TaskStatus.PROCESSING:
-                item2.setForeground(QBrush(QColor("#3498db")))
+                item2.setForeground(QBrush(tone_color("accent")))
             elif task.status == TaskStatus.FAILED:
-                item2.setForeground(QBrush(QColor("#e74c3c")))
+                item2.setForeground(QBrush(tone_color("error")))
                 
             self.table.setItem(row, 0, item0)
             self.table.setItem(row, 1, item1)

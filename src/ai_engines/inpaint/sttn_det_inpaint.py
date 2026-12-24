@@ -11,6 +11,7 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from src.core.config import config
+from src.core.tools.core_weights import ensure_weight
 from src.ai_engines.inpaint.sttn.network_sttn import InpaintGenerator
 from src.ai_engines.inpaint.utils.sttn_utils import Stack, ToTorchFormatTensor
 from src.core.tools.inpaint_tools import get_inpaint_area_by_mask, blend_inpaint, detect_scene_cuts_in_frames
@@ -27,7 +28,7 @@ class STTNDetInpaint:
         # 1. 创建InpaintGenerator模型实例并装载到选择的设备上
         self.model = InpaintGenerator().to(self.device)
         # 2. 载入预训练模型的权重，转载模型的状态字典
-        self.model.load_state_dict(torch.load(model_path, map_location='cpu')['netG'])
+        self.model.load_state_dict(torch.load(ensure_weight(model_path), map_location='cpu')['netG'])
         # 3. # 将模型设置为评估模式
         self.model.eval()
         # 模型输入用的宽和高
