@@ -280,7 +280,7 @@ class DynamicTextInterface(QWidget):
         holder = QHBoxLayout()
         self.scope = combo(holder, list(SCOPES.values()),
                            "Dòng dịch là dòng nằm sát chữ Trung, ví dụ phụ đề song ngữ. "
-                           "Chỉ phụ đề phía dưới giữ nguyên biểu trưng, biển hiệu và chữ trên quần áo, đồng thời chạy nhanh hơn.")
+                           "Chỉ phụ đề phía dưới tự tìm hàng phụ đề của từng video, giữ nguyên biểu trưng, biển hiệu và chữ trên quần áo, đồng thời chạy nhanh hơn.")
         form.addRow(BodyLabel("Chữ cần xử lý:", self), holder)
         holder = QHBoxLayout()
         self.speed = combo(holder, ["Quét mỗi 5 khung", "Quét từng khung", "Quét mỗi 10 khung", "Bám hai chiều"],

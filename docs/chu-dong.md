@@ -96,9 +96,15 @@ Khi mục **Bỏ qua góc trên trái** đang bật và video dài từ 20 giây
 
 Mục này mặc định tắt. Khi bật, ứng dụng dùng thêm một mô hình tách nét chữ để thu hẹp vùng xóa quanh từng nét. Nhờ vậy ngôi sao, hình vẽ nhỏ và viền biển hiệu nằm sát chữ được giữ lại nhiều hơn. Chỗ nào mô hình không đọc rõ chữ thì giữ nguyên vùng xóa thường. Khung tự khoanh hoặc đã chỉnh tay vẫn được xóa toàn bộ.
 
-Mỗi dòng chữ cần thêm khoảng nửa giây. Dòng đứng yên hoặc trôi đều dùng lại kết quả trong tối đa 12 khung. Nếu thiếu bộ nhớ đồ họa, dòng đó dùng cách tách thường và thanh tiến độ ghi số lượt. Hình cùng màu và cùng độ dày với nét chữ, chẳng hạn tia sét, vẫn có thể bị xóa. Huy hiệu mà bước nhận diện đọc nhầm thành chữ còn bị xóa nhiều hơn khi bật mục này. Hãy đặt dòng đó sang Giữ.
+Mỗi dòng chữ cần thêm khoảng nửa giây. Dòng đứng yên hoặc trôi đều dùng lại kết quả trong tối đa 12 khung. Nếu thiếu bộ nhớ đồ họa, dòng đó dùng cách tách thường và thanh tiến độ ghi số lượt. Hình cùng màu và cùng độ dày với nét chữ, chẳng hạn tia sét, vẫn có thể bị xóa. Huy hiệu nằm sát đầu dòng, chỉ lấn một phần vào khung chữ, được giữ lại.
 
 Mục này cần GPU NVIDIA và tệp `src/ai_engines/models/hi-sam/tach-net.safetensors` nặng 203 MB. Tệp không nằm trong kho mã. Lệnh `python -m scripts.tao_mo_hinh_tach_net thu_muc` tạo tệp này từ hai tệp gốc, địa chỉ tải ghi ở đầu tệp lệnh. Mô hình rút gọn từ Hi-SAM, giấy phép Apache 2.0.
+
+## Tự tìm hàng phụ đề
+
+Khi chọn **Chỉ phụ đề phía dưới** và video dài từ 20 giây, ứng dụng xem trước 24 khung trải đều cả video để tìm hàng phụ đề. Đó là hàng ở phần dưới, canh giữa, có chữ khác nhau ở ít nhất 4 khung. Khi tìm thấy, ứng dụng chỉ xử lý chữ nằm đúng hàng và đúng cỡ đó, kèm dòng bị xuống hàng ngay cạnh. Trang chữ, biển hiệu và tiêu đề ở phần dưới được giữ lại.
+
+Nếu phụ đề của video không có vị trí cố định, ứng dụng xét chữ nằm ngang ở phần dưới như trước. Khi đó, dòng trôi theo cảnh quá một chiều cao chữ được tự đặt **Giữ** vì là chữ in trên vật. Bảng thông báo đứng yên ở phần dưới vẫn có thể bị coi là phụ đề. Phụ đề canh trái hoặc nằm phía trên không thuộc cách tự tìm này.
 
 ## Chấm điểm sau mỗi lần sửa
 

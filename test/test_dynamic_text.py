@@ -923,3 +923,61 @@ def test_careful_option_reaches_every_job_and_is_off_by_default(monkeypatch,tmp_
     finally:
         w.close()
         app.processEvents()
+
+
+def _talk(k):
+    """One frame of a video with a Chinese caption and its translation in fixed rows."""
+    return [(f"第{k}句台词不同",_row(700,1220,930,60)),(f"Line number {k} here",_row(620,1300,985,50))]
+
+
+def test_subtitle_rows_are_learned_and_spare_pages_and_signs():
+    from src.core import dynamic_text_auto as auto
+    shape = (1080,1920,3)
+    page = [(f"资料页第{k}行文字",_row(560,1500,760+60*k,50)) for k in range(4)]
+    rows = auto.locate_captions([_talk(k) if k%3 else page for k in range(24)],shape)
+    assert len(rows)==2 and abs(rows[0][0]-960/1080)<.01 and abs(rows[1][0]-1010/1080)<.01
+    pick = lambda readings: [readings[i][0] for i in sorted(auto.wanted(readings,shape,"subtitle",rows)[0])]
+    assert pick(_talk(99))==["第99句台词不同","Line number 99 here"]
+    assert pick([("商店招牌大字",_row(500,1300,820,120)),("右边的小字",_row(1250,1500,930,60))])==[]
+    # A wrapped line above, and a translation that OCR split in two.
+    wrapped = [("第一行很长的台词",_row(650,1270,868,60)),*_talk(1)[:1],
+               ("Line num",_row(620,860,985,50)),("ber one here",_row(880,1300,985,50))]
+    assert len(pick(wrapped))==4
+    # Without a habit, the lower middle of the picture counts as before.
+    assert auto.locate_captions([page]*24,shape)==[]
+    assert auto.wanted(_talk(1),shape,"subtitle")[0]=={0,1}
+
+
+def test_scattered_captions_do_not_make_a_row():
+    from src.core import dynamic_text_auto as auto
+    frames = [[(f"第{k}句台词不同",_row(600+20*(k%3),1320,(780,850,910,965)[k%4],50+15*(k%4)))] if k%2 else [] for k in range(12)]
+    assert auto.locate_captions(frames,(1080,1920,3))==[]
+
+
+def test_a_line_that_travels_with_the_scene_is_kept_as_a_sign():
+    from src.core import dynamic_text_auto as auto
+    still = dt.Track("字幕台词",{0:_row(700,1200,950),30:_row(700,1200,950)},action="erase")
+    sign = dt.Track("商店招牌",{0:_row(700,1200,950),30:_row(900,1400,950)},action="erase")
+    auto._keep_moving_signs([still,sign])
+    assert [still.action,sign.action]==["erase","keep"]
+
+
+def test_survey_only_reads_what_the_choices_need(monkeypatch):
+    from src.core import dynamic_text_auto as auto
+    asked = []
+    monkeypatch.setattr(auto,"_look_over",lambda source,stop,count: asked.append(count) or ([_talk(k) for k in range(count)],(1080,1920,3)))
+    assert auto.survey("v",Event(),False,"chinese")==(None,()) and not asked
+    assert auto.survey("v",Event(),True,"chinese")==([],()) and asked==[12]
+    logos,rows = auto.survey("v",Event(),False,"subtitle")
+    assert logos is None and len(rows)==2 and asked==[12,24]
+    monkeypatch.setattr(auto,"_look_over",lambda *_:([],None))
+    assert auto.survey("v",Event(),True,"subtitle")==(None,())
+
+
+def test_channel_name_is_found_when_ocr_spells_it_in_many_ways():
+    from src.core import dynamic_text_auto as auto
+    joined = _row(1520,1902)
+    readings = [[("摸鱼佬临风 bilibili",joined)]]*3+[[("bilibili",_row(1720,1900)),("摸鱼佬临风",_row(1532,1734))]]*4
+    readings += [[("摸鱼佬临风 Lilibili",joined)]]*2+[[]]*3
+    for shift in range(12):
+        assert auto.locate_logos(readings[shift:]+readings[:shift],(1080,1920,3))

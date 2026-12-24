@@ -147,6 +147,19 @@ class Refiner:
         return (x,y),likely
 
 
+def _of_this_line(strokes, inside, line):
+    """Drop a large shape that only dips into the box, such as an emblem above the text.
+
+    Smaller ones are letters that the box cuts through. They are erased as far as the box goes.
+    """
+    count,labels,stats,_ = cv2.connectedComponentsWithStats(strokes.astype(np.uint8),connectivity=8)
+    within = np.bincount(labels[inside],minlength=count)
+    size = np.maximum(stats[:,cv2.CC_STAT_WIDTH],stats[:,cv2.CC_STAT_HEIGHT])
+    keep = (within >= 0.5*stats[:,cv2.CC_STAT_AREA]) | (size < 0.8*line)
+    keep[0] = False
+    return keep[labels]
+
+
 def _around(strokes, box, line, reach):
     near = strokes & (cv2.dilate(box,dt._disc(2*max(4,int(line*0.14))+1)) > 0)
     return cv2.dilate(near.astype(np.uint8),dt._disc(2*max(1,round(reach*line))+1)) > 0
@@ -155,12 +168,16 @@ def _around(strokes, box, line, reach):
 def narrow(crop, q, mask, likely):
     """Combine the mask found from brightness with the strokes found by the model."""
     line = min(dt._dimensions(q))
-    old,strokes = mask > 0,likely > 0
+    old = mask > 0
     box = np.zeros(mask.shape,np.uint8)
     cv2.fillConvexPoly(box,np.rint(q).astype(np.int32),1)
+    strokes = _of_this_line(likely > 0,box > 0,line)
     margin = int(line*0.12)|1
     core = cv2.erode(box,np.ones((2*margin+1,)*2,np.uint8)) > 0
     own,wide = _around(strokes,box,line,0.1),_around(strokes,box,line,0.2)
+    foreign = (likely > 0) & ~strokes
+    if foreign.any():
+        old &= own | ~_around(foreign,box,line,0.1)
     along = max(q[1]-q[0],q[3]-q[0],key=np.linalg.norm)
     along = along/max(1e-6,np.linalg.norm(along))
     y,x = np.indices(mask.shape,np.float32)
@@ -174,8 +191,15 @@ def narrow(crop, q, mask, likely):
             out[here] = (own|(old&wide))[here]
     # A model that missed most of the line says nothing about which shapes are letters.
     known = old & core
-    drawings = _drawings(crop,box > 0,core,old,line) if known.any() and wide[known].mean() >= 0.5 else None
-    if drawings is not None and drawings.any():
+    out |= _punctuation(crop,box > 0,old,strokes,line)
+    if not known.any() or wide[known].mean() < 0.5:
+        return out.astype(np.uint8)*np.uint8(255)
+    # Every letter reaches the middle of the line. Specks along the border belong to something else.
+    count,labels = cv2.connectedComponents(out.astype(np.uint8))
+    size,middle = np.bincount(labels.ravel(),minlength=count),np.bincount(labels[core],minlength=count)
+    out &= ((middle >= 0.1*size) | (np.bincount(labels[wide],minlength=count) > 0))[labels]
+    drawings = _drawings(crop,box > 0,core,old,line)
+    if drawings.any():
         close = _around(strokes,box,line,0.02)
         count,labels = cv2.connectedComponents(drawings)
         for n in range(1,count):
@@ -183,6 +207,27 @@ def narrow(crop, q, mask, likely):
             if close[one].mean() < 0.05:
                 out[one] = False
     return out.astype(np.uint8)*np.uint8(255)
+
+
+def _punctuation(crop, inside, mask, strokes, line):
+    """Colons and brackets that the model overlooks: slim marks in the very colour of the letters."""
+    found = np.zeros(mask.shape,np.uint8)
+    ink = cv2.erode(strokes.astype(np.uint8),np.ones((3,3),np.uint8)) > 0
+    if np.count_nonzero(ink) < 20:
+        return found > 0
+    lab = cv2.cvtColor(crop,cv2.COLOR_BGR2LAB).astype(np.float32)
+    colour = np.median(lab[ink],0)
+    same = (np.linalg.norm((lab-colour)*[0.6,1,1],axis=2) < 25).astype(np.uint8)
+    count,labels,stats,_ = cv2.connectedComponentsWithStats(same,connectivity=8)
+    total = stats[:,cv2.CC_STAT_AREA]
+    share = lambda area: np.bincount(labels[area],minlength=count)/total
+    slim = np.minimum(stats[:,cv2.CC_STAT_WIDTH],stats[:,cv2.CC_STAT_HEIGHT])
+    tall = np.maximum(stats[:,cv2.CC_STAT_WIDTH],stats[:,cv2.CC_STAT_HEIGHT])
+    marks = ((share(inside) >= 0.95) & (share(mask) >= 0.8) & (share(strokes) < 0.2)
+             & (slim >= 0.05*line) & (slim <= 0.35*line) & (tall <= 1.1*line))
+    marks[0] = False
+    found[marks[labels]] = 1
+    return cv2.dilate(found,dt._disc(2*max(1,round(0.1*line))+1)) > 0
 
 
 def _drawings(crop, inside, core, mask, line):

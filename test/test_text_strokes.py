@@ -132,3 +132,40 @@ def test_the_stroke_model_leaves_the_card_before_the_video_model_runs():
     refine = SimpleNamespace(find=SimpleNamespace(rest=lambda: order.append("nghỉ")))
     run = _roomy(lambda images,masks: order.append("vẽ") or images,refine)
     assert run([1],[2]) == [1] and order == ["nghỉ","vẽ"]
+
+
+def test_an_emblem_that_dips_into_the_box_is_left_alone():
+    image,letters = scene()
+    emblem = np.zeros(letters.shape,np.uint8)
+    image[~letters] = 90
+    cv2.rectangle(emblem,(286,-10),(330,46),255,4)
+    cv2.rectangle(emblem,(286,10),(330,32),255,-1)
+    image[emblem > 0] = 255
+    old = np.zeros((90,340),np.uint8)
+    old[cv2.dilate((letters|(emblem > 0)).astype(np.uint8),np.ones((9,9)))[ROI] > 0] = 255
+    find = lambda crop: np.where(crop.max(axis=2) > 200,5.,-5.).astype(np.float32)
+    whole = np.zeros(letters.shape,bool)
+    whole[ROI] = ts.Refiner(find)(image,track(),Q,ROI,old) > 0
+    assert whole[letters].all()
+    assert not whole[emblem > 0].any()
+    # A letter of the next line is small. What the box covers of it is erased.
+    inside = np.indices(emblem.shape)[0] >= 40
+    assert ts._of_this_line(emblem > 0,inside,200).any()
+    assert not ts._of_this_line(emblem > 0,inside,50).any()
+
+
+def test_a_colon_that_the_model_overlooks_is_still_erased():
+    image,letters = scene()
+    image[~letters] = 90
+    colon = np.zeros(letters.shape,np.uint8)
+    for y in (62,76):
+        cv2.rectangle(colon,(290,y),(295,y+5),255,-1)
+    image[colon > 0] = 255
+    # A pale speck of the backdrop in the same place is no punctuation.
+    image[62:68,320:326] = 170
+    whole = np.zeros(letters.shape,bool)
+    whole[ROI] = ts.Refiner(Finder(letters))(image,track(),Q,ROI,full_mask()) > 0
+    assert whole[letters].all() and whole[colon > 0].all()
+    likely = np.where(letters,5.,-5.)[ROI]
+    marks = ts._punctuation(image[ROI],np.ones((90,340),bool),np.ones((90,340),bool),likely > 0,50)
+    assert marks[(colon > 0)[ROI]].all() and not marks[45,303]
