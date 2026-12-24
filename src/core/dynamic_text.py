@@ -76,9 +76,10 @@ class Track:
             self.corrections[i] = quad - interpolate(self.samples, self.keys, i)
 
 
-def read_ocr(max_width=None, *, dense=False):
+def read_ocr(max_width=None, *, dense=False, engine=None):
+    """Pass the `engine` of another reader to read at a second width without loading the models twice."""
     from src.ai_engines.text_reader import TextReader
-    engine = TextReader(limit=448 if dense else None)
+    engine = engine or TextReader(limit=448 if dense else None)
 
     def detect(frame):
         h, w = frame.shape[:2]
@@ -91,6 +92,7 @@ def read_ocr(max_width=None, *, dense=False):
         return [(text.strip(), np.asarray(points, np.float32)*scale) for points, text, score
                 in zip(result.boxes, result.txts, result.scores)
                 if text.strip() and score >= 0.5 and cv2.contourArea(np.float32(points)) >= 20]
+    detect.engine = engine
     return detect
 
 

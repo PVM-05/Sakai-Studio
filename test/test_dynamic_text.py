@@ -267,16 +267,19 @@ def test_ui_select_han_preserves_logo_and_digits(monkeypatch):
 
 def test_auto_scan_two_pass_filters_and_deduplicates(monkeypatch):
     from src.core import dynamic_text_auto as auto
-    def reader(width, dense=False):
+    def reader(width, dense=False, engine=None):
         hits = [("价格",box()),("00:10",box(140)),("标志",box()*0.2)]
+        if width>832:
+            hits = [("价",box()),("小牌",box(210))]
         if not dense:
             hits.append(("字幕",box(140)))
         return lambda f: hits
     monkeypatch.setattr(dt,"read_ocr",reader)
     detect = auto._reader(True,Event())
-    assert [t for t,_ in detect(0,scene())]==["价格","字幕"]
-    assert [t for t,_ in detect(6,scene())]==["价格"]
-    assert [t for t,_ in auto._reader(False,Event())(6,scene())]==["价格","标志"]
+    # The wider pass adds the small sign it alone can read, without repeating the line both can read.
+    assert [t for t,_ in detect(0,scene())]==["价格","小牌","字幕"]
+    assert [t for t,_ in detect(6,scene())]==["价格","小牌"]
+    assert [t for t,_ in auto._reader(False,Event())(6,scene())]==["价格","标志","小牌"]
 
 
 def test_auto_ui_runs_without_manual_scan(monkeypatch,tmp_path):
