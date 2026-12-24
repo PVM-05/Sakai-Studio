@@ -190,13 +190,15 @@ class SubtitleExtractorGUI(FluentWindow):
         nav.setMinimumExpandWidth(1160)
         nav.setAcrylicEnabled(False)
         self.addSubInterface(self.autoPipelineInterface, FluentIcon.HOME, "Tự động")
-        nav.addItemHeader("Công cụ")
+        # Fluent Widgets trước bản 1.10 chưa có tiêu đề nhóm, khi đó dùng đường kẻ để ứng dụng vẫn mở được.
+        header = getattr(nav, "addItemHeader", lambda text: nav.addSeparator())
+        header("Công cụ")
         for index, (key, name, icon) in enumerate(TOOLS):
             nav.addItem(key, icon, name, onClick=lambda _=False, i=index: self.open_tool(i), tooltip=name)
         self.toolsInterface.setProperty("isStackedTransparent", False)
         self.stackedWidget.addWidget(self.toolsInterface)
         self.toolsInterface.toolChanged.connect(self._sync_navigation)
-        nav.addItemHeader("Giọng nói")
+        header("Giọng nói")
         self.addSubInterface(self.omnivoiceInterface, FluentIcon.MICROPHONE, "Lồng tiếng")
         self.addSubInterface(self.mmoSettingInterface, FluentIcon.MARKET, "Cấu hình MMO", NavigationItemPosition.BOTTOM)
         self.addSubInterface(self.advancedSettingInterface, FluentIcon.SETTING, tr['Setting']['AdvancedSetting'], NavigationItemPosition.BOTTOM)
