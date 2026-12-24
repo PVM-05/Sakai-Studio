@@ -199,7 +199,7 @@ Dialogue: 0,0:00:05.00,0:00:07.80,Default,Người nói 2,0,0,0,,Câu thoại AS
         worker_a.finished_signal.connect(lambda ok, path, msg: results_a.append((ok, path, msg)))
 
         with mock.patch.object(worker_a, "_extract_ocr_subtitles", return_value=sample_blocks), \
-             mock.patch.object(worker_a, "_run_subtitle_remover", side_effect=lambda out_p: _create_dummy_video(out_p)), \
+             mock.patch.object(worker_a, "_run_subtitle_remover", side_effect=lambda out_p, **_: _create_dummy_video(out_p)), \
              mock.patch("src.desktop.ui.auto_pipeline_interface.SubtitleTranslator", side_effect=RuntimeError("API 401")):
             worker_a.run()
 
@@ -241,7 +241,7 @@ Dialogue: 0,0:00:05.00,0:00:07.80,Default,Người nói 2,0,0,0,,Câu thoại AS
         try:
             config.mmoEnableTTS.value = True
             with mock.patch.object(worker_b, "_extract_ocr_subtitles", return_value=sample_blocks), \
-                 mock.patch.object(worker_b, "_run_subtitle_remover", side_effect=lambda out_p: _create_dummy_video(out_p)), \
+                 mock.patch.object(worker_b, "_run_subtitle_remover", side_effect=lambda out_p, **_: _create_dummy_video(out_p)), \
                  mock.patch.object(worker_b, "_overlay_subtitle_ffmpeg", side_effect=lambda vin, ass, vout: shutil.copy2(vin, vout)), \
                  mock.patch("src.desktop.ui.auto_pipeline_interface.SubtitleTranslator") as mock_tr_cls, \
                  mock.patch("src.desktop.ui.auto_pipeline_interface.TTSEngine.from_app_config", return_value=fake_tts_engine):
@@ -340,7 +340,7 @@ Dialogue: 0,0:00:05.00,0:00:07.80,Default,Người nói 2,0,0,0,,Câu thoại AS
         try:
             config.mmoEnableTTS.value = False
             with mock.patch.object(worker, "_extract_ocr_subtitles", return_value=[]), \
-                 mock.patch.object(worker, "_run_subtitle_remover", side_effect=lambda out_p: _create_dummy_video(out_p)):
+                 mock.patch.object(worker, "_run_subtitle_remover", side_effect=lambda out_p, **_: _create_dummy_video(out_p)):
                 worker.run()
         finally:
             config.mmoEnableTTS.value = old_enable_tts
@@ -538,7 +538,7 @@ Dialogue: 0,0:00:05.00,0:00:07.80,Default,Người nói 2,0,0,0,,Câu thoại AS
         try:
             config.mmoEnableTTS.value = False
             with mock.patch.object(worker, "_extract_ocr_subtitles", return_value=[]), \
-                 mock.patch.object(worker, "_run_subtitle_remover", side_effect=lambda p: _create_dummy_video(p)):
+                 mock.patch.object(worker, "_run_subtitle_remover", side_effect=lambda p, **_: _create_dummy_video(p)):
                 worker.run()
         finally:
             config.mmoEnableTTS.value = old_enable_tts

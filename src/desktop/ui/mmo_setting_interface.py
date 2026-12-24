@@ -216,49 +216,16 @@ class MMOSettingInterface(ScrollArea):
         self.expandLayout.setSpacing(20)
         self.expandLayout.setContentsMargins(*PAGE_MARGINS)
 
-        self.title = PageHeader("Cấu hình MMO", "Kiểu phụ đề, biến đổi khung hình và giọng đọc cho lượt chạy hàng loạt.",
+        self.title = PageHeader("Cấu hình MMO", "Cách xóa chữ và giọng đọc cho lượt chạy hàng loạt.",
                                 self.scrollWidget)
         self.title.setFixedHeight(self.title.sizeHint().height())
         self.expandLayout.addWidget(self.title)
 
     def _init_settings(self):
         # =====================================================================
-        # NHÓM 1: BIẾN ĐỔI KHUNG HÌNH & PHỤ ĐỀ CHỐNG BẢN QUYỀN
+        # NHÓM 1: XÓA PHỤ ĐỀ
         # =====================================================================
-        self.mmoGroup = SettingCardGroup("Khung hình và phụ đề", self.scrollWidget)
-
-        self.flipCard = SwitchSettingCard(
-            FluentIcon.SYNC,
-            "Lật ngang khung hình video",
-            "Tự động lật ngược video theo chiều ngang để thay đổi bố cục hình ảnh gốc.",
-            configItem=config.mmoHorizontalFlip,
-            parent=self.mmoGroup,
-        )
-
-        self.speedCard = DoubleSpinBoxSettingCard(
-            FluentIcon.SPEED_OFF,
-            "Tốc độ phát video và âm thanh",
-            "Tăng hoặc giảm nhẹ tốc độ phát (ví dụ 1.05 hoặc 0.95) để thay đổi mã nhận diện thời gian.",
-            configItem=config.mmoSpeedMultiplier,
-            parent=self.mmoGroup,
-        )
-
-        self.cropCard = RangeSettingCard(
-            config.mmoCropPercentage,
-            FluentIcon.CUT,
-            "Tỷ lệ cắt viền khung hình",
-            "Cắt bớt phần trăm viền xung quanh khung hình từ 1% đến 50% để tránh trùng khớp khung hình.",
-            self.mmoGroup,
-        )
-
-        self.subStyleCard = ComboBoxSettingCard(
-            config.mmoSubStyle,
-            FluentIcon.FONT,
-            "Phong cách phụ đề chèn lại",
-            "Định dạng màu sắc và viền chữ nổi bật dành cho các nền tảng video ngắn.",
-            texts=["Vàng nổi bật", "Trắng viền đen", "Điện ảnh cổ điển", "Tùy chỉnh"],
-            parent=self.mmoGroup,
-        )
+        self.mmoGroup = SettingCardGroup("Xóa phụ đề", self.scrollWidget)
 
         self.smartMaskCard = SwitchSettingCard(
             FluentIcon.EDIT,
@@ -268,10 +235,6 @@ class MMOSettingInterface(ScrollArea):
             parent=self.mmoGroup,
         )
 
-        self.mmoGroup.addSettingCard(self.flipCard)
-        self.mmoGroup.addSettingCard(self.speedCard)
-        self.mmoGroup.addSettingCard(self.cropCard)
-        self.mmoGroup.addSettingCard(self.subStyleCard)
         self.mmoGroup.addSettingCard(self.smartMaskCard)
         self.expandLayout.addWidget(self.mmoGroup)
 

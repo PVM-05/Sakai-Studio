@@ -204,24 +204,20 @@ class TaskListComponent(QWidget):
             video_path: 视频文件路径
         """
         # 覆盖相同路径的任务
-        for row, task in enumerate(self.tasks[:]):
-            if task.path == video_path:
-                if not self.delete_task(row):
-                    return False
-                break
-                
+        row = self.find_task_index_by_path(video_path)
+        if row >= 0 and not self.delete_task(row):
+            return False
+
         # 获取文件名
         file_name = os.path.basename(video_path)
         
-        # Tự động kế thừa tùy chọn vùng chọn phụ đề và phân đoạn A-B từ nhiệm vụ hiện tại hoặc trước đó
+        # Kế thừa vùng chọn từ video trước. Đoạn A-B tính theo khung hình của riêng từng video nên không kế thừa
         default_options = {}
         if self.tasks:
             current_idx = self.get_current_task_index()
             ref_task = self.tasks[current_idx] if current_idx >= 0 else self.tasks[-1]
             if TaskOptions.SUB_AREAS.value in ref_task.options:
                 default_options[TaskOptions.SUB_AREAS.value] = list(ref_task.options[TaskOptions.SUB_AREAS.value])
-            if TaskOptions.AB_SECTIONS.value in ref_task.options:
-                default_options[TaskOptions.AB_SECTIONS.value] = list(ref_task.options[TaskOptions.AB_SECTIONS.value])
             if TaskOptions.PROTECTED_AREAS.value in ref_task.options:
                 default_options[TaskOptions.PROTECTED_AREAS.value] = list(ref_task.options[TaskOptions.PROTECTED_AREAS.value])
 

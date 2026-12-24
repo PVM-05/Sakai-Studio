@@ -480,7 +480,11 @@ class LlamaCppTranslator(BaseTranslator):
         if self.llm is None:
             model_p = Path(self.model_path)
             if not model_p.exists() or not model_p.is_file():
-                model_p = download_default_gguf_model(progress_callback=progress_callback)
+                # Cấu hình chỉ lưu tên tệp nên tìm lại trong thư mục models trước khi tải
+                match = next((p for p in get_available_gguf_models() if p.name == model_p.name), None)
+                if match is None and model_p.suffix.lower() == ".gguf" and model_p.name != DEFAULT_GGUF_NAME:
+                    raise FileNotFoundError(f"Không tìm thấy mô hình {model_p.name}. Hãy chọn lại mô hình dịch.")
+                model_p = match or download_default_gguf_model(progress_callback=progress_callback)
                 self.model_path = str(model_p)
 
             threads_count = max(1, (os.cpu_count() or 4) - 2)
@@ -640,6 +644,9 @@ class LlamaCppTranslator(BaseTranslator):
         raise RuntimeError("GGUF không trả về đủ câu dịch hợp lệ. Hãy kiểm tra mô hình và thử lại.")
 
 
+DEFAULT_GGUF_NAME = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+
+
 def get_available_gguf_models() -> List[Path]:
     models_dir = Path(__file__).parent / "models"
     models_dir.mkdir(parents=True, exist_ok=True)
@@ -650,7 +657,7 @@ def download_default_gguf_model(progress_callback=None) -> Path:
     """Tải tự động mô hình Qwen2.5 GGUF từ HuggingFace về thư mục models/."""
     models_dir = Path(__file__).parent / "models"
     models_dir.mkdir(parents=True, exist_ok=True)
-    target_file = models_dir / "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+    target_file = models_dir / DEFAULT_GGUF_NAME
     if target_file.exists():
         return target_file
 
@@ -660,7 +667,7 @@ def download_default_gguf_model(progress_callback=None) -> Path:
             progress_callback(0.1, "Đang tự động tải mô hình Qwen2.5-1.5B GGUF từ HuggingFace...")
         downloaded = hf_hub_download(
             repo_id="Qwen/Qwen2.5-1.5B-Instruct-GGUF",
-            filename="qwen2.5-1.5b-instruct-q4_k_m.gguf",
+            filename=DEFAULT_GGUF_NAME,
             local_dir=str(models_dir)
         )
         return Path(downloaded)

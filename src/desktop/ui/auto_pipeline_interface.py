@@ -33,12 +33,12 @@ from qfluentwidgets import (
 )
 
 from src.core.config import config, tr
-from src.ai_engines.translator import SubtitleTranslator, SubtitleBlock
+from src.ai_engines.translator import SubtitleTranslator, SubtitleBlock, blocks_to_srt
 from src.core.tools.subtitle_exporter import SubtitleExporter
 from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ActionBar, Field, MoreButton, PageHeader,
                                              caption, show_when_enabled)
 from src.desktop.ui.component.stepper import StepperWidget
-from src.desktop.ui.component.workflow import AUTO, NextButton, RevealButton
+from src.desktop.ui.component.workflow import AUTO, NextButton, RevealButton, ask
 from src.core.tools.folder_memory import FolderMemoryDialog
 from src.core.tools.common_tools import is_video_file
 from src.ai_engines.ocr_engine import VideoOcrEngine, SubtitleSegment
@@ -270,6 +270,7 @@ class SubtitleReviewDialog(QDialog):
 
         self.table = QTableWidget(len(blocks), 4, self)
         self.table.setHorizontalHeaderLabels(["STT", "Bắt đầu", "Kết thúc", "Văn bản phụ đề dịch"])
+        self.table.verticalHeader().hide()
         self.table.setColumnWidth(0, 50)
         self.table.setColumnWidth(1, 110)
         self.table.setColumnWidth(2, 110)
@@ -287,6 +288,10 @@ class SubtitleReviewDialog(QDialog):
         layout.addWidget(self.table, 1)
 
         btn_box = QHBoxLayout()
+        self.btn_stop = PushButton("Dừng luồng tự động", self)
+        self.btn_stop.setIcon(FluentIcon.CANCEL)
+        self.btn_stop.clicked.connect(self.reject)
+        btn_box.addWidget(self.btn_stop)
         btn_continue = PrimaryPushButton("Lưu và xuất video", self)
         btn_continue.setIcon(FluentIcon.PLAY)
         btn_continue.clicked.connect(self._save_and_accept)
@@ -294,6 +299,12 @@ class SubtitleReviewDialog(QDialog):
         btn_box.addWidget(btn_continue)
 
         layout.addLayout(btn_box)
+
+    def reject(self):
+        """Nút dừng, phím Esc và nút đóng cửa sổ đều đi qua đây, không được xuất video ngoài ý muốn."""
+        if ask(self, "Dừng luồng tự động?", "Video chưa được xuất, phần đã xử lý của video này sẽ bị bỏ.",
+               "Dừng luồng", "Tiếp tục duyệt"):
+            super().reject()
 
     def _save_and_accept(self):
         validated_updates = []
@@ -533,6 +544,8 @@ class AutoPipelineWorker(QThread):
         self._is_stopped = False
         self._stop_event = threading.Event()
         self.final_status: str = PIPELINE_FAILED
+        self.done_videos: List[str] = []
+        self.last_output: str = ""
         self._active_ocr_engine: Optional[VideoOcrEngine] = None
         self._active_tts_engine: Optional[TTSEngine] = None
         self._active_remover_process: Optional[multiprocessing.Process] = None
@@ -598,11 +611,15 @@ class AutoPipelineWorker(QThread):
         self._current_batch_total = batch_total
         prefix_tag = f"[Video {batch_idx}/{batch_total}] " if batch_total > 1 else ""
         stage_warnings: List[str] = []
+        extracted_blocks: List[SubtitleBlock] = []
 
         out_parent = Path(current_output_path).parent
         out_parent.mkdir(parents=True, exist_ok=True)
         run_temp_dir = tempfile.mkdtemp(prefix=f"sakai_pipeline_{uuid.uuid4().hex[:8]}_")
         self._current_run_temp_dir = run_temp_dir
+        # Kết xuất ra tệp tạm cùng thư mục, chỉ thay tệp đích khi mọi bước đã xong
+        out_p = Path(current_output_path)
+        render_path = str(out_p.with_name(f"{out_p.stem}.dang_xuat_{uuid.uuid4().hex[:8]}{out_p.suffix or '.mp4'}"))
 
         try:
             # =============================================================
@@ -652,7 +669,7 @@ class AutoPipelineWorker(QThread):
                             model=self.api_config.get("model_name", "gpt-4o-mini"),
                         )
 
-                        if self.engine_type == "llm" and self.api_config.get("custom_prompt"):
+                        if self.engine_type in ("llm", "gguf") and self.api_config.get("custom_prompt"):
                             if hasattr(translator.translator, "custom_prompt"):
                                 translator.translator.custom_prompt = (
                                     self.api_config.get("custom_prompt")
@@ -674,10 +691,7 @@ class AutoPipelineWorker(QThread):
             def task_subtitle_removal():
                 try:
                     self.log_signal.emit(f"  └─► [Nhánh Xóa Phụ Đề] Đang khởi chạy mô hình phục hồi nền ({self.inpaint_mode})...")
-                    try:
-                        self._run_subtitle_remover(cleaned_video_path, stage_warnings=stage_warnings)
-                    except TypeError:
-                        self._run_subtitle_remover(cleaned_video_path)
+                    self._run_subtitle_remover(cleaned_video_path, stage_warnings=stage_warnings)
                     self.log_signal.emit("  └─► [Nhánh Xóa Phụ Đề] Hoàn tất xóa phụ đề gốc khỏi video!")
                 except Exception as ex:
                     remover_error[0] = ex
@@ -786,14 +800,14 @@ class AutoPipelineWorker(QThread):
             )
 
             if sub_items:
-                self._overlay_subtitle_ffmpeg(cleaned_video_path, ass_path, current_output_path)
+                self._overlay_subtitle_ffmpeg(cleaned_video_path, ass_path, render_path)
             else:
-                shutil.copy2(cleaned_video_path, current_output_path)
+                shutil.copy2(cleaned_video_path, render_path)
 
             if self._is_stopped_requested():
                 return PIPELINE_CANCELLED, "Đã hủy tác vụ trong quá trình ghép phụ đề."
 
-            if not os.path.exists(current_output_path) or os.path.getsize(current_output_path) <= 0:
+            if not os.path.exists(render_path) or os.path.getsize(render_path) <= 0:
                 raise RuntimeError("Tệp video sau khi ghép phụ đề không tồn tại hoặc bị rỗng.")
 
             # --- BƯỚC 3.5: LỒNG TIẾNG OMNIVOICE TRÊN GPU (Nếu được bật) ---
@@ -827,7 +841,7 @@ class AutoPipelineWorker(QThread):
                     ducked_video_path = os.path.join(run_temp_dir, "ducked_output.mp4")
                     duck_vol = config.mmoAudioDuckingVolume.value if hasattr(config, "mmoAudioDuckingVolume") else 0.15
                     mix_ok = TTSEngine.mix_audio_ducking(
-                        current_output_path,
+                        render_path,
                         tts_temp_audio,
                         ducked_video_path,
                         duck_vol,
@@ -836,11 +850,15 @@ class AutoPipelineWorker(QThread):
                     if not mix_ok or not os.path.exists(ducked_video_path) or os.path.getsize(ducked_video_path) <= 0:
                         raise RuntimeError("Hòa trộn âm thanh lồng tiếng vào video thất bại.")
 
-                    shutil.move(ducked_video_path, current_output_path)
+                    shutil.move(ducked_video_path, render_path)
                     self.log_signal.emit("Hoàn thành lồng tiếng và hòa trộn âm thanh!")
                 finally:
                     self._active_tts_engine = None
                     tts_engine.unload_model()
+
+            if self._is_stopped_requested():
+                return PIPELINE_CANCELLED, "Đã hủy tác vụ theo yêu cầu người dùng."
+            current_output_path = self._publish_output(render_path, current_output_path, stage_warnings)
 
             if stage_warnings:
                 warn_summary = " | ".join(stage_warnings)
@@ -848,10 +866,52 @@ class AutoPipelineWorker(QThread):
 
             return PIPELINE_SUCCESS, f"Đã hoàn thành xuất video tự động thành công: {os.path.basename(current_output_path)}"
 
+        except Exception as ex:
+            kept = "" if self._is_stopped_requested() else self._keep_translation(extracted_blocks, current_output_path)
+            if kept:
+                raise RuntimeError(f"{ex} Bản dịch đã được giữ tại {kept}") from ex
+            raise
         finally:
+            if os.path.exists(render_path):
+                try:
+                    os.remove(render_path)
+                except OSError:
+                    pass
             if os.path.exists(run_temp_dir):
                 shutil.rmtree(run_temp_dir, ignore_errors=True)
             self._current_run_temp_dir = None
+
+    def _publish_output(self, render_path: str, output_path: str, stage_warnings: List[str]) -> str:
+        """Đưa tệp đã xong vào chỗ. Tệp cũ đang bị khóa thì lưu tên khác thay vì bỏ kết quả."""
+        try:
+            os.replace(render_path, output_path)
+        except PermissionError:
+            base = Path(output_path)
+            number = 1
+            while os.path.exists(output_path):
+                output_path = str(base.with_name(f"{base.stem}_{number}{base.suffix}"))
+                number += 1
+            os.replace(render_path, output_path)
+            stage_warnings.append(f"{base.name} đang được chương trình khác mở nên kết quả được lưu với tên mới.")
+        self.output_path = output_path
+        return output_path
+
+    def _keep_translation(self, blocks, output_path: str) -> str:
+        """Giữ lại bản dịch khi bước sau bị lỗi, để không phải dịch lại. Trả về đường dẫn hoặc chuỗi rỗng."""
+        if not any((b.translated_text or "").strip() for b in blocks):
+            return ""
+        base = Path(output_path)
+        target = base.with_name(f"{base.stem}_ban_dich.srt")
+        number = 1
+        while target.exists():
+            target = base.with_name(f"{base.stem}_ban_dich_{number}.srt")
+            number += 1
+        try:
+            target.write_text(blocks_to_srt(blocks, use_translated=True), encoding="utf-8")
+        except OSError as ex:
+            self.log_signal.emit(f"Không giữ được bản dịch: {ex}")
+            return ""
+        return str(target)
 
     def run(self):
         queue_to_run = [v for v in self.video_queue if v]
@@ -878,6 +938,7 @@ class AutoPipelineWorker(QThread):
                     vd_p = Path(vid_path)
                     out_path = str(vd_p.parent / f"{vd_p.stem}_MMO_Auto.mp4")
 
+                self.output_path = out_path
                 try:
                     status, msg = self._process_single_video(vid_path, out_path, idx, total_videos)
                 except Exception as video_ex:
@@ -893,7 +954,11 @@ class AutoPipelineWorker(QThread):
                     self.final_status = PIPELINE_CANCELLED
                     self.finished_signal.emit(False, "", f"[CANCELLED] {msg}")
                     return
-                elif status == PIPELINE_SUCCESS:
+                if status in (PIPELINE_SUCCESS, PIPELINE_PARTIAL):
+                    out_path = self.output_path
+                    self.done_videos.append(vid_path)
+                    self.last_output = out_path
+                if status == PIPELINE_SUCCESS:
                     succeeded_outputs.append(out_path)
                     self.log_signal.emit(f"ĐÃ XUẤT VIDEO THÀNH CÔNG TẠI: {out_path}")
                 elif status == PIPELINE_PARTIAL:
@@ -1617,6 +1682,12 @@ class AutoPipelineInterface(QWidget):
         api_config, ocr_lang, target_lang, engine_type, _, _ = self._resolve_synced_translation_settings()
         inpaint_mode = self._resolve_synced_inpaint_mode()
 
+        if engine_type == "llm" and not api_config.get("api_key") \
+                and not PROVIDERS_INFO.get(api_config.get("provider_name", ""), {}).get("is_local", False):
+            InfoBar.warning("Cần khóa API", "Mô hình dịch đang chọn cần khóa API. Hãy nhập khóa ở mục Dịch phụ đề.",
+                            parent=self, duration=5000)
+            return
+
         style_map = {
             "Vàng nổi bật": "tiktok_yellow",
             "Trắng viền đen": "clean_white",
@@ -1697,7 +1768,9 @@ class AutoPipelineInterface(QWidget):
 
     def _on_review_requested(self, blocks, evt):
         dialog = SubtitleReviewDialog(blocks, parent=self)
-        dialog.exec()
+        if dialog.exec() != QDialog.Accepted:
+            self._cancel_pipeline()
+        dialog.deleteLater()
         evt.set()
 
     @Slot(int, str)
@@ -1729,6 +1802,11 @@ class AutoPipelineInterface(QWidget):
             self.stepper_widget.set_current_step(0)
             self.progress_bar.setValue(0)
             self.status_label.setText("Đã hủy tác vụ.")
+            done, left = self._keep_unfinished()
+            if done and left:
+                clean_msg = f"Đã xong {done} video, còn {left} video trong hàng đợi. Bấm Bắt đầu xử lý để làm tiếp."
+                self.status_label.setText(clean_msg)
+                self._show_result(self.pipeline_worker.last_output)
             InfoBar.warning("Đã hủy luồng tự động", clean_msg, parent=self, duration=3500)
             return
 
@@ -1736,6 +1814,11 @@ class AutoPipelineInterface(QWidget):
             self._queue_finished = True
             self._show_result(output_file)
             self.btn_run_pipeline.setText("Chạy lại")
+            done, left = self._keep_unfinished()
+            if done and left:
+                # Chỉ các video lỗi còn trong hàng đợi, video đã xong không bị làm lại
+                self._show_result(output_file)
+                self.btn_run_pipeline.setText("Chạy lại video lỗi")
 
         if success and is_partial:
             self.stepper_widget.set_current_step(4)
@@ -1756,6 +1839,21 @@ class AutoPipelineInterface(QWidget):
             self.stepper_widget.set_error_step(self.stepper_widget.current_step)
             self.status_label.setText("Lỗi khi xử lý luồng.")
             InfoBar.error("Lỗi luồng tự động", clean_msg, parent=self, duration=4500)
+
+    def _keep_unfinished(self):
+        """Bỏ video đã xong khỏi hàng đợi nếu lượt chạy còn dở. Trả về (số đã xong, số còn lại)."""
+        worker = self.pipeline_worker
+        if worker is None:
+            return 0, 0
+        done = set(worker.done_videos)
+        left = [path for path in worker.video_queue if path not in done]
+        if done and left:
+            areas = list(worker.sub_areas or [])
+            self._set_video_queue(left)
+            self._set_pipeline_busy(True)  # Luồng nền còn dọn dẹp, _on_worker_terminated sẽ mở khóa
+            self.btn_cancel_pipeline.setEnabled(False)
+            self.video_display.set_selection_rects(areas)
+        return len(done), len(left)
 
     def _save_pipeline_config(self):
         try:

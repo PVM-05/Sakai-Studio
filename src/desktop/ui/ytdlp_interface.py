@@ -572,6 +572,7 @@ class YtdlpInterface(ScrollArea):
         self.download_queue = []
         self.current_queue_index = -1
         self._queue_generation = 0
+        self._queue_waiting = False  # Đang nghỉ giữa hai mục của hàng đợi
         self._queue_cancelled = False
         self._queue_succeeded = 0
         self._queue_failed = 0
@@ -1850,7 +1851,7 @@ class YtdlpInterface(ScrollArea):
 
     def is_busy(self):
         """Tính cả khoảng nghỉ giữa hai mục trong hàng đợi tải."""
-        return self.current_queue_index >= 0 or self.is_worker_running()
+        return self.current_queue_index >= 0 or self._queue_waiting or self.is_worker_running()
 
     def is_worker_running(self):
         if self.worker is None:
@@ -2064,8 +2065,10 @@ class YtdlpInterface(ScrollArea):
 
         # Lệnh hẹn giờ của lượt đã hủy không được chuyển mục trong lượt mới.
         generation = self._queue_generation
+        self._queue_waiting = True
         def advance():
             if generation == self._queue_generation and not self._queue_cancelled:
+                self._queue_waiting = False
                 self.process_next_queue_item()
 
         QtCore.QTimer.singleShot(delay, advance)
@@ -2290,7 +2293,8 @@ class YtdlpInterface(ScrollArea):
             self.worker.cancel()
             self.cancel_btn.setEnabled(False)
             self.log_console.appendPlainText("\nĐang hủy quá trình tải...")
-        elif self.current_queue_index >= 0:
+        elif self.current_queue_index >= 0 or self._queue_waiting:
+            self._queue_waiting = False
             self.current_queue_index = -1
             self.status_label.setText(tr['Ytdlp']['StatusCancelled'])
             self.reset_ui_state()

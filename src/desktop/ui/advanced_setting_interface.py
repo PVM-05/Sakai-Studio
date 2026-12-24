@@ -308,15 +308,6 @@ class AdvancedSettingInterface(QWidget):
         )
         self.gpu_video_encoding.setToolTip("Kích hoạt chip phần cứng chuyên dụng trên card đồ họa để nén hoặc giải nén video trực tiếp.")
 
-        self.enable_tensorrt = SwitchSettingCard(
-            configItem=config.enableTensorRT,
-            icon=FluentIcon.POWER_BUTTON,
-            title="Tăng tốc trí tuệ nhân tạo bằng TensorRT cho card NVIDIA",
-            content="Tăng tốc xử lý xóa phụ đề với mô hình LaMa và ProPainter lên 2 đến 5 lần",
-            parent=self.step2_group
-        )
-        self.enable_tensorrt.setToolTip("Yêu cầu card đồ họa NVIDIA. Lần chạy đầu tiên sẽ mất 3-10 phút để hệ thống biên dịch mô hình phần cứng.")
-
         self.sttn_neighbor_stride = RangeSettingCard(
             configItem=config.sttnNeighborStride,
             icon=FluentIcon.UNIT,
@@ -488,24 +479,6 @@ class AdvancedSettingInterface(QWidget):
         )
         self.subtitle_yx_axis_difference_pixel.setToolTip("Độ lệch kích thước tối đa giữa chiều rộng và chiều cao chữ để lọc bỏ các vùng phát hiện nhầm.")
 
-        self.subtitle_area_deviation_pixel = RangeSettingCard(
-            configItem=config.subtitleAreaDeviationPixel,
-            icon=FluentIcon.ZOOM_IN,
-            title=tr["Setting"]["SubtitleAreaDeviationPixel"],
-            content=tr["Setting"]["SubtitleAreaDeviationPixelDesc"],
-            parent=self.subtitle_detection_group
-        )
-        self.subtitle_area_deviation_pixel.setToolTip("Độ lệch tối đa của vùng phụ đề cho phép để tránh cắt lẹm vào biên vùng chữ.")
-
-        self.subtitle_area_y_axis_difference_pixel = RangeSettingCard(
-            configItem=config.subtitleAreaYAxisDifferencePixel,
-            icon=FluentIcon.ALIGNMENT,
-            title=tr["Setting"]["SubtitleAreaYAxisDifferencePixel"],
-            content=tr["Setting"]["SubtitleAreaYAxisDifferencePixelDesc"],
-            parent=self.subtitle_detection_group
-        )
-        self.subtitle_area_y_axis_difference_pixel.setToolTip("Độ lệch tối đa theo trục Y để gộp nhóm các dòng phụ đề xuất hiện đồng thời.")
-
         self.subtitle_area_pixel_tolerance_y_pixel = RangeSettingCard(
             configItem=config.subtitleAreaPixelToleranceYPixel,
             icon=FluentIcon.UP,
@@ -580,7 +553,6 @@ class AdvancedSettingInterface(QWidget):
         self.step2_group.addSettingCard(self.hardware_acceleration)
         self.step2_group.addSettingCard(self.auto_hardware_tuning)
         self.step2_group.addSettingCard(self.gpu_video_encoding)
-        self.step2_group.addSettingCard(self.enable_tensorrt)
         self.step2_group.addSettingCard(self.sttn_neighbor_stride)
         self.step2_group.addSettingCard(self.sttn_reference_length)
         self.step2_group.addSettingCard(self.sttn_max_load_num)
@@ -610,8 +582,6 @@ class AdvancedSettingInterface(QWidget):
         self.srtLayout.addWidget(self.srt_feature_group)
 
         self.subtitle_detection_group.addSettingCard(self.subtitle_yx_axis_difference_pixel)
-        self.subtitle_detection_group.addSettingCard(self.subtitle_area_deviation_pixel)
-        self.subtitle_detection_group.addSettingCard(self.subtitle_area_y_axis_difference_pixel)
         self.subtitle_detection_group.addSettingCard(self.subtitle_area_pixel_tolerance_y_pixel)
         self.subtitle_detection_group.addSettingCard(self.subtitle_area_pixel_tolerance_x_pixel)
         self.subtitle_detection_group.addSettingCard(self.subtitle_timeline_backward_frame_count)
@@ -974,12 +944,6 @@ class AdvancedSettingInterface(QWidget):
 
         self.subtitle_yx_axis_difference_pixel.setTitle(tr["Setting"]["SubtitleYXAxisDifferencePixel"])
         self.subtitle_yx_axis_difference_pixel.setContent(tr["Setting"]["SubtitleYXAxisDifferencePixelDesc"])
-
-        self.subtitle_area_deviation_pixel.setTitle(tr["Setting"]["SubtitleAreaDeviationPixel"])
-        self.subtitle_area_deviation_pixel.setContent(tr["Setting"]["SubtitleAreaDeviationPixelDesc"])
-
-        self.subtitle_area_y_axis_difference_pixel.setTitle(tr["Setting"]["SubtitleAreaYAxisDifferencePixel"])
-        self.subtitle_area_y_axis_difference_pixel.setContent(tr["Setting"]["SubtitleAreaYAxisDifferencePixelDesc"])
 
         self.subtitle_area_pixel_tolerance_y_pixel.setTitle(tr["Setting"]["SubtitleAreaPixelToleranceYPixel"])
         self.subtitle_area_pixel_tolerance_y_pixel.setContent(tr["Setting"]["SubtitleAreaPixelToleranceYPixelDesc"])

@@ -211,7 +211,7 @@ class ExtractorInterface(QWidget):
         self.btn_add_area.clicked.connect(self._add_area)
         self.btn_open_result = RevealButton(self)
         self.btn_again = PushButton(FluentIcon.SYNC, "Trích xuất lại", self)
-        self.btn_again.clicked.connect(self._start_extraction)
+        self.btn_again.clicked.connect(self._extract_again)
         self.btn_again.hide()
         # Có phụ đề rồi thì bước tiếp theo là dịch, nên nút này thay chỗ nút chính
         self.btn_jump_translate = PrimaryPushButton(FluentIcon.LANGUAGE, "Dịch phụ đề này", self)
@@ -281,7 +281,11 @@ class ExtractorInterface(QWidget):
     def _add_videos(self, files):
         self.btn_restore.hide()
         tasks = self.task_list_component
-        tasks.add_tasks(list(dict.fromkeys(files)))
+        # Video đã có trong danh sách thì giữ kết quả và vùng chọn, chỉ video lỗi mới được nạp lại
+        for path in dict.fromkeys(files):
+            task = tasks.get_task(tasks.find_task_index_by_path(path))
+            if task is None or task.status == TaskStatus.FAILED:
+                tasks.add_task(path)
         tasks.select_task(tasks.find_task_index_by_path(files[0]))
 
     def _open_file(self):
@@ -403,7 +407,11 @@ class ExtractorInterface(QWidget):
         if self._extract_thread is None and self.task_list_component.get_pending_tasks():
             self._start_extraction()
 
-    def _start_extraction(self):
+    def _extract_again(self):
+        """Làm lại đúng video đang mở, kể cả khi danh sách còn video khác đang chờ."""
+        self._start_extraction(current_only=True)
+
+    def _start_extraction(self, *_, current_only=False):
         self._next_task.stop()
         if self._extract_thread is not None:
             try:
@@ -423,7 +431,7 @@ class ExtractorInterface(QWidget):
         tasks = self.task_list_component
         pending = tasks.get_pending_tasks()
         target_idx = tasks.find_task_index_by_path(self.video_path)
-        if pending:
+        if pending and not (current_only and target_idx >= 0):
             target_idx, target_task = pending[0]
             if self.video_path != target_task.path:
                 tasks.select_task(target_idx)
