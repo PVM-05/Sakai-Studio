@@ -13,6 +13,7 @@ from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ActionB
                                              caption, show_when_enabled, show_with_rows)
 from src.desktop.ui.component.video_display_component import VideoDisplayComponent
 from src.desktop.ui.component.task_list_component import TaskListComponent, TaskStatus, TaskOptions
+from src.desktop.ui.component.workflow import RevealButton
 from src.core.config import config, tr
 from src.core.tools.subtitle_exporter import SubtitleExporter
 from src.core.tools.common_tools import is_video_file
@@ -208,15 +209,20 @@ class ExtractorInterface(QWidget):
         self.status_label = caption(READY, self)
         self.btn_add_area = PushButton(FluentIcon.ADD, "Thêm vùng chọn", self)
         self.btn_add_area.clicked.connect(self._add_area)
-        self.btn_jump_translate = PushButton(FluentIcon.LANGUAGE, "Dịch phụ đề này", self)
+        self.btn_open_result = RevealButton(self)
+        self.btn_again = PushButton(FluentIcon.SYNC, "Trích xuất lại", self)
+        self.btn_again.clicked.connect(self._start_extraction)
+        self.btn_again.hide()
+        # Có phụ đề rồi thì bước tiếp theo là dịch, nên nút này thay chỗ nút chính
+        self.btn_jump_translate = PrimaryPushButton(FluentIcon.LANGUAGE, "Dịch phụ đề này", self)
         self.btn_jump_translate.setEnabled(False)
         show_when_enabled(self.btn_jump_translate)
         self.btn_jump_translate.clicked.connect(self._jump_to_translate)
         self.btn_extract = PrimaryPushButton(FluentIcon.DOCUMENT, "Trích xuất phụ đề", self)
-        self.btn_extract.clicked.connect(self._start_extraction)
+        self.btn_extract.clicked.connect(self._extract_or_open)
         bar = ActionBar(self)
         bar.add(self.status_label, stretch=1)
-        bar.add(self.btn_add_area, self.btn_jump_translate, self.btn_extract)
+        bar.add(self.btn_add_area, self.btn_open_result, self.btn_again, self.btn_jump_translate, self.btn_extract)
         page.addWidget(bar)
 
         self.setAcceptDrops(True)
@@ -307,12 +313,17 @@ class ExtractorInterface(QWidget):
         self.last_exported_srt_path = path if valid else None
         self.btn_jump_translate.setEnabled(valid)
         self.btn_jump_translate.setToolTip(path if valid else "Trích xuất phụ đề trước khi dịch")
+        self.btn_open_result.set_result(self.last_exported_srt_path)
+        self.btn_again.setVisible(valid)
+        self.btn_add_area.setVisible(not valid)
+        self.btn_extract.setVisible(not valid)
 
     def _load_video(self, video_path):
         self.video_path = video_path
         tasks = self.task_list_component
         task = tasks.get_task(tasks.find_task_index_by_path(video_path))
         self._set_subtitle(task.output_path if task and task.status == TaskStatus.COMPLETED else None)
+        self.status_label.setText("Đã có phụ đề cho video này." if self.last_exported_srt_path else READY)
         if self.video_display_component.load_video_preview(video_path):
             if task:
                 areas = task.options.get(TaskOptions.SUB_AREAS.value, [])
@@ -377,6 +388,16 @@ class ExtractorInterface(QWidget):
             os.startfile(os.path.abspath(typo_file))
         except Exception as e:
             InfoBar.error("Lỗi mở tệp", str(e), parent=self, duration=3000)
+
+    def is_busy(self):
+        return self._extract_thread is not None or self._next_task.isActive()
+
+    def _extract_or_open(self):
+        """Chưa có video thì nút chính mở hộp chọn tệp thay vì báo lỗi."""
+        if self._extract_thread is None and not self.video_path and not self.task_list_component.tasks:
+            self._open_file()
+        else:
+            self._start_extraction()
 
     def _continue_queue(self):
         if self._extract_thread is None and self.task_list_component.get_pending_tasks():

@@ -227,10 +227,10 @@ def test_removed_download_clears_actions(monkeypatch, tmp_path):
     try:
         panel.downloaded_filepath = str(tmp_path / "moved.mp4")
         panel.open_folder_btn.show()
-        panel.open_remover_btn.show()
-        panel.open_in_remover()
+        panel.next_btn.show()
+        panel.open_download_folder()
         assert panel.downloaded_filepath is None
-        assert panel.open_folder_btn.isHidden() and panel.open_remover_btn.isHidden()
+        assert panel.open_folder_btn.isHidden() and panel.next_btn.isHidden()
         dl.InfoBar.warning.assert_called_once()
     finally:
         panel.close()

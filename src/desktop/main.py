@@ -29,13 +29,14 @@ from qfluentwidgets import (FluentWindow, PushButton, Slider, ProgressBar, Plain
                           setTheme, Theme, FluentIcon, CardWidget, SettingCardGroup,
                           ComboBoxSettingCard, SwitchSettingCard, setThemeColor, OptionsConfigItem,
                           OptionsValidator, SubtitleLabel, HollowHandleStyle, qconfig, ConfigItem, QConfig,
-                          NavigationWidget, NavigationItemPosition, isDarkTheme, InfoBar)
+                          NavigationWidget, NavigationItemPosition, isDarkTheme, InfoBar, InfoBarIcon)
 
 from src.core.config import config, tr, PROJECT_ROOT, VERSION
 from src.core.tools.theme_listener import SystemThemeListener
 from src.core.tools.process_manager import ProcessManager
 from src.desktop.ui.auto_pipeline_interface import AutoPipelineInterface
 from src.desktop.ui.advanced_setting_interface import AdvancedSettingInterface
+from src.desktop.ui.component import workflow
 from src.desktop.ui.tools_interface import TOOLS, ToolsInterface
 from src.desktop.ui.component.design import ACCENT, install_vietnamese
 from src.desktop.ui.home_interface import HomeInterface
@@ -74,6 +75,8 @@ class SubtitleExtractorGUI(FluentWindow):
         # 创建界面布局
         self._create_layout()
         self._connectSignalToSlot()
+        self._create_shortcuts()
+        self._watch_running_work()
         self._lazy_check_update()
         
         # Tự động mở toàn màn hình
@@ -198,6 +201,7 @@ class SubtitleExtractorGUI(FluentWindow):
         self.toolsInterface.setProperty("isStackedTransparent", False)
         self.stackedWidget.addWidget(self.toolsInterface)
         self.toolsInterface.toolChanged.connect(self._sync_navigation)
+        self.toolsInterface.returnRequested.connect(lambda: self.switchTo(self.autoPipelineInterface))
         header("Giọng nói")
         self.addSubInterface(self.omnivoiceInterface, FluentIcon.MICROPHONE, "Lồng tiếng")
         self.addSubInterface(self.mmoSettingInterface, FluentIcon.MARKET, "Cấu hình MMO", NavigationItemPosition.BOTTOM)
@@ -214,8 +218,146 @@ class SubtitleExtractorGUI(FluentWindow):
             nav.expand(useAni=False)
         self._wide = wide
 
+    def _pages(self):
+        """Các màn hình làm việc theo thứ tự thanh bên: khóa mục, tên và cách mở."""
+        tools = self.toolsInterface
+        works = (self.ytdlpInterface, self.extractorInterface, self.translationInterface, tools.removal)
+        return [(self.autoPipelineInterface.objectName(), "Tự động", self.autoPipelineInterface,
+                 lambda *_: self.switchTo(self.autoPipelineInterface)),
+                *((key, name, works[i], lambda *_, i=i: self.open_tool(i)) for i, (key, name, _) in enumerate(TOOLS)),
+                (self.omnivoiceInterface.objectName(), "Lồng tiếng", self.omnivoiceInterface,
+                 lambda *_: self.switchTo(self.omnivoiceInterface))]
+
+    def _current_page(self):
+        current = self.stackedWidget.currentWidget()
+        return current.current_tool() if current is self.toolsInterface else current.objectName()
+
+    # Phím tắt
+
+    def _create_shortcuts(self):
+        def bind(keys, action):
+            shortcut = QtGui.QShortcut(QtGui.QKeySequence(keys), self)
+            shortcut.activated.connect(action)
+
+        for number, (key, name, _page, show) in enumerate(self._pages(), start=1):
+            bind(f"Ctrl+{number}", show)
+            self.navigationInterface.widget(key).setToolTip(f"{name}, phím tắt Ctrl+{number}")
+        bind("Ctrl+O", self._open_source)
+        for keys in ("Ctrl+Return", "Ctrl+Enter"):
+            bind(keys, self._press_main_button)
+        for source, main in self._page_buttons().values():
+            for button, keys in (*((each, "Ctrl+O") for each in source), *((each, "Ctrl+Enter") for each in main)):
+                tip = button.toolTip()
+                button.setToolTip(f"{tip}. Phím tắt {keys}" if tip else f"Phím tắt {keys}")
+
+    def _page_buttons(self):
+        """Nút chọn nguồn và các nút giữ vai trò nút chính của từng màn hình."""
+        auto, dub = self.autoPipelineInterface, self.omnivoiceInterface
+        load, extract, translate, home = (self.ytdlpInterface, self.extractorInterface, self.translationInterface,
+                                          self.homeInterface)
+        keys = [key for key, *_ in self._pages()]
+        return dict(zip(keys, (
+            ((auto.btn_select_video,), (auto.btn_run_pipeline,)),
+            ((load.paste_btn,), (load.download_btn, load.analyze_btn)),
+            ((extract.btn_open,), (extract.btn_extract, extract.btn_jump_translate)),
+            ((translate.file_button,), (translate.translate_btn, translate.save_primary_btn)),
+            ((home.file_button,), (home.run_button,)),
+            ((dub.btn_load_srt,), (dub.btn_next_step,)),
+        )))
+
+    def _press(self, role):
+        current = self._current_page()
+        for key, _name, page, _show in self._pages():
+            # Đang chạy thì nút chính có thể là nút hủy, không bấm hộ
+            if key == current and not page.is_busy():
+                for button in self._page_buttons()[key][role]:
+                    if button.isVisible() and button.isEnabled():
+                        button.click()
+                        return
+
+    def _open_source(self):
+        self._press(0)
+
+    def _press_main_button(self):
+        self._press(1)
+
+    # Theo dõi việc đang chạy ở mọi màn hình
+
+    def _watch_running_work(self):
+        self._running = {}
+        self._finished_bars = {}
+        self.stackedWidget.currentChanged.connect(self._close_seen_bar)
+        self.toolsInterface.toolChanged.connect(self._close_seen_bar)
+        self._dots = {key: workflow.RunDot(self.navigationInterface.widget(key)) for key, *_ in self._pages()}
+        self._work_timer = QtCore.QTimer(self)
+        self._work_timer.timeout.connect(self._check_running_work)
+        self._work_timer.start(500)
+
+    def _check_running_work(self):
+        for key, name, page, show in self._pages():
+            busy = bool(page.is_busy())
+            if busy == self._running.get(key, False):
+                continue
+            self._running[key] = busy
+            self._dots[key].setVisible(busy)
+            if not busy:
+                self._tell_finished(key, name, show)
+
+    def _tell_finished(self, key, name, show):
+        """Báo khi việc dài kết thúc mà người dùng đang ở màn hình hoặc ứng dụng khác."""
+        if not self.isActiveWindow():
+            QApplication.alert(self)
+        if self._current_page() == key:
+            return
+        # Gắn nút trước khi hiện để thanh báo tính đủ bề ngang
+        bar = InfoBar(InfoBarIcon.INFORMATION, name, "Đã dừng chạy, mở để xem kết quả.", duration=10000,
+                      parent=self.stackedWidget)
+        button = PushButton("Mở")
+        button.clicked.connect(show)
+        bar.addWidget(button)
+        bar.closedSignal.connect(lambda: self._finished_bars.pop(key, None))
+        self._finished_bars[key] = bar
+        bar.show()
+
+    def _close_seen_bar(self, *_):
+        bar = self._finished_bars.pop(self._current_page(), None)
+        if bar is not None:
+            bar.close()
+
+    # Đi từ màn hình này sang màn hình kia
+
+    def edit_settings_for_auto(self, index):
+        """Mở công cụ để chỉnh thiết lập của Tự động, kèm nút quay lại."""
+        self.open_tool(index)
+        if index == 3:
+            self.toolsInterface.removal.show_region_settings()
+        self.toolsInterface.return_bar.show()
+
+    def continue_with(self, key, path):
+        """Mở tệp vừa xong ở công cụ người dùng chọn trong nút Làm tiếp."""
+        if not workflow.usable_file(path):
+            InfoBar.warning("Không tìm thấy tệp", "Tệp đã bị di chuyển hoặc xóa.", duration=4000, parent=self)
+            return
+        order = (workflow.AUTO, "download", workflow.EXTRACT, workflow.TRANSLATE, workflow.REMOVE, workflow.DUB)
+        _, name, page, show = self._pages()[order.index(key)]
+        if page.is_busy():
+            InfoBar.warning(f"{name} đang chạy", "Đợi chạy xong hoặc dừng lại rồi mở tệp mới.", duration=4000, parent=self)
+            return
+        show()
+        if key == workflow.AUTO:
+            page.add_videos([path])
+        elif key == workflow.EXTRACT:
+            page._add_videos([os.path.abspath(path)])
+        elif key == workflow.TRANSLATE:
+            self.toolsInterface.open_srt_in_translator(path)
+        elif key == workflow.REMOVE:
+            self.toolsInterface.open_video_in_remover(path)
+        else:
+            page.load_video_only(path)
+
     def open_tool(self, index):
         """Mở một công cụ từ thanh bên."""
+        self.toolsInterface.return_bar.hide()
         self.toolsInterface.switch_to_sub_tab(index)
         self.switchTo(self.toolsInterface)
 
@@ -236,11 +378,23 @@ class SubtitleExtractorGUI(FluentWindow):
 
     def open_in_omnivoice(self, srt_path=None, video_path=None, blocks=None):
         """Chuyển sang Tab Lồng Tiếng và nạp thẳng dữ liệu phụ đề / video"""
+        if self.omnivoiceInterface.is_busy():
+            InfoBar.warning("Lồng tiếng đang chạy", "Đợi chạy xong hoặc dừng lại rồi chuyển phụ đề mới.",
+                            duration=4000, parent=self)
+            return
+        if self.omnivoiceInterface.has_casting() and not workflow.ask(
+                self, "Thay phụ đề đang lồng tiếng?", "Phần phân vai của phụ đề hiện tại sẽ mất.", "Thay phụ đề"):
+            return
         self.switchTo(self.omnivoiceInterface)
         self.omnivoiceInterface.load_subtitle_and_video(srt_path=srt_path, video_path=video_path, blocks=blocks)
+        self.omnivoiceInterface._switch_to_step(0)
 
     def closeEvent(self, event):
         """Lưu vị trí cửa sổ và giải phóng tài nguyên luồng nền an toàn khi đóng ứng dụng"""
+        if not self._confirm_close():
+            event.ignore()
+            return
+        self._work_timer.stop()
         self.themeListener.stop()
         if hasattr(self, "check_update_timer"):
             self.check_update_timer.stop()
@@ -268,6 +422,17 @@ class SubtitleExtractorGUI(FluentWindow):
                 thread.quit()
                 thread.wait(3500)
         super().closeEvent(event)
+
+    def _confirm_close(self):
+        """Hỏi lại khi đóng ứng dụng sẽ làm mất việc đang chạy hoặc bản dịch chưa lưu."""
+        losses = []
+        running = [name for _key, name, page, _show in self._pages() if page.is_busy()]
+        if running:
+            losses.append(f"Đang chạy: {', '.join(running)}.")
+        if self.translationInterface.has_unsaved_changes():
+            losses.append("Bản dịch chưa được lưu.")
+        return not losses or workflow.ask(self, "Đóng ứng dụng?", " ".join(losses) + " Đóng bây giờ sẽ mất phần này.",
+                                          "Đóng", "Ở lại")
 
     def _onThemeChangedFinished(self):
         super()._onThemeChangedFinished()

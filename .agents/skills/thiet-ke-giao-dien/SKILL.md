@@ -24,6 +24,7 @@ Quy tắc về chữ, biểu tượng và phạm vi từng thẻ nằm trong `.a
 | Cấu Hình MMO | `ui/mmo_setting_interface.py` |
 | Cài đặt nâng cao | `ui/advanced_setting_interface.py` |
 | Màu, đầu trang, thanh tác vụ, ô chọn có nhãn, thẻ tự giãn theo chữ | `ui/component/design.py` |
+| Nút Làm tiếp, Mở kết quả, chấm báo đang chạy, hộp hỏi lại | `ui/component/workflow.py` |
 | Thành phần dùng chung khác | `ui/component/` |
 
 ## 2. Cách làm
@@ -34,6 +35,7 @@ Quy tắc về chữ, biểu tượng và phạm vi từng thẻ nằm trong `.a
 4. Xử lý đủ các trạng thái: trống, đang chạy, xong, xong một phần, lỗi và đã hủy.
 5. Khóa thao tác gây xung đột khi đang chạy và mở lại khi kết thúc, kể cả lúc lỗi hoặc hủy.
 6. Dừng luồng, bộ đếm thời gian và trình phát trong `closeEvent`.
+7. Màn hình có việc chạy nền phải có hàm `is_busy()`. Cửa sổ chính dựa vào hàm này để hiện chấm ở thanh bên, báo khi xong, khóa phím tắt và hỏi trước khi đóng.
 
 ## 3. Kiểm tra trước khi báo xong
 

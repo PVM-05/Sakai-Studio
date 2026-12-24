@@ -476,6 +476,7 @@ class HomeInterface(QWidget):
     track_motion_finished_signal = Signal(object)
     srt_exported_signal = Signal(str)
     task_finished_notify_signal = Signal(str, str, str)
+    outputChanged = Signal(str)  # Tệp kết quả của video đang chọn, rỗng khi chưa có
     def __init__(self, parent=None):
         super().__init__(parent=parent)
         self.setObjectName("HomeInterface")
@@ -1844,11 +1845,15 @@ class HomeInterface(QWidget):
                 self.setting_interface.moving_subtitle_card.setText("Bám đuổi phụ đề di chuyển")
 
         # Đồng bộ nút mở thư mục kết quả theo tác vụ đang chọn
-        self.last_output_path = self.completed_output(index)
-        if hasattr(self, 'btn_open_last_output'):
-            self.btn_open_last_output.setEnabled(bool(self.last_output_path))
+        self.set_last_output(self.completed_output(index))
 
         self.video_display_component.update_preview_with_rect()
+
+    def set_last_output(self, path):
+        """Ghi nhớ tệp kết quả của video đang chọn và bật các nút dùng tệp đó."""
+        self.last_output_path = path if path and os.path.exists(path) else None
+        self.btn_open_last_output.setEnabled(bool(self.last_output_path))
+        self.outputChanged.emit(self.last_output_path or "")
 
     def completed_output(self, index):
         task = self.task_list_component.get_task(index) if index >= 0 else None
@@ -1882,9 +1887,7 @@ class HomeInterface(QWidget):
             self.video_path = None
             self.current_video_path = None
             self.current_frame = None
-            self.last_output_path = None
-            if hasattr(self, 'btn_open_last_output'):
-                self.btn_open_last_output.setEnabled(False)
+            self.set_last_output(None)
             if hasattr(self, 'btn_compare_preview'):
                 self.btn_compare_preview.setEnabled(False)
                 self.btn_compare_preview.setChecked(False)
@@ -2702,11 +2705,7 @@ class HomeInterface(QWidget):
     @Slot(str, str, str)
     def _on_task_finished_notify(self, level: str, output_path: str, detail: str):
         """Cập nhật nút mở tệp kết quả và hiển thị thông báo nổi an toàn trên luồng giao diện chính."""
-        if output_path:
-            self.last_output_path = output_path
-        has_valid_out = bool(output_path and os.path.exists(output_path))
-        if hasattr(self, 'btn_open_last_output') and self.btn_open_last_output:
-            self.btn_open_last_output.setEnabled(has_valid_out)
+        self.set_last_output(output_path)
 
         if level == "warning":
             InfoBar.warning(

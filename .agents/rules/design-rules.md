@@ -35,4 +35,6 @@ Tài liệu này quy định các tiêu chuẩn bắt buộc về thiết kế g
 - Mỗi màn hình chỉ có một nút chính màu nhấn cho bước tiếp theo. Màu vàng phụ đề chỉ dùng trên khung video.
 - Chữ trên nút, tiêu đề và nhãn chỉ viết hoa chữ đầu câu và tên riêng.
 - Màn hình mở ra chỉ hiện việc chính. Tùy chọn ít dùng nằm trong mục Tinh chỉnh thu gọn, thao tác ít dùng nằm trong nút Thêm hoặc Công cụ khác.
+- Xong một việc, nút chính đổi thành bước kế tiếp. Tệp vừa xuất luôn có nút Mở kết quả và nút Làm tiếp để mở ở công cụ khác.
+- Thao tác làm mất việc đang chạy, bản dịch chưa lưu hoặc phần phân vai phải hỏi lại trước.
 - Ẩn nút, bảng và thẻ chưa dùng được thay vì để mờ hoặc trống. Giữ nút chính luôn hiện để người dùng biết bước tiếp theo.

@@ -11,6 +11,7 @@ from src.core.dynamic_text import Track
 from src.core.tools.common_tools import is_image_file
 from src.desktop.ui.component.design import caption
 from src.desktop.ui.component.task_list_component import TaskStatus
+from src.desktop.ui.component.workflow import REMOVE, NextButton
 from src.desktop.ui.dynamic_text_interface import DynamicTextInterface
 from src.desktop.ui.home_interface import HomeInterface
 from src.desktop.ui.translation_interface import load_translation_api_config
@@ -70,6 +71,10 @@ class RemovalWorkspace(QWidget):
         home.summary_row.insertWidget(2, self.remaining)
         # Nút của phần bám chữ đứng cạnh nút cùng vai trò, mỗi lúc chỉ một nút hiện
         home.summary_row.insertWidget(home.summary_row.indexOf(home.mask_preview_button)+1, editor.preview)
+        # Đi cùng nút Mở kết quả: hiện, ẩn và đổi tệp theo video đang chọn
+        self.next_button = NextButton(REMOVE, home)
+        home.summary_row.insertWidget(home.summary_row.indexOf(home.btn_open_last_output)+1, self.next_button)
+        home.outputChanged.connect(self.next_button.set_result)
         editor.slider.hide()
         self.region_parts = (home.settings_scroll, home.setting_interface.tools_card, home.status_summary_label,
                              home.mask_preview_button)
@@ -79,7 +84,7 @@ class RemovalWorkspace(QWidget):
         column.setMinimumWidth(max(column.minimumWidth(), editor.panel.minimumSizeHint().width() + 8))
 
         home.run_button.clicked.disconnect()
-        home.run_button.clicked.connect(self.run)
+        home.run_button.clicked.connect(self._run_or_open)
         home.stop_button.clicked.disconnect()
         home.stop_button.clicked.connect(self.stop)
         self.goal.currentIndexChanged.connect(self._goal_changed)
@@ -205,6 +210,22 @@ class RemovalWorkspace(QWidget):
                                f"Còn khoảng {minutes} phút")
         self.remaining.show()
 
+    def is_busy(self):
+        return self.home._is_processing or self.editor.stop is not None
+
+    def show_region_settings(self):
+        """Mở sẵn phần chọn mô hình xóa, là thiết lập mà màn hình Tự động dùng chung."""
+        if self.goal.isEnabled():
+            self.goal.setCurrentIndex(REGION)
+        self.home.setting_interface.fine_tuning.set_open(True)
+
+    def _run_or_open(self):
+        """Hàng đợi trống thì nút chính mở hộp chọn tệp thay vì báo lỗi."""
+        if self.home.task_list_component.tasks:
+            self.run()
+        else:
+            self.home.open_file()
+
     def run(self):
         home, editor = self.home, self.editor
         if not self.text_goal:
@@ -304,8 +325,7 @@ class RemovalWorkspace(QWidget):
             output = str(value if name == "export" else value[0])
             self.editor.dirty = False
             self._mark(task, TaskStatus.COMPLETED, f"Hoàn thành {task.name}, đã lưu {Path(output).name}", output)
-            self.home.last_output_path = output
-            self.home.btn_open_last_output.setEnabled(True)
+            self.home.set_last_output(output)
             self._inherit_protection()
         self._next()
 

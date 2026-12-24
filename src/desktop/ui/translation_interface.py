@@ -23,6 +23,7 @@ from qfluentwidgets import (
 
 from src.ai_engines.translator import SubtitleTranslator, parse_srt, blocks_to_srt, SubtitleBlock, fetch_accessible_models
 from src.ai_engines.translator import blocks_to_bilingual_srt
+from src.desktop.ui.component import workflow
 from src.desktop.ui.component.design import PAGE_MARGINS, PAGE_SPACING, ActionBar, Field, PageHeader, caption
 from src.core.tools.folder_memory import FolderMemoryDialog
 
@@ -265,6 +266,7 @@ class TranslationInterface(QWidget):
         self._is_paused = False
         self.subtitle_blocks: list[SubtitleBlock] = []
         self._is_translating = False
+        self._unsaved = False  # Có bản dịch chưa lưu ra tệp
         self._is_updating_provider = False
         self._is_loading_config = False
         self._pending_saved_model_name = ""
@@ -449,9 +451,15 @@ class TranslationInterface(QWidget):
         self.send_to_tts_button.setEnabled(False)
         self.translate_btn = PrimaryPushButton(FluentIcon.PLAY, "Bắt đầu dịch", self)
         self.translate_btn.setEnabled(False)
+        # Dịch đủ rồi thì bước tiếp theo là lưu, hai nút này thay chỗ cặp nút dịch và lưu ở trên
+        self.retranslate_btn = PushButton(FluentIcon.SYNC, "Dịch lại", self)
+        self.retranslate_btn.hide()
+        self.save_primary_btn = PrimaryPushButton(FluentIcon.SAVE, "Lưu bản dịch", self)
+        self.save_primary_btn.hide()
         export_card.add(self.status_label, stretch=1)
-        export_card.add(self.pause_btn, self.stop_btn, self.export_srt_button, self.export_bilingual_srt_button,
-                        self.send_to_tts_button, self.translate_btn)
+        export_card.add(self.pause_btn, self.stop_btn, self.retranslate_btn, self.export_srt_button,
+                        self.export_bilingual_srt_button, self.send_to_tts_button, self.save_primary_btn,
+                        self.translate_btn)
         main_layout.addWidget(export_card)
 
         self.setAcceptDrops(True)
@@ -503,6 +511,8 @@ class TranslationInterface(QWidget):
         self.custom_base_url_edit.textChanged.connect(lambda *_: self._schedule_save_api_config())
 
         self.translate_btn.clicked.connect(self._start_translation)
+        self.retranslate_btn.clicked.connect(self._retranslate)
+        self.save_primary_btn.clicked.connect(self._export_srt)
         self.pause_btn.clicked.connect(self._toggle_pause_translation)
         self.stop_btn.clicked.connect(self._stop_translation)
         self.search_edit.textChanged.connect(self._filter_table)
@@ -774,6 +784,11 @@ class TranslationInterface(QWidget):
                 )
                 return
 
+            if self.has_unsaved_changes() and not workflow.ask(
+                    self, "Mở tệp khác?", "Bản dịch đang mở chưa được lưu và sẽ mất khi mở tệp khác.", "Bỏ và mở tệp"):
+                return
+
+            self._unsaved = False
             self.subtitle_blocks = blocks
             self.current_srt_path = filepath
             self.current_video_path = video_path if video_path and os.path.isfile(video_path) else None
@@ -817,6 +832,7 @@ class TranslationInterface(QWidget):
         self.filter_row.setVisible(loaded)
         self.table.setVisible(loaded)
         self.empty_label.setVisible(not loaded)
+        self._sync_next_step(sum(not self._has_translation(block) for block in self.subtitle_blocks))
 
     @staticmethod
     def _has_translation(block):
@@ -860,11 +876,34 @@ class TranslationInterface(QWidget):
                 self.table.setRowHidden(row, not show)
             visible += show
         self.result_count.setText(f"Hiện {visible}/{len(self.subtitle_blocks)} · Còn {missing} câu trống")
+        self._sync_next_step(missing)
+
+    def _sync_next_step(self, missing):
+        """Còn câu trống thì nút chính là dịch. Dịch đủ rồi thì nút chính là lưu."""
+        idle = not self._is_translating
+        done = idle and bool(self.subtitle_blocks) and not missing
+        self.translate_btn.setVisible(not done)
+        self.export_srt_button.setVisible(idle and bool(self.subtitle_blocks) and not done)
+        self.retranslate_btn.setVisible(done)
+        self.save_primary_btn.setVisible(done)
+
+    def is_busy(self):
+        return self._is_translating
+
+    def has_unsaved_changes(self):
+        return self._unsaved and any(self._has_translation(block) for block in self.subtitle_blocks)
+
+    def _retranslate(self):
+        if workflow.ask(self, "Dịch lại toàn bộ?", "Mọi câu đã dịch, kể cả câu sửa tay, sẽ được thay bằng bản mới.",
+                        "Dịch lại"):
+            self.keep_existing.setChecked(False)
+            self._start_translation()
 
     def _on_table_cell_changed(self, row: int, column: int):
         if column == 3 and 0 <= row < len(self.subtitle_blocks):
             new_text = self.table.item(row, 3).text()
             self.subtitle_blocks[row].translated_text = new_text if new_text.strip() else ""
+            self._unsaved = True
             self._filter_table(self.search_edit.text())
 
     def _start_translation(self):
@@ -1034,8 +1073,9 @@ class TranslationInterface(QWidget):
     def _on_translation_finished(self, success: bool, message: str):
         stopped = self._is_stopped
         self._is_translating = self._is_paused = self._is_stopped = False
-        self._update_table_live()
+        self._unsaved = True
         self._sync_actions()
+        self._update_table_live()
         for button in (self.pause_btn, self.stop_btn):
             button.setEnabled(True)
             button.setVisible(False)
@@ -1044,7 +1084,8 @@ class TranslationInterface(QWidget):
             self.status_label.setText("Đã dừng dịch.")
         elif success:
             self.progress_bar.setValue(100)
-            self.status_label.setText("Đã dịch xong.")
+            self.status_label.setText("Đã dịch xong. Lưu bản dịch hoặc chuyển sang lồng tiếng.")
+            self.keep_existing.setChecked(True)
         else:
             self.status_label.setText("Lỗi khi dịch.")
             InfoBar.error("Lỗi dịch thuật", message, parent=self, duration=6000)
@@ -1078,6 +1119,8 @@ class TranslationInterface(QWidget):
                 raise OSError(output.errorString())
             if output.write(data) != len(data) or not output.commit():
                 raise OSError(output.errorString())
+            self._unsaved = False
+            self.status_label.setText(f"Đã lưu {Path(filepath).name}.")
             InfoBar.success("Đã lưu", Path(filepath).name, parent=self, duration=3000)
         except Exception as exc:
             InfoBar.error("Lỗi lưu tệp", str(exc), parent=self, duration=3500)
@@ -1225,5 +1268,5 @@ class TranslationInterface(QWidget):
         self.btn_verify_key.setText("Kiểm tra khóa")
         self.btn_save_config.setText("Lưu cài đặt")
         self.export_srt_button.setText("Lưu bản dịch")
-        self.export_bilingual_srt_button.setText("Lưu phụ đề song ngữ")
-        self.send_to_tts_button.setText("Chuyển sang lồng tiếng")
+        self.export_bilingual_srt_button.setText("Lưu song ngữ")
+        self.send_to_tts_button.setText("Lồng tiếng")

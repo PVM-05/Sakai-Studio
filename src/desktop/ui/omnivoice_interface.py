@@ -129,6 +129,7 @@ from qfluentwidgets import (
 
 )
 
+from src.desktop.ui.component.workflow import RevealButton
 from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ROW_REVIEW, ROW_UNASSIGNED, MoreButton, PageHeader,
                                              set_tone, show_when_enabled, style_step, tone_color)
 from src.core.config import config, app_config, BASE_DIR
@@ -2804,6 +2805,8 @@ class OmniVoiceInterface(ScrollArea):
         bottom_layout.addWidget(self.progress_bar, 1)
 
         bottom_layout.addWidget(self.lbl_status)
+        self.btn_open_result = RevealButton(bottom_card)
+        bottom_layout.addWidget(self.btn_open_result)
 
         root_layout.addWidget(bottom_card)
 
@@ -3279,7 +3282,7 @@ class OmniVoiceInterface(ScrollArea):
                 is_completed = False
                 if idx == 0 and (has_subs or has_video):
                     is_completed = True
-                elif idx == 1 and (has_cast or ms_mode == "single"):
+                elif idx == 1 and (has_cast or (ms_mode == "single" and has_subs)):
                     is_completed = True
                 elif idx == 2 and has_subs:
                     is_completed = True
@@ -6264,6 +6267,25 @@ class OmniVoiceInterface(ScrollArea):
 
         self._update_subtitle_action_buttons()
 
+    def is_busy(self):
+        try:
+            return bool(self._worker and self._worker.isRunning())
+        except RuntimeError:  # Luồng vừa kết thúc và đã bị Qt xóa
+            return False
+
+    def has_casting(self):
+        """Đã nhận diện hoặc gán nhân vật, tức là nạp phụ đề khác sẽ làm mất công phân vai."""
+        return bool(self.subtitle_blocks) and (bool(self.speaker_profiles) or any(b.speaker for b in self.subtitle_blocks))
+
+    def load_video_only(self, video_path: str):
+        """Đổi video nguồn, giữ nguyên phụ đề và phân vai đang có."""
+        self.workspace_pivot.setCurrentItem("sub_dub_page")
+        self.workspace_stack.setCurrentIndex(1)
+        self.current_video_path = video_path
+        self._update_sub_video_status_label()
+        self._update_subtitle_action_buttons()
+        self._switch_to_step(0)
+
     def _clear_selected_video(self):
 
         """Gỡ video nguồn hiện tại để chuyển về chế độ chỉ xuất tệp âm thanh lồng tiếng."""
@@ -8270,6 +8292,7 @@ class OmniVoiceInterface(ScrollArea):
         elif task_type == "dub_full_video" and result_path and os.path.exists(result_path):
 
             self.last_exported_video_path = result_path
+            self.btn_open_result.set_result(result_path)
 
             self._update_step_navigation_states()
 

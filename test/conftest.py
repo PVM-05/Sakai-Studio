@@ -28,6 +28,8 @@ def prevent_blocking_dialogs(monkeypatch):
         monkeypatch.setattr(QMessageBox, "information", lambda *args, **kwargs: QMessageBox.StandardButton.Ok)
         monkeypatch.setattr(QMessageBox, "warning", lambda *args, **kwargs: QMessageBox.StandardButton.Ok)
         monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: QMessageBox.StandardButton.Yes)
+        from src.desktop.ui.component import workflow
+        monkeypatch.setattr(workflow, "ask", lambda *args, **kwargs: True)
         monkeypatch.setattr(QMessageBox, "critical", lambda *args, **kwargs: QMessageBox.StandardButton.Ok)
     except Exception:
         pass

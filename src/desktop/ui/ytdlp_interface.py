@@ -21,6 +21,7 @@ except ImportError:
     yt_dlp = None
 from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, Fold, PageHeader, set_tone,
                                              show_when_enabled, show_with_rows)
+from src.desktop.ui.component.workflow import NextButton, NextToolButton
 from src.core.config import config, tr, PROJECT_ROOT
 from src.core.tools.folder_memory import FolderMemoryDialog
 
@@ -209,10 +210,8 @@ class HistoryActionWidget(QtWidgets.QWidget):
         self.folder_btn.setToolTip("Mở thư mục lưu")
         self.folder_btn.clicked.connect(self.open_folder)
         
-        self.import_btn = TransparentToolButton(FluentIcon.MOVE, self)
-        self.import_btn.setFixedSize(28, 28)
-        self.import_btn.setToolTip("Mở trong Xoá phụ đề")
-        self.import_btn.clicked.connect(self.import_to_remover)
+        self.import_btn = NextToolButton("", filepath, self)
+        self.import_btn.setFixedSize(40, 28)
         
         self.delete_btn = TransparentToolButton(FluentIcon.DELETE, self)
         self.delete_btn.setFixedSize(28, 28)
@@ -240,9 +239,6 @@ class HistoryActionWidget(QtWidgets.QWidget):
 
     def open_folder(self):
         self.parent_interface._show_download(self.filepath)
-
-    def import_to_remover(self):
-        self.parent_interface._send_to_remover(self.filepath)
 
     def delete_history_item(self):
         if hasattr(self.parent_interface, 'delete_single_history_item'):
@@ -948,13 +944,10 @@ class YtdlpInterface(ScrollArea):
         self.open_folder_btn.clicked.connect(self.open_download_folder)
         self.open_folder_btn.hide()
         
-        self.open_remover_btn = PushButton(self.card)
-        self.open_remover_btn.setIcon(FluentIcon.MOVE)
-        self.open_remover_btn.clicked.connect(self.open_in_remover)
-        self.open_remover_btn.hide()
+        self.next_btn = NextButton("", self.card)
         
         self.buttons_layout.addWidget(self.open_folder_btn)
-        self.buttons_layout.addWidget(self.open_remover_btn)
+        self.buttons_layout.addWidget(self.next_btn)
         self.buttons_layout.addStretch()
         self.buttons_layout.addWidget(self.cancel_btn)
         self.buttons_layout.addWidget(self.add_queue_btn)
@@ -1082,7 +1075,6 @@ class YtdlpInterface(ScrollArea):
         self.add_queue_btn.setText(tr['Ytdlp']['BtnAddToQueue'])
         self.cancel_btn.setText(tr['Ytdlp']['BtnCancel'])
         self.open_folder_btn.setText(tr['Ytdlp']['BtnOpenFolder'])
-        self.open_remover_btn.setText(tr['Ytdlp']['BtnOpenRemover'])
         self.download_thumb_btn.setText(tr['Ytdlp']['BtnDownloadThumb'])
         self.filename_label.setText(tr['Ytdlp']['OutputFilename'])
         
@@ -1244,7 +1236,7 @@ class YtdlpInterface(ScrollArea):
         if path == self.downloaded_filepath:
             self.downloaded_filepath = None
             self.open_folder_btn.hide()
-            self.open_remover_btn.hide()
+            self.next_btn.set_result(None)
         InfoBar.warning("Không thể mở tệp", f"Tệp đã bị di chuyển, bị xóa hoặc trống: {path or ''}",
                         parent=self, duration=4000)
         return False
@@ -1258,18 +1250,8 @@ class YtdlpInterface(ScrollArea):
         except Exception:
             QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(os.path.dirname(path)))
 
-    def _send_to_remover(self, path):
-        if self._check_download(path):
-            main_win = self.window()
-            if hasattr(main_win, 'toolsInterface'):
-                main_win.switchTo(main_win.toolsInterface)
-                main_win.toolsInterface.open_video_in_remover(path)
-
     def open_download_folder(self):
         self._show_download(self.downloaded_filepath)
-
-    def open_in_remover(self):
-        self._send_to_remover(self.downloaded_filepath)
 
     def download_thumbnail_file(self):
         if not self.current_thumbnail_url and not self.current_thumbnail_bytes:
@@ -1335,7 +1317,7 @@ class YtdlpInterface(ScrollArea):
         self.download_btn.setEnabled(False)
         self.add_queue_btn.setEnabled(False)
         self.open_folder_btn.hide()
-        self.open_remover_btn.hide()
+        self.next_btn.set_result(None)
 
     def start_analysis(self):
         raw_url = self.url_input.text().strip()
@@ -1380,7 +1362,7 @@ class YtdlpInterface(ScrollArea):
             self.playlist_card.hide()
             self.playlist_table.setRowCount(0)
         self.open_folder_btn.hide()
-        self.open_remover_btn.hide()
+        self.next_btn.set_result(None)
 
         cookies_file = self.cookies_input.text().strip()
         browser_cookies = self.browser_cookies_combo.currentText()
@@ -1866,6 +1848,10 @@ class YtdlpInterface(ScrollArea):
     def on_analysis_worker_finished(self):
         self.analysis_worker = None
 
+    def is_busy(self):
+        """Tính cả khoảng nghỉ giữa hai mục trong hàng đợi tải."""
+        return self.current_queue_index >= 0 or self.is_worker_running()
+
     def is_worker_running(self):
         if self.worker is None:
             return False
@@ -2141,11 +2127,11 @@ class YtdlpInterface(ScrollArea):
                     if pix.loadFromData(data):
                         lbl.setPixmap(pix)
                     else:
-                        lbl.setText("Không có ảnh")
+                        lbl.setText("Trống")
                 except Exception:
                     lbl.setText("Lỗi ảnh")
             else:
-                lbl.setText("Không có ảnh")
+                lbl.setText("Trống")
             self.history_table.setCellWidget(row_idx, 0, lbl)
             
             # Column 1: Title
@@ -2268,7 +2254,7 @@ class YtdlpInterface(ScrollArea):
         self.eta_label.setText("")
         self.pct_label.setText("")
         self.open_folder_btn.hide()
-        self.open_remover_btn.hide()
+        self.next_btn.set_result(None)
 
         self.download_btn.setEnabled(False)
         self.add_queue_btn.setEnabled(False)
@@ -2393,14 +2379,7 @@ class YtdlpInterface(ScrollArea):
         self.downloaded_filepath = filename
         self.open_folder_btn.show()
         
-        if not self.is_playlist:
-            _, ext = os.path.splitext(filename)
-            if ext.lower() in _VIDEO_SUFFIXES:
-                self.open_remover_btn.show()
-            else:
-                self.open_remover_btn.hide()
-        else:
-            self.open_remover_btn.hide()
+        self.next_btn.set_result(None if self.is_playlist else filename)
 
         # Add single download to persistent history
         current_idx = self.format_combo.currentIndex()

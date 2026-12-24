@@ -188,5 +188,5 @@ def test_source_caption_and_busy_toolbar(editor):
     assert editor.export_srt_button.isHidden()
     assert editor.send_to_tts_button.isHidden()
     editor._on_translation_finished(True, "")
-    assert not editor.export_srt_button.isHidden()
+    assert not editor.save_primary_btn.isHidden()  # Đã dịch đủ nên Lưu bản dịch là nút chính
     assert not editor.send_to_tts_button.isHidden()

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import List, Optional
 from PySide6.QtWidgets import (
     QSizePolicy,
-    QWidget, QVBoxLayout, QHBoxLayout, QFileDialog, QDialog, QTableWidget, QTableWidgetItem
+    QAbstractItemView, QWidget, QVBoxLayout, QHBoxLayout, QFileDialog, QDialog, QTableWidget, QTableWidgetItem
 )
 from PySide6.QtCore import Qt, Signal, Slot, QThread
 from PySide6.QtGui import QShowEvent
@@ -38,6 +38,7 @@ from src.core.tools.subtitle_exporter import SubtitleExporter
 from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ActionBar, Field, MoreButton, PageHeader,
                                              caption, show_when_enabled)
 from src.desktop.ui.component.stepper import StepperWidget
+from src.desktop.ui.component.workflow import AUTO, NextButton, RevealButton
 from src.core.tools.folder_memory import FolderMemoryDialog
 from src.core.tools.common_tools import is_video_file
 from src.ai_engines.ocr_engine import VideoOcrEngine, SubtitleSegment
@@ -417,7 +418,7 @@ class VideoQueueDialog(QDialog):
 
     def __init__(self, video_queue: list[str], parent=None):
         super().__init__(parent=parent)
-        self.setWindowTitle("Hàng đợi Video")
+        self.setWindowTitle("Hàng đợi video")
         self.resize(720, 440)
         self.video_queue = list(video_queue)
 
@@ -425,21 +426,25 @@ class VideoQueueDialog(QDialog):
         layout.setSpacing(10)
         layout.setContentsMargins(14, 14, 14, 14)
 
-        layout.addWidget(SubtitleLabel("Danh sách các tệp video trong hàng đợi xử lý tuần tự:", self))
+        layout.addWidget(SubtitleLabel("Video được xử lý lần lượt từ trên xuống", self))
 
         self.table = QTableWidget(0, 3, self)
         self.table.setHorizontalHeaderLabels(["STT", "Tên tệp video", "Trạng thái kiểm tra"])
         self.table.setColumnWidth(0, 50)
         self.table.setColumnWidth(1, 360)
         self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.verticalHeader().hide()
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         layout.addWidget(self.table, 1)
 
         btn_row = QHBoxLayout()
-        self.btn_remove_selected = PushButton("Xóa video đang chọn", self)
+        self.btn_remove_selected = PushButton("Bỏ khỏi hàng đợi", self)
         self.btn_remove_selected.setIcon(FluentIcon.DELETE)
+        self.btn_remove_selected.setToolTip("Giữ Ctrl hoặc Shift để chọn nhiều video. Tệp gốc không bị xóa.")
         self.btn_remove_selected.clicked.connect(self._remove_selected_row)
 
-        self.btn_close = PrimaryPushButton("Đồng Ý", self)
+        self.btn_close = PrimaryPushButton("Xong", self)
         self.btn_close.setIcon(FluentIcon.ACCEPT)
         self.btn_close.clicked.connect(self.accept)
 
@@ -480,9 +485,10 @@ class VideoQueueDialog(QDialog):
             self.table.setItem(row, 2, item_st)
 
     def _remove_selected_row(self):
-        row = self.table.currentRow()
-        if 0 <= row < len(self.video_queue):
-            self.video_queue.pop(row)
+        rows = {index.row() for index in self.table.selectedIndexes()}
+        if rows:
+            self.video_queue = [path for row, path in enumerate(self.video_queue) if row not in rows]
+            self.table.clearSelection()
             self._refresh_table()
 
 
@@ -1155,6 +1161,7 @@ class AutoPipelineInterface(QWidget):
         self.current_video_path: Optional[str] = None
         self.video_queue: List[str] = []
         self.pipeline_worker: AutoPipelineWorker | None = None
+        self._queue_finished = False  # Hàng đợi đã chạy xong thì video chọn tiếp là một lượt mới
 
         self._init_ui()
         self._load_pipeline_config()
@@ -1202,7 +1209,7 @@ class AutoPipelineInterface(QWidget):
     def dropEvent(self, event):
         files = list(self._dropped_videos(event))
         if self.acceptDrops() and files:
-            self._set_video_queue(files)
+            self.add_videos(files)
             event.acceptProposedAction()
         else:
             event.ignore()
@@ -1244,7 +1251,7 @@ class AutoPipelineInterface(QWidget):
         self.lbl_summary_remover = caption(parent=self)
         self.btn_nav_remover = TransparentPushButton(FluentIcon.EDIT, "Sửa", self)
         self.style_combo = ComboBox(self)
-        self.style_combo.addItems(["TikTok Vàng Nổi Bật", "Phụ Đề Trắng Viền Đen"])
+        self.style_combo.addItems(["Vàng nổi bật", "Trắng viền đen"])
         self.conflict_mode_combo = ComboBox(self)
         self.conflict_mode_combo.addItems([
             "Tự đổi tên",
@@ -1354,7 +1361,9 @@ class AutoPipelineInterface(QWidget):
         self.btn_cancel_pipeline.setEnabled(False)
         self.btn_run_pipeline = PrimaryPushButton(FluentIcon.PLAY, "Bắt đầu xử lý", self)
         action_bar.add(self.status_label, stretch=1)
-        action_bar.add(self.btn_cancel_pipeline, self.btn_run_pipeline)
+        self.btn_open_result = RevealButton(self)
+        self.btn_next = NextButton(AUTO, self)
+        action_bar.add(self.btn_open_result, self.btn_next, self.btn_cancel_pipeline, self.btn_run_pipeline)
         show_when_enabled(self.btn_cancel_pipeline)
         footer = QVBoxLayout()
         footer.setContentsMargins(left, PAGE_SPACING, right, bottom)
@@ -1389,15 +1398,13 @@ class AutoPipelineInterface(QWidget):
 
     def _jump_to_translate_tab(self):
         main_win = self.window()
-        if hasattr(main_win, "toolsInterface"):
-            main_win.switchTo(main_win.toolsInterface)
-            main_win.toolsInterface.switch_to_sub_tab(2)
+        if hasattr(main_win, "edit_settings_for_auto"):
+            main_win.edit_settings_for_auto(2)
 
     def _jump_to_remover_tab(self):
         main_win = self.window()
-        if hasattr(main_win, "toolsInterface"):
-            main_win.switchTo(main_win.toolsInterface)
-            main_win.toolsInterface.switch_to_sub_tab(3)
+        if hasattr(main_win, "edit_settings_for_auto"):
+            main_win.edit_settings_for_auto(3)
 
     def _jump_to_ytdlp_tab(self):
         main_win = self.window()
@@ -1449,16 +1456,9 @@ class AutoPipelineInterface(QWidget):
         return api_config, ocr_lang, target_lang, engine_type, src_label, tgt_label
 
     def _resolve_synced_inpaint_mode(self) -> str:
-        """Đọc chế độ xóa phụ đề đồng bộ từ cấu hình chung và CONFIG_PIPELINE_FILE."""
+        """Đọc chế độ xóa phụ đề từ cấu hình chung, đúng với chế độ sẽ dùng khi chạy."""
         from src.core.config import config as main_cfg
         raw_mode = getattr(main_cfg.inpaintMode, "value", "sttn_auto")
-        if CONFIG_PIPELINE_FILE.exists():
-            try:
-                auto_cfg = json.loads(CONFIG_PIPELINE_FILE.read_text(encoding="utf-8"))
-                if auto_cfg.get("inpaint_mode"):
-                    raw_mode = auto_cfg["inpaint_mode"]
-            except Exception:
-                pass
 
         while hasattr(raw_mode, "value"):
             raw_mode = raw_mode.value
@@ -1521,14 +1521,14 @@ class AutoPipelineInterface(QWidget):
         self.inpaint_combo.blockSignals(False)
 
     def _select_video_file(self):
-        filepath, _ = FolderMemoryDialog.getOpenFileName(
+        files, _ = FolderMemoryDialog.getOpenFileNames(
             self,
-            "Chọn tệp Video nguồn",
+            "Chọn một hoặc nhiều video",
             filter_str="Tệp Video (*.mp4 *.mkv *.avi *.mov *.flv *.webm);;Tất cả tệp (*)",
             category="video",
         )
-        if filepath:
-            self._set_video_queue([filepath])
+        if files:
+            self.add_videos(files)
 
     def _select_video_folder(self):
         folder = FolderMemoryDialog.getExistingDirectory(self, "Chọn thư mục chứa video", category="video")
@@ -1541,12 +1541,33 @@ class AutoPipelineInterface(QWidget):
         except OSError as exc:
             InfoBar.error("Không thể mở thư mục", str(exc), parent=self, duration=3500)
             return
-        self._set_video_queue(files)
-        if not files:
+        if files:
+            self.add_videos(files)
+        else:
+            self._set_video_queue([])
             InfoBar.warning("Thư mục trống", "Không tìm thấy video trong thư mục đã chọn.", parent=self, duration=3000)
+
+    def is_busy(self):
+        try:
+            return bool(self.pipeline_worker and self.pipeline_worker.isRunning())
+        except RuntimeError:  # Luồng vừa kết thúc và đã bị Qt xóa
+            return False
+
+    def add_videos(self, files):
+        """Thêm vào hàng đợi đang chờ. Lượt trước đã chạy xong thì bắt đầu hàng đợi mới."""
+        waiting = [] if self._queue_finished else self.video_queue
+        self._set_video_queue([*waiting, *files])
+
+    def _show_result(self, path):
+        self.btn_open_result.set_result(path)
+        self.btn_next.set_result(path)
 
     def _set_video_queue(self, files):
         self.video_queue = list(dict.fromkeys(files))
+        self._queue_finished = False
+        self._show_result(None)
+        self.btn_run_pipeline.setText("Bắt đầu xử lý")
+        self.btn_view_queue.setText(f"Hàng đợi, {len(self.video_queue)} video")
         first = self.video_queue[0] if self.video_queue else ""
         if first != self.current_video_path or not first or not os.path.isfile(first):
             self._select_video_file_by_path(first)
@@ -1597,9 +1618,8 @@ class AutoPipelineInterface(QWidget):
         inpaint_mode = self._resolve_synced_inpaint_mode()
 
         style_map = {
-            "TikTok Vàng Nổi Bật": "tiktok_yellow",
-            "Phụ Đề Trắng Viền Đen": "clean_white",
-            "Sub Trắng Viền Đen Chữ Nổi": "clean_white",
+            "Vàng nổi bật": "tiktok_yellow",
+            "Trắng viền đen": "clean_white",
         }
         style_type = style_map.get(self.style_combo.currentText(), "tiktok_yellow")
 
@@ -1638,6 +1658,7 @@ class AutoPipelineInterface(QWidget):
         sub_areas = self.video_display.get_selection_coordinates()
 
         self.log_console.clear()
+        self._show_result(None)
         self.progress_bar.setValue(0)
         self.stepper_widget.set_current_step(1)
         self.video_display.stop_playback()
@@ -1711,6 +1732,11 @@ class AutoPipelineInterface(QWidget):
             InfoBar.warning("Đã hủy luồng tự động", clean_msg, parent=self, duration=3500)
             return
 
+        if success:
+            self._queue_finished = True
+            self._show_result(output_file)
+            self.btn_run_pipeline.setText("Chạy lại")
+
         if success and is_partial:
             self.stepper_widget.set_current_step(4)
             self.progress_bar.setValue(100)
@@ -1779,11 +1805,11 @@ class AutoPipelineInterface(QWidget):
     def retranslateUi(self):
         self.btn_select_video.setText("Chọn video")
         self.btn_select_folder.setText("Chọn thư mục")
-        self.btn_view_queue.setText("Hàng đợi")
-        self.btn_nav_ytdlp.setText("Tải video")
-        self.btn_nav_translate.setText("Chỉnh sửa chi tiết")
-        self.btn_nav_remover.setText("Chỉnh sửa chi tiết")
+        self.btn_view_queue.setText(f"Hàng đợi, {len(self.video_queue)} video")
+        self.btn_nav_ytdlp.setText("Tải từ mạng")
+        self.btn_nav_translate.setText("Sửa")
+        self.btn_nav_remover.setText("Sửa")
         self.pause_review_checkbox.setText("Duyệt phụ đề trước khi ghép")
         self.btn_cancel_pipeline.setText("Hủy tác vụ")
-        self.btn_run_pipeline.setText("Bắt đầu xử lý")
+        self.btn_run_pipeline.setText("Chạy lại" if self._queue_finished else "Bắt đầu xử lý")
         self._update_settings_summary()

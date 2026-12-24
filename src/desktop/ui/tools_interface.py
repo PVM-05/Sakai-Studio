@@ -2,10 +2,11 @@
 """Các công cụ tải, trích xuất, dịch và xóa phụ đề."""
 
 import os
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QStackedWidget
+from PySide6.QtWidgets import QHBoxLayout, QWidget, QVBoxLayout, QStackedWidget
 from PySide6.QtCore import Signal
-from qfluentwidgets import FluentIcon
+from qfluentwidgets import FluentIcon, PushButton
 
+from src.desktop.ui.component.design import PAGE_MARGINS, caption
 from src.desktop.ui.ytdlp_interface import YtdlpInterface
 from src.desktop.ui.extractor_interface import ExtractorInterface
 from src.desktop.ui.translation_interface import TranslationInterface
@@ -25,6 +26,7 @@ class ToolsInterface(QWidget):
     """Bốn công cụ của nhóm Công Cụ. Thanh bên của cửa sổ chọn công cụ nào đang hiện."""
 
     toolChanged = Signal(str)
+    returnRequested = Signal()  # Bấm Quay lại Tự động sau khi chỉnh thiết lập
 
     def __init__(self, parent=None):
         super().__init__(parent=parent)
@@ -34,6 +36,18 @@ class ToolsInterface(QWidget):
     def _init_ui(self):
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
+
+        # Chỉ hiện khi màn hình Tự động mở công cụ để chỉnh thiết lập
+        self.return_bar = QWidget(self)
+        row = QHBoxLayout(self.return_bar)
+        row.setContentsMargins(PAGE_MARGINS[0], 10, PAGE_MARGINS[2], 0)
+        row.setSpacing(12)
+        self.return_btn = PushButton(FluentIcon.RETURN, "Quay lại Tự động", self.return_bar)
+        self.return_btn.clicked.connect(self.returnRequested)
+        row.addWidget(self.return_btn)
+        row.addWidget(caption("Thay đổi ở đây được lưu ngay và dùng cho màn hình Tự động.", self.return_bar), 1)
+        self.return_bar.hide()
+        main_layout.addWidget(self.return_bar)
 
         # QStackedWidget chứa 4 giao diện con
         self.stacked_widget = QStackedWidget(self)
