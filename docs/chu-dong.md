@@ -109,3 +109,9 @@ Nếu phụ đề của video không có vị trí cố định, ứng dụng x�
 ## Chấm điểm sau mỗi lần sửa
 
 Lệnh `python -m scripts.cham_diem_xoa_chu` vẽ mười kiểu chữ khó lên nền đã biết rồi đo hai số: phần nét chữ còn sót và phần nền bị xóa nhầm. Thêm `--nen` cùng một thư mục ảnh không có chữ để chấm trên nền thật, và `--anh` để lưu ảnh xem vùng xóa. Hãy chạy trước và sau khi sửa bước tách nét. Tệp `test/test_cham_diem_xoa_chu.py` báo lỗi khi điểm tụt quá giới hạn. Bộ này chỉ chấm vùng xóa, không chấm chất lượng nền được vẽ lại.
+
+## Đọc chữ bằng GPU
+
+Phần đọc chữ dùng PP-OCRv6 qua `src/ai_engines/text_reader.py` và luôn ưu tiên GPU. Khi card còn dưới 1500 MB trống hoặc báo hết bộ nhớ, ứng dụng tạm đọc bằng CPU với bản nhỏ, rồi thử lại GPU sau 20 giây. Trước mỗi lượt vẽ nền, bộ đọc trả lại bộ nhớ đồ họa cho ProPainter.
+
+Trên GPU, bản medium đọc nội dung chữ. Lượt quét chính tìm vùng chữ bằng bản nhỏ, vì bản medium bỏ sót biển nghiêng và chữ rất lớn trong các đoạn thử. Hai tệp `det_medium.onnx` và `rec_medium.onnx` đặt trong `src/ai_engines/models/pp-ocrv6`, lấy từ kho RapidAI/RapidOCR trên ModelScope, bản v3.9.1. Thiếu tệp thì ứng dụng dùng bản nhỏ đi kèm thư viện.

@@ -17,6 +17,24 @@ class LamaInpaint:
         self.device = device
 
     def inpaint(self, image: Union[Image.Image, np.ndarray], mask: Union[Image.Image, np.ndarray]):
+        """Chạy bằng GPU. Khi hết bộ nhớ đồ họa, riêng ảnh này chạy bằng CPU."""
+        try:
+            return self._inpaint_one(image, mask)
+        except RuntimeError as exc:
+            if self.device.type != "cuda" or "out of memory" not in str(exc).lower():
+                raise
+        home = self.device
+        gc.collect()
+        torch.cuda.empty_cache()
+        try:
+            self.device = torch.device("cpu")
+            self.model.to(self.device)
+            return self._inpaint_one(image, mask)
+        finally:
+            self.device = home
+            self.model.to(home)
+
+    def _inpaint_one(self, image, mask):
         is_bgr = isinstance(image, np.ndarray)
         if is_bgr:
             orig_height, orig_width = image.shape[:2]

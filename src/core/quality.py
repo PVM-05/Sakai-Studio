@@ -538,11 +538,8 @@ def _get_residual_rapid_ocr():
     """Khởi tạo và tái sử dụng một thực thể RapidOCR duy nhất để tăng tốc kiểm định."""
     global _RAPID_OCR_CACHE
     if _RAPID_OCR_CACHE is None:
-        try:
-            from rapidocr_onnxruntime import RapidOCR
-        except ImportError:
-            from rapidocr import RapidOCR
-        _RAPID_OCR_CACHE = RapidOCR()
+        from src.ai_engines.text_reader import ListReader
+        _RAPID_OCR_CACHE = ListReader()
     return _RAPID_OCR_CACHE
 
 

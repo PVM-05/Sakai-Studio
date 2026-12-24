@@ -41,7 +41,7 @@ def _get_qapp():
 
 class TestPackages123Improvements(unittest.TestCase):
     def test_lama_mask_threshold_avoids_feather_halo(self):
-        src_inpaint = inspect.getsource(LamaInpaint.inpaint)
+        src_inpaint = inspect.getsource(LamaInpaint._inpaint_one)
         src_batch = inspect.getsource(LamaInpaint._inpaint_batch)
         self.assertIn("mask > 0.1", src_inpaint)
         self.assertIn("mask_tensor > 0.1", src_batch)

@@ -151,7 +151,14 @@ def _build_rapidocr(rapid_cls, device: str, rapid_module=None):
             
     # CUDA GPU path
     if "cuda" in str(device).lower():
+        try:
+            import onnxruntime
+            from src.ai_engines.onnxruntime_cuda import preload_onnxruntime_cuda_dlls_if_needed
+            preload_onnxruntime_cuda_dlls_if_needed(onnxruntime, ["CUDAExecutionProvider"])
+        except ImportError:
+            pass
         cuda_params = {
+            "EngineConfig.onnxruntime.cuda_ep_cfg.cudnn_conv_algo_search": "HEURISTIC",
             "Global.use_det": True,
             "Global.use_cls": False,
             "Global.use_rec": False,
@@ -833,25 +840,8 @@ def probe_language(frame: np.ndarray,
     texts = []
     confs = []
     try:
-        # GPU / CUDA acceleration check
-        params = {}
-        if "cuda" in str(device).lower():
-            params = {
-                "EngineConfig.onnxruntime.use_cuda": True,
-                "EngineConfig.onnxruntime.cuda_ep_cfg.device_id": 0,
-            }
-        try:
-            try:
-                from rapidocr_onnxruntime import RapidOCR
-            except ImportError:
-                from rapidocr import RapidOCR
-            ocr = RapidOCR(params=params)
-        except Exception:
-            try:
-                from rapidocr_onnxruntime import RapidOCR
-            except ImportError:
-                from rapidocr import RapidOCR
-            ocr = RapidOCR()
+        from src.ai_engines.text_reader import ListReader
+        ocr = ListReader()
         output = ocr(crop)
         results = output[0] if isinstance(output, tuple) and output else output
         if results:

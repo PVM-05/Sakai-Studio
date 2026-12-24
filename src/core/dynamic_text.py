@@ -77,14 +77,8 @@ class Track:
 
 
 def read_ocr(max_width=None, *, dense=False):
-    from rapidocr import RapidOCR
-    # The direction check sometimes turns an upright subtitle over and reads nonsense.
-    params = {"EngineConfig.onnxruntime.intra_op_num_threads": 4,
-              "EngineConfig.onnxruntime.inter_op_num_threads": 1,
-              "Global.use_cls": False}
-    if dense:
-        params["Det.limit_side_len"] = 448
-    engine = RapidOCR(params=params)
+    from src.ai_engines.text_reader import TextReader
+    engine = TextReader(limit=448 if dense else None)
 
     def detect(frame):
         h, w = frame.shape[:2]

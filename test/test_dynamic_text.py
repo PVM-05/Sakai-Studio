@@ -985,9 +985,9 @@ def test_channel_name_is_found_when_ocr_spells_it_in_many_ways():
 
 def test_upright_lines_are_never_turned_over(monkeypatch):
     import rapidocr
-    from src.core import dynamic_text as dt
+    from src.ai_engines.text_reader import TextReader
     seen = []
     monkeypatch.setattr(rapidocr,"RapidOCR",lambda params:seen.append(params))
-    dt.read_ocr(832)
-    dt.read_ocr(832,dense=True)
+    TextReader()._build(False)
+    TextReader(limit=448)._build(False)
     assert [p["Global.use_cls"] for p in seen] == [False,False]

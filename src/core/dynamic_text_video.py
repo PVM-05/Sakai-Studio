@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import json
+import logging
 import re
 from fractions import Fraction
 import subprocess
@@ -158,19 +159,39 @@ def preview(frame, tracks, index, use_lama, stop, careful=False):
 
 
 def _roomy(inpaint, refine):
-    """Let the stroke model leave the graphics memory during each run of the video model.
+    """Let the stroke model and the text reader leave the graphics memory during each run of the video model.
 
     Windows moves what does not fit to system memory instead of failing, which is many times slower.
     """
     import torch
+    from src.ai_engines import text_reader
 
     def run(images, masks):
-        refine.find.rest()
+        if refine:
+            refine.find.rest()
+        text_reader.rest_all()
         try:
             return inpaint(images,masks)
         finally:
             torch.cuda.empty_cache()
     return run
+
+
+def _rescue():
+    """Paint frame by frame with LaMa, which moves to the processor when the graphics memory is full."""
+    engine = None
+
+    def paint(image, hole):
+        nonlocal engine
+        if engine is None:
+            import torch
+            from src.ai_engines.inpaint.lama_inpaint import LamaInpaint
+            from src.core.tools.model_config import ModelConfig
+            logging.warning("Hết bộ nhớ đồ họa khi vẽ nền, chuyển sang LaMa cho đoạn này.")
+            torch.cuda.empty_cache()
+            engine = LamaInpaint(torch.device("cpu"),str(Path(ModelConfig().LAMA_MODEL_DIR)/"big-lama.pt"))
+        return dt.fill_region(image,hole,engine)
+    return paint
 
 
 def _media_options(cli, source, fps):
@@ -245,7 +266,7 @@ def export(source, destination, tracks, use_lama, stop, progress, *, batches=Non
                 recent = []
                 history = BackgroundHistory()
                 halt = lambda: dt.check_stop(stop)
-                painter = (VideoPainter(_roomy(engine.inpaint,refine) if refine else engine.inpaint,stop=halt) if use_lama=="video" else
+                painter = (VideoPainter(_roomy(engine.inpaint,refine),stop=halt,rescue=_rescue()) if use_lama=="video" else
                            FramePainter(lambda image,hole:dt.fill_region(image,hole,engine),history))
                 background = MovingBackground(painter,stop=halt)
 

@@ -218,6 +218,8 @@ def create_speaker_session(
         options.log_severity_level = 3
     providers = []
     if prefer_cuda and "CUDAExecutionProvider" in available:
+        from src.ai_engines.onnxruntime_cuda import preload_onnxruntime_cuda_dlls_if_needed
+        preload_onnxruntime_cuda_dlls_if_needed(ort, ["CUDAExecutionProvider"])
         dev_id = 0
         if device_id is not None:
             try:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from threading import Lock
 from typing import Any, Mapping, Optional, Sequence
 
@@ -10,6 +12,7 @@ CUDA_PRELOAD_STATUS_SCHEMA = "vsr.onnxruntime_cuda_preload.v1"
 CUDA_PROVIDER = "CUDAExecutionProvider"
 
 _LOCK = Lock()
+_FOLDERS = []
 
 
 def _initial_status() -> dict:
@@ -59,6 +62,18 @@ def collect_onnxruntime_cuda_preload_status() -> dict:
         return _snapshot_locked()
 
 
+def _add_nvidia_folders(ort_module: Any) -> bool:
+    """Let Windows find the CUDA and cuDNN libraries installed beside ONNX Runtime."""
+    location = getattr(ort_module, "__file__", None)
+    if os.name != "nt" or not isinstance(location, str):
+        return False
+    folders = sorted(Path(location).parent.parent.glob("nvidia/*/bin"))
+    for folder in folders:
+        _FOLDERS.append(os.add_dll_directory(str(folder)))
+        os.environ["PATH"] = str(folder)+os.pathsep+os.environ.get("PATH", "")
+    return bool(folders)
+
+
 def preload_onnxruntime_cuda_dlls_if_needed(
     ort_module: Any,
     providers: Optional[Sequence[Any]],
@@ -88,8 +103,9 @@ def preload_onnxruntime_cuda_dlls_if_needed(
         _STATUS["attempted"] = True
         _STATUS["available"] = callable(preload)
         if not callable(preload):
-            _STATUS["succeeded"] = False
-            _STATUS["error"] = "onnxruntime.preload_dlls unavailable"
+            # Older releases have no preload. The libraries come with the nvidia packages.
+            _STATUS["succeeded"] = _add_nvidia_folders(ort_module)
+            _STATUS["error"] = "" if _STATUS["succeeded"] else "onnxruntime.preload_dlls unavailable"
             return _snapshot_locked()
         _STATUS["callCount"] = int(_STATUS.get("callCount") or 0) + 1
         try:

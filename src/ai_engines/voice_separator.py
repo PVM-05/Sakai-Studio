@@ -438,7 +438,16 @@ class VoiceSeparator:
 
             # Apply model
             with torch.no_grad():
-                sources = apply_model(model, waveform.unsqueeze(0))
+                device = "cuda" if torch.cuda.is_available() else "cpu"
+                try:
+                    sources = apply_model(model, waveform.unsqueeze(0), device=device)
+                except RuntimeError as exc:
+                    if device == "cpu" or "out of memory" not in str(exc).lower():
+                        raise
+                    logger.warning("Hết bộ nhớ đồ họa khi tách giọng, chuyển sang CPU.")
+                    torch.cuda.empty_cache()
+                    model.to("cpu")
+                    sources = apply_model(model, waveform.unsqueeze(0), device="cpu")
                 # sources shape: (1, num_sources, channels, samples)
                 # Source order: drums, bass, other, vocals
                 vocals = sources[0, 3]  # vocals track

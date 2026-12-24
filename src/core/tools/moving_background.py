@@ -390,7 +390,9 @@ class FramePainter:
 class VideoPainter:
     """Vẽ bù theo từng đoạn bằng mô hình video, để các khung liền nhau khớp với nhau."""
 
-    def __init__(self, inpaint, chunk=32, margin=8, area=230_000, stop=None):
+    def __init__(self, inpaint, chunk=32, margin=8, area=230_000, stop=None, rescue=None):
+        # `rescue` paints one frame by itself when even the smallest size does not fit in graphics memory.
+        self.rescue = rescue
         self.inpaint, self.chunk, self.margin, self.area, self.stop = inpaint, chunk, margin, area, stop
         self.past = deque(maxlen=margin)
         self.waiting = []
@@ -448,8 +450,11 @@ class VideoPainter:
                     clean = self._call([(work[roi], hole) for (_, work, _), hole in zip(steps, holes)], area)
                     break
                 except RuntimeError as exc:
-                    if "out of memory" not in str(exc).lower() or area < 60_000:
+                    if "out of memory" not in str(exc).lower() or (area < 60_000 and self.rescue is None):
                         raise
+                    if area < 60_000:
+                        clean = [self.rescue(work[roi], hole) for (_, work, _), hole in zip(steps, holes)]
+                        break
                     area //= 2
             for (item, work, rest), painted in list(zip(steps, clean))[first:first+count]:
                 if rest is not None and rest[roi].any():

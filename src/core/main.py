@@ -2241,6 +2241,8 @@ class GUISubtitleRemover:
            mô hình LaMa từng khung hình để bảo toàn tiến trình xuất video, đồng thời đánh dấu cảnh báo
            vram_fallback_used = True để cổng kiểm soát chất lượng không tự động coi là đạt.
         """
+        from src.ai_engines.text_reader import rest_all
+        rest_all()
         try:
             return propainter_model(batch, mask)
         except Exception as exc:

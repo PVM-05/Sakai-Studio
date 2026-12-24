@@ -97,12 +97,8 @@ class SubtitleDetect:
         mode_val = mode.value if hasattr(mode, 'value') else str(mode)
         
         if mode_val == SubtitleDetectMode.RAPID_OCR.value:
-            from rapidocr_onnxruntime import RapidOCR
-            use_cuda = bool(config.hardwareAcceleration.value)
-            try:
-                return RapidOCR(det_use_cuda=use_cuda, use_cls=False, use_rec=False)
-            except Exception:
-                return RapidOCR(use_cls=False, use_rec=False)
+            from src.ai_engines.text_reader import ListReader
+            return ListReader(recognize=False)
         elif mode_val == SubtitleDetectMode.PADDLE_OCR.value:
             # PaddleOCR cổ điển: dùng build_paddleocr không truyền model dir
             from src.ai_engines.paddle_compat import build_paddleocr
@@ -204,6 +200,13 @@ class SubtitleDetect:
             err_lower = str(e).lower()
             if isinstance(e, MemoryError) or "unable to allocate" in err_lower or "out of memory" in err_lower:
                 self._release_ocr_memory()
+                if mode_val != SubtitleDetectMode.RAPID_OCR.value:
+                    # Bộ đọc dự phòng tự chọn GPU hoặc CPU, nên không bỏ sót chữ của khung này.
+                    from src.ai_engines.text_reader import ListReader
+                    if getattr(self, "_spare_reader", None) is None:
+                        self._spare_reader = ListReader(recognize=False)
+                    lines, _ = self._spare_reader(img)
+                    return [np.asarray(line[0], dtype=np.int32) for line in lines or []]
             print(f"[Phát hiện chữ] Lỗi trích xuất đa giác: {e}")
         return polygons
 
