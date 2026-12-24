@@ -1,5 +1,6 @@
 """Kiểm thử khung giao diện: thanh bên, chữ trong thẻ cài đặt, nút chính ở cửa sổ nhỏ và nền tối."""
 import os
+import sys
 
 os.environ.setdefault("SAKAI_TESTING", "1")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -19,9 +20,15 @@ from src.desktop.ui.tools_interface import TOOLS
 @pytest.fixture(scope="module")
 def window():
     QApplication.instance() or QApplication([])
+    patch = pytest.MonkeyPatch()
     recovery = HomeInterface._check_session_recovery
     HomeInterface._check_session_recovery = lambda self: None  # Hộp hỏi khôi phục phiên cũ sẽ chặn kiểm thử
+    if QApplication.platformName() == "offscreen" and sys.platform == "win32":
+        # Chế độ ẩn không có cửa sổ Windows thật nên không hỏi hệ điều hành được
+        from qframelesswindow.utils import win32_utils
+        patch.setattr(win32_utils, "isMaximized", lambda handle: False)
     view = MainWindow()
+    view.setMicaEffectEnabled(False)  # Nền Mica do Windows vẽ, ảnh chụp cửa sổ chỉ thấy phần trong suốt
     view.showNormal()
     view.resize(960, 600)
     QTest.qWait(200)
@@ -29,6 +36,7 @@ def window():
     setTheme(Theme.AUTO)
     view.close()
     HomeInterface._check_session_recovery = recovery
+    patch.undo()
 
 
 def test_each_tool_opens_from_sidebar_and_stays_marked(window):
