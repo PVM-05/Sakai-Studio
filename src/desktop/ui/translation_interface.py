@@ -23,6 +23,7 @@ from qfluentwidgets import (
 
 from src.ai_engines.translator import SubtitleTranslator, parse_srt, blocks_to_srt, SubtitleBlock, fetch_accessible_models
 from src.ai_engines.translator import blocks_to_bilingual_srt
+from src.desktop.ui.component.design import PAGE_MARGINS, PAGE_SPACING, ActionBar, Field, PageHeader, caption
 from src.core.tools.folder_memory import FolderMemoryDialog
 
 # File cấu hình lưu API Settings người dùng
@@ -274,74 +275,39 @@ class TranslationInterface(QWidget):
         self._edit_triggers = self.table.editTriggers()
         self._load_saved_api_config()
         self._connect_signals()
+        self._sync_actions()
 
     def _init_ui(self):
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(24, 20, 24, 20)
-        main_layout.setSpacing(14)
+        main_layout.setContentsMargins(*PAGE_MARGINS)
+        main_layout.setSpacing(PAGE_SPACING)
 
-        # -------------------------------------------------------------
-        # 1. Header Title Card
-        # -------------------------------------------------------------
-        title_card = CardWidget(self)
-        title_layout = QVBoxLayout(title_card)
-        title_layout.setContentsMargins(16, 14, 16, 14)
-
-        header_title = TitleLabel("Dịch phụ đề", self)
-        self.source_label = CaptionLabel(
-            "Chọn hoặc thả tệp SRT, VTT, ASS vào đây để bắt đầu.", self
-        )
+        header = PageHeader("Dịch phụ đề", "Chọn hoặc thả tệp SRT, VTT, ASS vào đây để bắt đầu.", self)
+        self.source_label = header.hint
         self.source_label.setTextFormat(Qt.PlainText)
-        self.source_label.setWordWrap(True)
-        title_layout.addWidget(header_title)
-        title_layout.addWidget(self.source_label)
-        main_layout.addWidget(title_card)
+        self.file_button = PushButton(FluentIcon.FOLDER, "Chọn tệp phụ đề", self)
+        header.add(self.file_button)
+        main_layout.addWidget(header)
 
-        # -------------------------------------------------------------
-        # 2. Main Control Settings Card
-        # -------------------------------------------------------------
+        # Một hàng thiết lập: dịch từ đâu, sang đâu, bằng gì
         control_card = CardWidget(self)
-        control_layout = QGridLayout(control_card)
-        control_layout.setContentsMargins(16, 14, 16, 14)
+        control_layout = QHBoxLayout(control_card)
+        control_layout.setContentsMargins(14, 10, 14, 12)
         control_layout.setSpacing(12)
-
-        # Row 0: Select File
-        self.file_button = PushButton("Chọn tệp phụ đề", self)
-        self.file_button.setIcon(FluentIcon.FOLDER)
-        control_layout.addWidget(self.file_button, 0, 0, 1, 2)
-
-        # Language Selectors
-        self.src_lang_label = BodyLabel("Ngôn ngữ nguồn:", self)
-        control_layout.addWidget(self.src_lang_label, 0, 2, Qt.AlignRight | Qt.AlignVCenter)
         self.src_lang_combo = ComboBox(self)
         self.src_lang_combo.addItems(list(LANG_MAP_SOURCE.keys()))
-        control_layout.addWidget(self.src_lang_combo, 0, 3)
-
-        self.tgt_lang_label = BodyLabel("Ngôn ngữ đích:", self)
-        control_layout.addWidget(self.tgt_lang_label, 0, 4, Qt.AlignRight | Qt.AlignVCenter)
         self.tgt_lang_combo = ComboBox(self)
         self.tgt_lang_combo.addItems(list(LANG_MAP_TARGET.keys()))
-        control_layout.addWidget(self.tgt_lang_combo, 0, 5)
-
-        # Row 1: Engine & Action
-        self.engine_label = BodyLabel("Mô hình dịch:", self)
-        control_layout.addWidget(self.engine_label, 1, 0, Qt.AlignRight | Qt.AlignVCenter)
         self.engine_combo = ComboBox(self)
         self.engine_combo.addItems([
             "Google Translate",
             "Mô hình AI tùy chỉnh"
         ])
-        control_layout.addWidget(self.engine_combo, 1, 1, 1, 3)
-
-        self.btn_toggle_api = PushButton("Cấu hình AI", self)
-        self.btn_toggle_api.setIcon(FluentIcon.SETTING)
-        control_layout.addWidget(self.btn_toggle_api, 1, 4)
-
-        self.translate_btn = PrimaryPushButton("Bắt đầu dịch", self)
-        self.translate_btn.setIcon(FluentIcon.PLAY)
-        self.translate_btn.setEnabled(False)
-        control_layout.addWidget(self.translate_btn, 1, 5)
-
+        for title, combo, stretch in (("Dịch từ", self.src_lang_combo, 2), ("Sang", self.tgt_lang_combo, 2),
+                                      ("Dịch bằng", self.engine_combo, 3)):
+            control_layout.addWidget(Field(title, combo, parent=control_card), stretch)
+        self.btn_toggle_api = PushButton(FluentIcon.SETTING, "Cấu hình AI", self)
+        control_layout.addWidget(self.btn_toggle_api, 0, Qt.AlignBottom)
         main_layout.addWidget(control_card)
 
         # -------------------------------------------------------------
@@ -353,7 +319,7 @@ class TranslationInterface(QWidget):
         api_layout.setSpacing(10)
 
         # Provider Selector Row
-        api_layout.addWidget(BodyLabel("Nhà cung cấp AI:"), 0, 0, Qt.AlignRight | Qt.AlignVCenter)
+        api_layout.addWidget(BodyLabel("Nhà cung cấp:"), 0, 0, Qt.AlignRight | Qt.AlignVCenter)
 
         provider_box = QHBoxLayout()
         self.provider_combo = ComboBox(self)
@@ -365,31 +331,31 @@ class TranslationInterface(QWidget):
         api_layout.addLayout(provider_box, 0, 1, 1, 3)
 
         # API Key Row
-        self.api_key_label = BodyLabel("API Key:")
+        self.api_key_label = BodyLabel("Khóa API:")
         api_layout.addWidget(self.api_key_label, 1, 0, Qt.AlignRight | Qt.AlignVCenter)
         
         self.key_box_widget = QWidget(self)
         key_box = QHBoxLayout(self.key_box_widget)
         key_box.setContentsMargins(0, 0, 0, 0)
         self.api_key_edit = PasswordLineEdit(self)
-        self.api_key_edit.setPlaceholderText("Nhập API Key")
+        self.api_key_edit.setPlaceholderText("Nhập khóa API")
         key_box.addWidget(self.api_key_edit, 1)
 
-        self.btn_verify_key = PrimaryPushButton("Xác thực & Nạp Key", self)
+        self.btn_verify_key = PrimaryPushButton("Kiểm tra khóa", self)
         self.btn_verify_key.setIcon(FluentIcon.ACCEPT)
         key_box.addWidget(self.btn_verify_key)
 
         api_layout.addWidget(self.key_box_widget, 1, 1)
 
         # Model Name Dropdown
-        api_layout.addWidget(BodyLabel("Tên Model:"), 1, 2, Qt.AlignRight | Qt.AlignVCenter)
+        api_layout.addWidget(BodyLabel("Mô hình:"), 1, 2, Qt.AlignRight | Qt.AlignVCenter)
         self.model_combo = ComboBox(self)
-        self.model_combo.setPlaceholderText("Vui lòng xác thực API Key...")
+        self.model_combo.setPlaceholderText("Kiểm tra khóa trước")
         self.model_combo.setEnabled(False)
         api_layout.addWidget(self.model_combo, 1, 3)
 
         # Custom Prompt Instruction
-        api_layout.addWidget(BodyLabel("Prompt tùy chỉnh:"), 2, 0, Qt.AlignRight | Qt.AlignVCenter)
+        api_layout.addWidget(BodyLabel("Yêu cầu khi dịch:"), 2, 0, Qt.AlignRight | Qt.AlignVCenter)
         self.prompt_edit = LineEdit(self)
         self.prompt_edit.setPlaceholderText("Ví dụ: Dịch phụ đề chuẩn ngữ cảnh video, tự nhiên và mượt mà.")
         api_layout.addWidget(self.prompt_edit, 2, 1, 1, 3)
@@ -404,7 +370,7 @@ class TranslationInterface(QWidget):
         api_layout.addWidget(self.custom_base_url_edit, 3, 1, 1, 3)
 
         # Save Settings Button
-        self.btn_save_config = PrimaryPushButton("Lưu Cài Đặt", self)
+        self.btn_save_config = PrimaryPushButton("Lưu cài đặt", self)
         self.btn_save_config.setIcon(FluentIcon.SAVE)
         self.btn_save_config.clicked.connect(lambda: self._save_api_config(show_toast=True))
         api_layout.addWidget(self.btn_save_config, 4, 1, 1, 3)
@@ -437,72 +403,58 @@ class TranslationInterface(QWidget):
         self.keep_existing.setChecked(True)
         self.keep_existing.setToolTip("Bỏ chọn để dịch lại toàn bộ tệp, kể cả các câu đã sửa tay.")
         filter_layout.addWidget(self.keep_existing)
-        table_layout.addLayout(filter_layout)
+        self.filter_row = QWidget(self)
+        self.filter_row.setLayout(filter_layout)
+        filter_layout.setContentsMargins(0, 0, 0, 0)
+        table_layout.addWidget(self.filter_row)
 
         # Table Widget
         self.table = TableWidget(self)
         self.table.verticalHeader().hide()
         self.table.setColumnCount(4)
         self.table.setHorizontalHeaderLabels([
-            "STT", "Mốc thời gian", "Văn bản gốc", "Văn bản dịch (Nhấp đúp để sửa)"
+            "STT", "Mốc thời gian", "Câu gốc", "Bản dịch, nhấp đúp để sửa"
         ])
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
         table_layout.addWidget(self.table)
+        self.empty_label = caption("Chưa có phụ đề. Bấm Chọn tệp phụ đề hoặc thả tệp SRT, VTT, ASS vào đây.", self)
+        self.empty_label.setAlignment(Qt.AlignCenter)
+        table_layout.addWidget(self.empty_label, 1)
 
         main_layout.addWidget(self.table_card, 1)
 
         # -------------------------------------------------------------
         # 6. Progress & Export Action Bar
         # -------------------------------------------------------------
-        export_card = CardWidget(self)
-        export_layout = QHBoxLayout(export_card)
-        export_layout.setContentsMargins(12, 10, 12, 10)
-
+        export_card = ActionBar(self)
         self.progress_bar = ProgressBar(self)
         self.progress_bar.setValue(0)
-        export_layout.addWidget(self.progress_bar, 1)
+        export_card.body.insertWidget(0, self.progress_bar)
 
         self.status_label = BodyLabel("Sẵn sàng.", self)
         self.status_label.setWordWrap(True)
-        export_layout.addWidget(self.status_label)
-
-        self.pause_btn = PushButton("Tạm dừng", self)
-        self.pause_btn.setIcon(FluentIcon.PAUSE)
+        self.pause_btn = PushButton(FluentIcon.PAUSE, "Tạm dừng", self)
         self.pause_btn.setVisible(False)
-        export_layout.addWidget(self.pause_btn)
-
-        self.stop_btn = PushButton("Dừng dịch", self)
-        self.stop_btn.setIcon(FluentIcon.CANCEL)
+        self.stop_btn = PushButton(FluentIcon.CANCEL, "Dừng dịch", self)
         self.stop_btn.setVisible(False)
-        export_layout.addWidget(self.stop_btn)
-
-        self.export_srt_button = PushButton("Lưu bản dịch", self)
-        self.export_srt_button.setIcon(FluentIcon.SAVE)
+        self.export_srt_button = PushButton(FluentIcon.SAVE, "Lưu bản dịch", self)
         self.export_srt_button.setEnabled(False)
-        export_layout.addWidget(self.export_srt_button)
-
-        self.export_bilingual_srt_button = PushButton("Lưu phụ đề song ngữ", self)
-        self.export_bilingual_srt_button.setIcon(FluentIcon.SAVE_AS)
+        self.export_bilingual_srt_button = PushButton(FluentIcon.SAVE_AS, "Lưu song ngữ", self)
         self.export_bilingual_srt_button.setEnabled(False)
-        export_layout.addWidget(self.export_bilingual_srt_button)
-
-        self.send_to_tts_button = PrimaryPushButton("Chuyển sang lồng tiếng", self)
-        self.send_to_tts_button.setIcon(FluentIcon.MICROPHONE)
+        self.send_to_tts_button = PushButton(FluentIcon.MICROPHONE, "Lồng tiếng", self)
+        self.send_to_tts_button.setToolTip("Chuyển bản dịch sang màn hình Lồng tiếng")
         self.send_to_tts_button.setEnabled(False)
-        export_layout.addWidget(self.send_to_tts_button)
-
+        self.translate_btn = PrimaryPushButton(FluentIcon.PLAY, "Bắt đầu dịch", self)
+        self.translate_btn.setEnabled(False)
+        export_card.add(self.status_label, stretch=1)
+        export_card.add(self.pause_btn, self.stop_btn, self.export_srt_button, self.export_bilingual_srt_button,
+                        self.send_to_tts_button, self.translate_btn)
         main_layout.addWidget(export_card)
 
         self.setAcceptDrops(True)
-
-        # Cải tiến: Cho phép nhãn cấu hình tự động xuống dòng tránh bị che khuất
-        for child in self.findChildren(QWidget):
-            if hasattr(child, 'contentLabel') and hasattr(child, 'titleLabel'):
-                child.contentLabel.setWordWrap(True)
-                child.titleLabel.setWordWrap(True)
 
     def _dropped_subtitle(self, event, *, require_file=False):
         mime = event.mimeData()
@@ -540,6 +492,8 @@ class TranslationInterface(QWidget):
         self.src_lang_combo.currentIndexChanged.connect(lambda *_: self._save_api_config(show_toast=False))
         self.tgt_lang_combo.currentIndexChanged.connect(lambda *_: self._save_api_config(show_toast=False))
         self.engine_combo.currentIndexChanged.connect(self._on_engine_changed)
+        self.engine_combo.currentIndexChanged.connect(self._sync_api_button)
+        self._sync_api_button()
         self.engine_combo.currentIndexChanged.connect(lambda *_: self._save_api_config(show_toast=False))
         self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
         self.api_key_edit.textChanged.connect(self._on_api_key_typed)
@@ -843,6 +797,10 @@ class TranslationInterface(QWidget):
         except Exception as e:
             InfoBar.error("Lỗi nạp phụ đề", str(e), parent=self, duration=3500)
 
+    def _sync_api_button(self, *_):
+        """Google Translate không cần khóa nên chỉ hiện nút cấu hình khi dùng mô hình AI."""
+        self.btn_toggle_api.setVisible(self.engine_combo.currentIndex() == 1)
+
     def _sync_actions(self):
         idle = not self._is_translating
         for widget in (self.file_button, self.keep_existing, self.engine_combo, self.src_lang_combo,
@@ -854,7 +812,11 @@ class TranslationInterface(QWidget):
                        self.send_to_tts_button):
             button.setEnabled(idle and bool(self.subtitle_blocks))
             if button is not self.translate_btn:
-                button.setVisible(idle)
+                button.setVisible(idle and bool(self.subtitle_blocks))
+        loaded = bool(self.subtitle_blocks)
+        self.filter_row.setVisible(loaded)
+        self.table.setVisible(loaded)
+        self.empty_label.setVisible(not loaded)
 
     @staticmethod
     def _has_translation(block):
@@ -958,7 +920,7 @@ class TranslationInterface(QWidget):
         custom_prompt = self.prompt_edit.text().strip()
 
         if engine_type == "llm" and not is_local and not api_key:
-            InfoBar.warning("Cần API Key", "Vui lòng nhập API Key để dùng mô hình AI Online!", parent=self, duration=3500)
+            InfoBar.warning("Cần khóa API", "Vui lòng nhập API Key để dùng mô hình AI Online!", parent=self, duration=3500)
             self.api_config_card.setVisible(True)
             return
 
@@ -1202,7 +1164,7 @@ class TranslationInterface(QWidget):
                     )
                 )
                 InfoBar.success(
-                    "Đã Lưu & Đồng Bộ Cài Đặt Dịch",
+                    "Đã lưu cài đặt dịch",
                     f"Mô hình dịch: {engine_label}. Tab Tự Động đã được đồng bộ!",
                     parent=self,
                     duration=3500
@@ -1260,8 +1222,8 @@ class TranslationInterface(QWidget):
         self.file_button.setText("Chọn tệp phụ đề")
         self.btn_toggle_api.setText("Cấu hình AI")
         self.translate_btn.setText("Bắt đầu dịch")
-        self.btn_verify_key.setText("Xác thực & Nạp Key")
-        self.btn_save_config.setText("Lưu Cài Đặt")
+        self.btn_verify_key.setText("Kiểm tra khóa")
+        self.btn_save_config.setText("Lưu cài đặt")
         self.export_srt_button.setText("Lưu bản dịch")
         self.export_bilingual_srt_button.setText("Lưu phụ đề song ngữ")
         self.send_to_tts_button.setText("Chuyển sang lồng tiếng")

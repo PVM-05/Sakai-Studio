@@ -1,0 +1,37 @@
+# Thư viện cho bản cài Windows, Python 3.12. Không kèm PaddlePaddle, bản cài đọc chữ bằng RapidOCR.
+--extra-index-url https://download.pytorch.org/whl/cu128
+--extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+torch==2.10.0+cu128
+torchvision==0.25.0+cu128
+torchaudio==2.10.0+cu128
+onnxruntime-gpu==1.23.2
+opencv-python==4.12.0.88
+rapidocr-onnxruntime==1.4.4
+rapidocr>=3.9,<4
+PySide6==6.11.1
+PySide6-Fluent-Widgets==1.11.2
+Pillow>=12.2
+filesplit>=3.0.2
+tqdm
+imageio-ffmpeg==0.6.0
+transformers>=5.14,<6
+accelerate
+sacremoses
+sentencepiece
+soundfile
+librosa
+pydub
+scipy
+matplotlib
+einops
+kaldi-native-fbank
+huggingface_hub
+llama-cpp-python
+faster-whisper
+sam2==1.1.0
+yt-dlp
+quickjs
+psutil
+requests
+show-in-file-manager
+pyinstaller==6.21.0

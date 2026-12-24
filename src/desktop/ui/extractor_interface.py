@@ -4,18 +4,22 @@ import cv2
 import json
 import numpy as np
 from pathlib import Path
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QFileDialog
+from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QFileDialog, QSizePolicy
 from PySide6.QtCore import Slot, Signal, Qt, QThread, QTimer
 from PySide6 import QtWidgets
-from qfluentwidgets import (PushButton, PrimaryPushButton, CardWidget, FluentIcon, InfoBar,
-                           ComboBoxSettingCard, PushSettingCard)
+from qfluentwidgets import (PushButton, PrimaryPushButton, CardWidget, ComboBox, FluentIcon, HyperlinkButton, InfoBar)
 
+from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ActionBar, Field, MoreButton, PageHeader,
+                                             caption, show_when_enabled, show_with_rows)
 from src.desktop.ui.component.video_display_component import VideoDisplayComponent
 from src.desktop.ui.component.task_list_component import TaskListComponent, TaskStatus, TaskOptions
 from src.core.config import config, tr
 from src.core.tools.subtitle_exporter import SubtitleExporter
 from src.core.tools.common_tools import is_video_file
 from src.ai_engines.ocr_engine import VideoOcrEngine
+
+SAME_FOLDER = "Đang lưu cạnh video gốc"
+READY = "Khoanh vùng chứa phụ đề để đọc nhanh và chính xác hơn. Bỏ qua cũng được."
 
 
 class FastSrtExtractThread(QThread):
@@ -116,72 +120,57 @@ class ExtractorInterface(QWidget):
         self._init_ui()
 
     def _init_ui(self):
-        main_layout = QHBoxLayout(self)
-        main_layout.setContentsMargins(12, 12, 12, 12)
-        main_layout.setSpacing(12)
+        page = QVBoxLayout(self)
+        page.setContentsMargins(*PAGE_MARGINS)
+        page.setSpacing(PAGE_SPACING)
+        header = PageHeader("Trích xuất phụ đề", "Đọc chữ hoặc giọng nói trong video rồi lưu thành tệp phụ đề.", self)
+        page.addWidget(header)
+        main_layout = QHBoxLayout()
+        main_layout.setSpacing(PAGE_SPACING)
+        page.addLayout(main_layout, 1)
 
         # Cột bên trái: Khung trình phát video
         self.video_display_component = VideoDisplayComponent(self)
         self.video_display_component.set_player_mode("extractor")
-        main_layout.addWidget(self.video_display_component, 2)
+        self.video_display_component.enable_fit_to_space()
+        self.video_display_component.open_requested.connect(self._open_file)
+        main_layout.addWidget(self.video_display_component, 1)
 
-        # Cột bên phải: Cài đặt và Nút bấm hành động
-        right_layout = QVBoxLayout()
+        # Cột bên phải: thiết lập và hàng đợi
+        side = QWidget(self)
+        side.setFixedWidth(320)
+        right_layout = QVBoxLayout(side)
+        right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(10)
 
         settings_card = CardWidget(self)
         settings_layout = QVBoxLayout(settings_card)
-        settings_layout.setContentsMargins(16, 16, 16, 16)
+        settings_layout.setContentsMargins(14, 12, 14, 14)
         settings_layout.setSpacing(10)
 
-        # 1. Chế độ nhận diện phụ đề
-        self.mode_card = ComboBoxSettingCard(
-            configItem=config.ocrMode,
-            icon=FluentIcon.SPEED_HIGH,
-            title="Chế độ nhận diện phụ đề",
-            content="Lựa chọn mức độ ưu tiên tốc độ xử lý hoặc độ chính xác",
-            texts=["Tự động chọn mô hình tối ưu", "Ưu tiên tốc độ xử lý nhanh", "Ưu tiên độ chính xác cao nhất"],
-            parent=settings_card
-        )
+        self.mode_card = self._option_field("Cách nhận diện", config.ocrMode, [
+            "Tự động chọn mô hình tối ưu", "Ưu tiên tốc độ xử lý nhanh", "Ưu tiên độ chính xác cao nhất"], settings_card)
+        self.lang_card = self._option_field("Ngôn ngữ trong video", config.ocrLanguage, [
+            "Tự động phát hiện", "Tiếng Việt", "Tiếng Anh", "Tiếng Trung", "Tiếng Nhật", "Tiếng Hàn"], settings_card)
         settings_layout.addWidget(self.mode_card)
-
-        # 2. Ngôn ngữ nhận diện phụ đề
-        self.lang_card = ComboBoxSettingCard(
-            configItem=config.ocrLanguage,
-            icon=FluentIcon.LANGUAGE,
-            title="Ngôn ngữ phụ đề nhận diện",
-            content="Chọn ngôn ngữ của phụ đề hoặc giọng nói có trong video",
-            texts=["Tự động phát hiện", "Tiếng Việt", "Tiếng Anh", "Tiếng Trung", "Tiếng Nhật", "Tiếng Hàn"],
-            parent=settings_card
-        )
         settings_layout.addWidget(self.lang_card)
 
-        # 3. Thư mục lưu file SRT
         saved_srt_dir = config.srtSaveDirectory.value or ""
-        self.save_dir_card = PushSettingCard(
-            text="Chọn thư mục",
-            icon=FluentIcon.FOLDER,
-            title="Thư mục lưu tệp phụ đề",
-            content=saved_srt_dir if saved_srt_dir else "Mặc định lưu cùng vị trí với tệp video gốc",
-            parent=settings_card
-        )
-        self.save_dir_card.clicked.connect(self._on_choose_save_dir)
-        config.srtSaveDirectory.valueChanged.connect(
-            lambda val: self.save_dir_card.setContent(val if val else "Mặc định lưu cùng vị trí với tệp video gốc")
-        )
+        choose_dir = PushButton(FluentIcon.FOLDER, "Chọn thư mục", settings_card)
+        choose_dir.clicked.connect(self._on_choose_save_dir)
+        self.save_dir_card = Field("Nơi lưu tệp phụ đề", choose_dir, saved_srt_dir or SAME_FOLDER, settings_card)
+        config.srtSaveDirectory.valueChanged.connect(lambda val: self.save_dir_card.setContent(val or SAME_FOLDER))
         settings_layout.addWidget(self.save_dir_card)
 
-        # 4. Quản lý quy tắc sửa lỗi & Watermark (typoMap.json)
-        self.typo_card = PushSettingCard(
-            text="Mở tệp quy tắc",
-            icon=FluentIcon.EDIT,
-            title="Bộ lọc quảng cáo và sửa lỗi chính tả",
-            content="Tự động lọc các từ quảng cáo hoặc sửa từ OCR viết sai theo quy tắc",
-            parent=settings_card
-        )
+        # Quy tắc sửa lỗi và lọc quảng cáo nằm trong typoMap.json
+        self.typo_card = HyperlinkButton(settings_card)
+        self.typo_card.setText("Sửa quy tắc lọc chữ")
+        self.typo_card.setIcon(FluentIcon.EDIT)
+        self.typo_card.setToolTip("Mở danh sách từ quảng cáo cần bỏ và lỗi chính tả cần sửa")
         self.typo_card.clicked.connect(self._on_open_typo_map)
         settings_layout.addWidget(self.typo_card)
 
+        settings_card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         right_layout.addWidget(settings_card)
 
         # Danh sách tệp video xử lý hàng loạt
@@ -198,55 +187,52 @@ class ExtractorInterface(QWidget):
         self.video_display_component.selections_changed.connect(self._store_areas)
         task_layout.addWidget(self.task_list_component)
         right_layout.addWidget(task_container, 1)
+        show_with_rows(task_container, self.task_list_component.table, 2)
         self.btn_restore = PushButton("Khôi phục hàng đợi trích xuất", self)
         self.btn_restore.setIcon(FluentIcon.HISTORY)
         self.btn_restore.setVisible(self.task_list_component.has_saved_session())
         self.btn_restore.clicked.connect(self._restore_queue)
         right_layout.addWidget(self.btn_restore)
+        right_layout.addStretch(0)
 
-        # Bảng nút bấm điều khiển
-        button_container = CardWidget(self)
-        button_layout = QGridLayout(button_container)
-        button_layout.setContentsMargins(12, 12, 12, 12)
-        button_layout.setSpacing(8)
+        main_layout.addWidget(side)
 
-        self.btn_open = PushButton("Mở Video", self)
-        self.btn_open.setIcon(FluentIcon.FOLDER)
+        self.btn_open = PushButton(FluentIcon.FOLDER, "Chọn video", self)
         self.btn_open.clicked.connect(self._open_file)
-        button_layout.addWidget(self.btn_open, 0, 0)
-
-        self.btn_add_area = PushButton("Thêm vùng chọn", self)
-        self.btn_add_area.setIcon(FluentIcon.ADD)
-        self.btn_add_area.clicked.connect(self._add_area)
-        button_layout.addWidget(self.btn_add_area, 0, 1)
-
-        self.btn_extract = PrimaryPushButton("Trích xuất SRT", self)
-        self.btn_extract.setIcon(FluentIcon.DOCUMENT)
-        self.btn_extract.clicked.connect(self._start_extraction)
-        button_layout.addWidget(self.btn_extract, 1, 0)
-
-        self.btn_jump_translate = PushButton("Dịch SRT", self)
-        self.btn_jump_translate.setIcon(FluentIcon.CHAT)
-        self.btn_jump_translate.setEnabled(False)
-        self.btn_jump_translate.clicked.connect(self._jump_to_translate)
-        button_layout.addWidget(self.btn_jump_translate, 1, 1)
-
-        self.btn_save_config = PrimaryPushButton("Lưu Cài Đặt", self)
-        self.btn_save_config.setIcon(FluentIcon.SAVE)
+        self.btn_save_config = PushButton(FluentIcon.SAVE, "Lưu cài đặt", self)
+        self.btn_save_config.setToolTip("Dùng các thiết lập này cho cả màn hình Tự động")
         self.btn_save_config.clicked.connect(self._save_extractor_config)
-        button_layout.addWidget(self.btn_save_config, 2, 0, 1, 2)
+        self.more_button = MoreButton("Thêm", (self.btn_save_config,), self)
+        header.add(self.more_button, self.btn_open)
 
-        right_layout.addWidget(button_container)
-        main_layout.addLayout(right_layout, 1)
+        self.status_label = caption(READY, self)
+        self.btn_add_area = PushButton(FluentIcon.ADD, "Thêm vùng chọn", self)
+        self.btn_add_area.clicked.connect(self._add_area)
+        self.btn_jump_translate = PushButton(FluentIcon.LANGUAGE, "Dịch phụ đề này", self)
+        self.btn_jump_translate.setEnabled(False)
+        show_when_enabled(self.btn_jump_translate)
+        self.btn_jump_translate.clicked.connect(self._jump_to_translate)
+        self.btn_extract = PrimaryPushButton(FluentIcon.DOCUMENT, "Trích xuất phụ đề", self)
+        self.btn_extract.clicked.connect(self._start_extraction)
+        bar = ActionBar(self)
+        bar.add(self.status_label, stretch=1)
+        bar.add(self.btn_add_area, self.btn_jump_translate, self.btn_extract)
+        page.addWidget(bar)
 
         self.setAcceptDrops(True)
 
-        # Cải tiến: Cho phép nhãn cấu hình tự động xuống dòng tránh bị che khuất
-        from PySide6.QtWidgets import QWidget
-        for child in self.findChildren(QWidget):
-            if hasattr(child, 'contentLabel') and hasattr(child, 'titleLabel'):
-                child.contentLabel.setWordWrap(True)
-                child.titleLabel.setWordWrap(True)
+    @staticmethod
+    def _option_field(title, item, texts, parent):
+        """Ô chọn gắn với một mục cấu hình, hai chiều."""
+        combo = ComboBox(parent)
+        for text, value in zip(texts, item.options):
+            combo.addItem(text, userData=value)
+        combo.setCurrentIndex(combo.findData(item.value))
+        combo.currentIndexChanged.connect(lambda index: config.set(item, combo.itemData(index)))
+        item.valueChanged.connect(lambda value: combo.setCurrentIndex(combo.findData(value)))
+        field = Field(title, combo, parent=parent)
+        field.comboBox = combo
+        return field
 
     @staticmethod
     def _dropped_videos(event):
@@ -372,8 +358,8 @@ class ExtractorInterface(QWidget):
             cfg_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
             InfoBar.success(
-                "Đã Lưu Cài Đặt Trích Xuất",
-                f"Ngôn ngữ nhận diện: {data['ocr_lang_label']}. Thẻ Tự Động đã được đồng bộ!",
+                "Đã lưu cài đặt trích xuất",
+                f"Ngôn ngữ nhận diện: {data['ocr_lang_label']}. Màn hình Tự động dùng cùng thiết lập này.",
                 parent=self,
                 duration=3500
             )
@@ -459,9 +445,10 @@ class ExtractorInterface(QWidget):
     def _on_extraction_progress(self, percent: float, message: str):
         if self._extract_thread is not None and not getattr(self, "_is_cancelling", False):
             pct = max(0, min(100, int(percent)))
-            self.btn_extract.setText(f"Hủy trích xuất ({pct}%)")
+            self.btn_extract.setText(f"Hủy, đang ở {pct}%")
             if message:
                 self.btn_extract.setToolTip(message)
+                self.status_label.setText(message)
             cur_idx = getattr(self, "_current_extract_task_index", -1)
             if cur_idx >= 0 and hasattr(self, "task_list_component"):
                 self.task_list_component.update_task_progress(cur_idx, pct)
@@ -484,11 +471,12 @@ class ExtractorInterface(QWidget):
         self._is_cancelling = False
         self._set_busy(False)
         self.btn_extract.setToolTip("")
+        self.status_label.setText(message or READY)
         if success and not os.path.isfile(out_srt_path):
             success = False
             message = "Không tìm thấy tệp phụ đề vừa xuất."
         self.btn_extract.setEnabled(True)
-        self.btn_extract.setText("Trích xuất SRT")
+        self.btn_extract.setText("Trích xuất phụ đề")
         self.btn_extract.setIcon(FluentIcon.DOCUMENT)
 
         cur_idx = getattr(self, "_current_extract_task_index", -1)

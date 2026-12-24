@@ -3,6 +3,9 @@ from PySide6.QtCore import Qt, QSize
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout
 from qfluentwidgets import BodyLabel, IconWidget, FluentIcon
 
+from src.desktop.ui.component.design import set_tone
+
+
 class StepperWidget(QWidget):
     """
     Component Stepper hiển thị các bước tuần tự một cách trực quan.
@@ -14,7 +17,7 @@ class StepperWidget(QWidget):
         
         self.vBoxLayout = QVBoxLayout(self)
         self.vBoxLayout.setContentsMargins(0, 0, 0, 0)
-        self.vBoxLayout.setSpacing(12)
+        self.vBoxLayout.setSpacing(8)
         
         self.step_items = []
         for i, step_text in enumerate(self.steps, 1):
@@ -54,20 +57,19 @@ class StepperWidget(QWidget):
             if i < step_index:
                 # Đã hoàn thành
                 icon_w.setIcon(FluentIcon.COMPLETED)
-                # Dùng QColor thay vì theme color string để chắc chắn
-                lbl.setStyleSheet("color: #107c41; font-weight: normal;")
+                set_tone(lbl, "success")
             elif i == step_index:
                 # Đang xử lý
                 if status == "error":
                     icon_w.setIcon(FluentIcon.CANCEL)
-                    lbl.setStyleSheet("color: #d13438; font-weight: bold;")
+                    set_tone(lbl, "error")
                 else:
                     icon_w.setIcon(FluentIcon.SYNC)
-                    lbl.setStyleSheet("color: #0078d4; font-weight: bold;")
+                    set_tone(lbl, "accent")
             else:
                 # Chờ xử lý
                 icon_w.setIcon(FluentIcon.INFO)
-                lbl.setStyleSheet("color: #666666; font-weight: normal;")
+                set_tone(lbl, "muted")
 
     def set_error_step(self, step_index: int):
         self.set_current_step(step_index, "error")

@@ -13,16 +13,19 @@ from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QVBoxLayout, QGridLayou
                              QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView)
 from qfluentwidgets import (ScrollArea, CardWidget, LineEdit, PushButton, 
                            PrimaryPushButton, ComboBox, ProgressBar, PlainTextEdit,
-                           BodyLabel, TitleLabel, FluentIcon, InfoBar, TableWidget,
+                           BodyLabel, CaptionLabel, SimpleCardWidget, StrongBodyLabel, FluentIcon, InfoBar, TableWidget,
                            TransparentToolButton)
 try:
     import yt_dlp
 except ImportError:
     yt_dlp = None
-from src.core.config import config, tr
+from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, Fold, PageHeader, set_tone,
+                                             show_when_enabled, show_with_rows)
+from src.core.config import config, tr, PROJECT_ROOT
 from src.core.tools.folder_memory import FolderMemoryDialog
 
 SETTINGS_FILE = os.path.join(os.environ.get('SAKAI_CONFIG_DIR') or 'config', 'ytdlp_settings.json')
+ICON_DIR = os.path.join(PROJECT_ROOT, 'assets', 'icons')
 
 SVG_ICONS = {
     'youtube.svg': '<svg viewBox="0 0 24 24" fill="#FF0000" xmlns="http://www.w3.org/2000/svg"><path d="M23.498 6.163a3.003 3.003 0 0 0-2.11-2.108C19.53 3.5 12 3.5 12 3.5s-7.53 0-9.388.555A3.003 3.003 0 0 0 .502 6.163C0 8.07 0 12 0 12s0 3.93.502 5.837a3.003 3.003 0 0 0 2.11 2.108C4.47 20.5 12 20.5 12 20.5s7.53 0 9.388-.555a3.003 3.003 0 0 0 2.11-2.108C24 15.93 24 12 24 12s0-3.93-.502-5.837zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg>',
@@ -35,7 +38,7 @@ SVG_ICONS = {
 }
 
 def ensure_icons():
-    icon_dir = 'assets/icons'
+    icon_dir = ICON_DIR
     os.makedirs(icon_dir, exist_ok=True)
     for fname, content in SVG_ICONS.items():
         fpath = os.path.join(icon_dir, fname)
@@ -583,8 +586,8 @@ class YtdlpInterface(ScrollArea):
     def __init_widgets(self):
         self.scrollWidget = QtWidgets.QWidget(self)
         self.main_layout = QVBoxLayout(self.scrollWidget)
-        self.main_layout.setSpacing(16)
-        self.main_layout.setContentsMargins(36, 24, 36, 24)
+        self.main_layout.setSpacing(PAGE_SPACING)
+        self.main_layout.setContentsMargins(*PAGE_MARGINS)
         
         self.setWidget(self.scrollWidget)
         self.enableTransparentBackground()
@@ -598,16 +601,16 @@ class YtdlpInterface(ScrollArea):
 
     def setup_ui(self):
         # 1. Title Label
-        self.titleLabel = TitleLabel(self.scrollWidget)
-        self.titleLabel.setContentsMargins(0, 0, 0, 8)
-        self.main_layout.addWidget(self.titleLabel)
+        header = PageHeader("Tải video", "Dán liên kết, phân tích để xem các mức chất lượng, rồi tải.", self.scrollWidget)
+        self.titleLabel = header.title
+        self.main_layout.addWidget(header)
 
         # 2. Main Form Card
         self.card = CardWidget(self.scrollWidget)
         self.card.setObjectName("YtdlpFormCard")
         self.card_layout = QVBoxLayout(self.card)
-        self.card_layout.setSpacing(16)
-        self.card_layout.setContentsMargins(20, 20, 20, 20)
+        self.card_layout.setSpacing(12)
+        self.card_layout.setContentsMargins(16, 14, 16, 14)
 
         # URL Input with Paste & Analyze Buttons
         self.url_label = BodyLabel(self.card)
@@ -638,13 +641,12 @@ class YtdlpInterface(ScrollArea):
         self.platforms_layout.setSpacing(8)
         self.platforms_layout.setContentsMargins(0, 0, 0, 0)
         
-        self.platforms_title = BodyLabel(self.card)
-        self.platforms_title.setStyleSheet("color: gray; font-size: 12px;")
+        self.platforms_title = set_tone(CaptionLabel(self.card), "muted")
         self.platforms_layout.addWidget(self.platforms_title)
         
         ensure_icons()
         for name in ['youtube', 'tiktok', 'facebook', 'instagram', 'twitter', 'twitch', 'bilibili']:
-            fpath = os.path.join('assets/icons', f"{name}.svg")
+            fpath = os.path.join(ICON_DIR, f"{name}.svg")
             if os.path.exists(fpath):
                 lbl = QtWidgets.QLabel(self.card)
                 lbl.setFixedSize(16, 16)
@@ -653,12 +655,13 @@ class YtdlpInterface(ScrollArea):
                 lbl.setToolTip(name.capitalize())
                 self.platforms_layout.addWidget(lbl)
         self.platforms_layout.addStretch()
-        self.card_layout.addLayout(self.platforms_layout)
+        platforms = QtWidgets.QWidget(self.card)
+        platforms.setLayout(self.platforms_layout)
+        self.card_layout.addWidget(platforms)
 
         # Metadata Card (Thumbnail & Text Details)
-        self.meta_card = CardWidget(self.card)
+        self.meta_card = SimpleCardWidget(self.card)
         self.meta_card.setObjectName("MetaCard")
-        self.meta_card.setStyleSheet("#MetaCard { background-color: rgba(0, 0, 0, 0.02); border: 1px solid rgba(0, 0, 0, 0.05); border-radius: 6px; }")
         self.meta_card_layout = QHBoxLayout(self.meta_card)
         self.meta_card_layout.setContentsMargins(12, 12, 12, 12)
         self.meta_card_layout.setSpacing(16)
@@ -683,13 +686,13 @@ class YtdlpInterface(ScrollArea):
         author_font = self.meta_author.font()
         author_font.setPointSize(9)
         self.meta_author.setFont(author_font)
-        self.meta_author.setStyleSheet("color: #666666;")
+        set_tone(self.meta_author, "muted")
         
         self.meta_duration = BodyLabel(self.meta_card)
         duration_font = self.meta_duration.font()
         duration_font.setPointSize(9)
         self.meta_duration.setFont(duration_font)
-        self.meta_duration.setStyleSheet("color: #666666;")
+        set_tone(self.meta_duration, "muted")
 
         self.download_thumb_btn = PushButton(self.meta_card)
         self.download_thumb_btn.setIcon(FluentIcon.DOWNLOAD)
@@ -814,12 +817,15 @@ class YtdlpInterface(ScrollArea):
         self.choose_cookies_btn.setVisible(is_file_mode)
         self.clear_cookies_btn.setVisible(is_file_mode)
         
-        self.card_layout.addWidget(self.cookies_label)
-        self.card_layout.addLayout(self.cookies_layout)
+        self.cookies_container = QtWidgets.QWidget(self.card)
+        cookies_column = QVBoxLayout(self.cookies_container)
+        cookies_column.setContentsMargins(0, 0, 0, 0)
+        cookies_column.addWidget(self.cookies_label)
+        cookies_column.addLayout(self.cookies_layout)
 
         # Save Directory and Preferred Container preferences
         self.settings_row_layout = QHBoxLayout()
-        self.settings_row_layout.setSpacing(16)
+        self.settings_row_layout.setSpacing(12)
         
         # Save folder sub-layout
         self.save_dir_container = QtWidgets.QWidget(self.card)
@@ -881,17 +887,25 @@ class YtdlpInterface(ScrollArea):
         self.threads_sub_layout.addWidget(self.threads_label)
         self.threads_sub_layout.addWidget(self.threads_combo)
         
-        self.settings_row_layout.addWidget(self.save_dir_container, 3)
-        self.settings_row_layout.addWidget(self.container_container, 1)
-        self.settings_row_layout.addWidget(self.audio_format_container, 1)
-        self.settings_row_layout.addWidget(self.threads_container, 1)
-        self.card_layout.addLayout(self.settings_row_layout)
-
-        # Format Selection Combo box
+        # Chất lượng là lựa chọn chính nên đứng đầu, nơi lưu và cookies nằm hàng dưới
         self.format_label = BodyLabel(self.card)
         self.format_combo = ComboBox(self.card)
-        self.card_layout.addWidget(self.format_label)
-        self.card_layout.addWidget(self.format_combo)
+        format_column = QVBoxLayout()
+        format_column.addWidget(self.format_label)
+        format_column.addWidget(self.format_combo)
+        self.settings_row_layout.addLayout(format_column, 3)
+        self.settings_row_layout.addWidget(self.save_dir_container, 3)
+        self.card_layout.addLayout(self.settings_row_layout)
+
+        options = QtWidgets.QWidget(self.card)
+        options_row = QHBoxLayout(options)
+        options_row.setContentsMargins(0, 0, 0, 0)
+        options_row.setSpacing(12)
+        for box, stretch in ((self.container_container, 1), (self.audio_format_container, 1),
+                             (self.threads_container, 1), (self.cookies_container, 2)):
+            options_row.addWidget(box, stretch)
+        self.options = Fold("Tùy chọn tải", options, self.card)
+        self.card_layout.addWidget(self.options)
 
         # Progress elements
         self.progress_layout = QHBoxLayout()
@@ -926,23 +940,25 @@ class YtdlpInterface(ScrollArea):
         self.cancel_btn = PushButton(self.card)
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self.cancel_download)
+        show_when_enabled(self.cancel_btn)
+        show_when_enabled(self.add_queue_btn)
         
         self.open_folder_btn = PushButton(self.card)
         self.open_folder_btn.setIcon(FluentIcon.FOLDER)
         self.open_folder_btn.clicked.connect(self.open_download_folder)
         self.open_folder_btn.hide()
         
-        self.open_remover_btn = PrimaryPushButton(self.card)
+        self.open_remover_btn = PushButton(self.card)
         self.open_remover_btn.setIcon(FluentIcon.MOVE)
         self.open_remover_btn.clicked.connect(self.open_in_remover)
         self.open_remover_btn.hide()
         
-        self.buttons_layout.addWidget(self.download_btn)
-        self.buttons_layout.addWidget(self.add_queue_btn)
-        self.buttons_layout.addWidget(self.cancel_btn)
         self.buttons_layout.addWidget(self.open_folder_btn)
         self.buttons_layout.addWidget(self.open_remover_btn)
         self.buttons_layout.addStretch()
+        self.buttons_layout.addWidget(self.cancel_btn)
+        self.buttons_layout.addWidget(self.add_queue_btn)
+        self.buttons_layout.addWidget(self.download_btn)
         self.card_layout.addLayout(self.buttons_layout)
 
         self.main_layout.addWidget(self.card)
@@ -950,16 +966,15 @@ class YtdlpInterface(ScrollArea):
         # 3. Batch Download Queue Card
         self.queue_card = CardWidget(self.scrollWidget)
         self.queue_card_layout = QVBoxLayout(self.queue_card)
-        self.queue_card_layout.setContentsMargins(20, 20, 20, 20)
+        self.queue_card_layout.setContentsMargins(16, 14, 16, 14)
         self.queue_card_layout.setSpacing(12)
         
         self.queue_title_layout = QHBoxLayout()
-        self.queue_title = TitleLabel(self.queue_card)
-        self.queue_title.setFont(QtGui.QFont("Segoe UI", 12, QtGui.QFont.Bold))
+        self.queue_title = StrongBodyLabel(self.queue_card)
         self.queue_title_layout.addWidget(self.queue_title)
         self.queue_title_layout.addStretch()
         
-        self.start_queue_btn = PrimaryPushButton(self.queue_card)
+        self.start_queue_btn = PushButton(self.queue_card)
         self.start_queue_btn.setIcon(FluentIcon.PLAY)
         self.start_queue_btn.clicked.connect(self.start_queue_download)
         
@@ -996,16 +1011,16 @@ class YtdlpInterface(ScrollArea):
         self.queue_card_layout.addLayout(self.queue_title_layout)
         self.queue_card_layout.addWidget(self.queue_table)
         self.main_layout.addWidget(self.queue_card)
+        show_with_rows(self.queue_card, self.queue_table)
 
         # 4. Download History Card
         self.history_card = CardWidget(self.scrollWidget)
         self.history_card_layout = QVBoxLayout(self.history_card)
-        self.history_card_layout.setContentsMargins(20, 20, 20, 20)
+        self.history_card_layout.setContentsMargins(16, 14, 16, 14)
         self.history_card_layout.setSpacing(12)
         
         self.history_title_layout = QHBoxLayout()
-        self.history_title = TitleLabel(self.history_card)
-        self.history_title.setFont(QtGui.QFont("Segoe UI", 12, QtGui.QFont.Bold))
+        self.history_title = StrongBodyLabel(self.history_card)
         self.history_title_layout.addWidget(self.history_title)
         self.history_title_layout.addStretch()
         
@@ -1029,25 +1044,20 @@ class YtdlpInterface(ScrollArea):
         self.history_card_layout.addLayout(self.history_title_layout)
         self.history_card_layout.addWidget(self.history_table)
         self.main_layout.addWidget(self.history_card)
+        show_with_rows(self.history_card, self.history_table)
 
         # 5. Log Console
         self.log_console_label = BodyLabel(self.scrollWidget)
-        self.main_layout.addWidget(self.log_console_label)
 
         self.log_console = PlainTextEdit(self.scrollWidget)
         self.log_console.setReadOnly(True)
         self.log_console.setMinimumHeight(150)
-        self.main_layout.addWidget(self.log_console)
+        self.log_console_label.hide()
+        self.main_layout.addWidget(Fold("Nhật ký tải", self.log_console, self.scrollWidget))
+        self.main_layout.addStretch(1)
 
         # Connect URL input changed signal at the very end to prevent triggering before UI is fully built
         self.url_input.textChanged.connect(self.on_url_changed)
-
-        # Cải tiến: Tự động xuống dòng cho các nhãn văn bản
-        from PySide6.QtWidgets import QWidget
-        for child in self.findChildren(QWidget):
-            if hasattr(child, 'contentLabel') and hasattr(child, 'titleLabel'):
-                child.contentLabel.setWordWrap(True)
-                child.titleLabel.setWordWrap(True)
 
     def retranslateUi(self):
         self.titleLabel.setText(tr['Ytdlp']['Title'])

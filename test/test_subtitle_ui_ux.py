@@ -82,10 +82,9 @@ def test_home_interface_stop_button_restores_full_ui_and_grid_rows():
         assert home.run_button.isHidden() is False
         assert home.stop_button.isHidden() is True
 
-        # Bố cục lưới nút không có hàng trống giữa hàng 0 và hàng 2
-        grid = home.btn_save_config.parentWidget().layout()
-        row_save, _, _, _ = grid.getItemPosition(grid.indexOf(home.btn_save_config))
-        assert row_save == 2
+        # Nút Chạy ở cuối thanh tác vụ, nút Dừng thay đúng chỗ đó khi đang chạy
+        row = home.summary_row
+        assert [row.indexOf(b) for b in (home.run_button, home.stop_button)] == [row.count() - 2, row.count() - 1]
     finally:
         home.close()
 
@@ -166,7 +165,8 @@ def test_task_list_warning_status_color_open_location_and_vi_ini(tmp_path, monke
         ]
         comp.refresh_table()
         warn_color = comp.table.item(0, 2).foreground().color()
-        assert warn_color == QColor("#f39c12")
+        from src.desktop.ui.component.design import tone_color
+        assert warn_color == tone_color("warning")
 
         # Kiểm tra move_task_down gọi save_session
         saved_calls = []
