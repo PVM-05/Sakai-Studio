@@ -994,3 +994,33 @@ def test_upright_lines_are_never_turned_over(monkeypatch):
     TextReader()._build(False)
     TextReader(limit=448)._build(False)
     assert [p["Global.use_cls"] for p in seen] == [False,False]
+
+
+def _shadowed_line(shadow):
+    rng = np.random.default_rng(5)
+    ground = cv2.resize(rng.integers(60,120,(12,60,3),np.uint8),(900,180),interpolation=cv2.INTER_CUBIC)
+    text = lambda thick: cv2.putText(np.zeros((180,900),np.uint8),"SUBTITLE LINE",(120,110),0,2,255,thick)
+    dark = cv2.GaussianBlur(dt._shifted(text(9),5,5),(0,0),2).astype(np.float32)/255*(.6 if shadow else 0)
+    frame = np.rint(ground*(1-dark[...,None])).astype(np.uint8)
+    frame[text(9)>0] = 10
+    frame[text(4)>0] = 250
+    (w,h),_ = cv2.getTextSize("SUBTITLE LINE",0,2,4)
+    q = np.float32([[114,110-h-8],[126+w,110-h-8],[126+w,122],[114,122]])
+    return frame,dt.Track("SUBTITLE LINE",{0:q},action="erase"),dark > .1
+
+
+def test_soft_shadow_is_erased_with_the_letters(monkeypatch):
+    frame,track,shadow = _shadowed_line(True)
+    hole,_ = dt.removal_mask(frame.shape,[track],0,frame)
+    assert (hole[shadow] > 0).mean() > .97
+    monkeypatch.setattr(dt,"_with_shadow",lambda crop,mask,line,others:mask)
+    before,_ = dt.removal_mask(frame.shape,[track],0,frame)
+    assert (before[shadow] > 0).mean() < .97
+
+
+def test_mask_does_not_grow_without_a_shadow(monkeypatch):
+    frame,track,_ = _shadowed_line(False)
+    hole,_ = dt.removal_mask(frame.shape,[track],0,frame)
+    monkeypatch.setattr(dt,"_with_shadow",lambda crop,mask,line,others:mask)
+    before,_ = dt.removal_mask(frame.shape,[track],0,frame)
+    assert np.count_nonzero(hole) <= 1.02*np.count_nonzero(before)

@@ -800,17 +800,86 @@ def _plain_ink(crop, box, mask, line):
     return tight if vivid >= 0.6 else mask
 
 
+_SIDES = [(1,1),(0,1),(1,0),(-1,1),(1,-1),(-1,0),(0,-1),(-1,-1)]
+
+
+def _shifted(mask, dx, dy):
+    h,w = mask.shape
+    out = np.zeros_like(mask)
+    out[max(0,dy):h+min(0,dy),max(0,dx):w+min(0,dx)] = mask[max(0,-dy):h+min(0,-dy),max(0,-dx):w+min(0,-dx)]
+    return out
+
+
+def _with_shadow(crop, mask, line, others=None):
+    """Grow the mask on the sides where a soft shadow darkens the backdrop all along the line.
+
+    The edge of a shadow left behind draws the letters again as faint marks. `others` holds the lettering
+    of every line, which is no backdrop to compare with.
+    """
+    ys,xs = np.nonzero(mask)
+    if not len(xs):
+        return mask
+    others = mask if others is None else others
+    reach = int(np.clip(line*0.2,4,12))
+    h,w = mask.shape
+    light = cv2.cvtColor(crop,cv2.COLOR_BGR2GRAY).astype(np.float32)
+    across = np.ptp(xs) >= np.ptp(ys)
+    low,high = (xs.min(),xs.max()) if across else (ys.min(),ys.max())
+    parts = max(3,min(12,int((high-low)/max(1,line*1.2))))
+    grown = mask > 0
+    for dx,dy in _SIDES:
+        covered,best,first = mask > 0,None,None
+        for step in range(1,reach+1):
+            moved = _shifted(mask,dx*step,dy*step) > 0
+            y,x = np.nonzero(moved & ~covered & (others == 0))
+            covered |= moved
+            # Compare each point with the backdrop just past the shadow on the same side. A slope or a dark
+            # object of the scene does not follow the letters, so it cancels out along the line.
+            ahead = reach+3-step
+            fy,fx = y+dy*ahead,x+dx*ahead
+            keep = (fy >= 0) & (fy < h) & (fx >= 0) & (fx < w)
+            y,x,fy,fx = y[keep],x[keep],fy[keep],fx[keep]
+            keep = others[fy,fx] == 0
+            y,x,fy,fx = y[keep],x[keep],fy[keep],fx[keep]
+            drop = (light[y,x]-light[fy,fx])/np.maximum(light[fy,fx],20)
+            part = np.clip(((x if across else y)-low)*parts//max(1,high-low+1),0,parts-1)
+            means = [np.median(drop[part == n]) for n in range(parts) if np.count_nonzero(part == n) >= 8]
+            depth = -np.median(means) if len(means) >= max(2,parts*0.5) else 0
+            first = depth if first is None else first
+            # A shadow is deepest at the letters and fades from there. The dark edge of a sign stays even.
+            if first < 0.08 or (step == 2 and depth > 0.9*first):
+                best = None
+                break
+            if depth < 0.04 or np.mean(np.less(means,-0.02)) < 0.7:
+                break
+            best = covered.copy()
+        else:
+            # A shadow fades out within reach. An even dark face, such as a sign, goes on to its border.
+            best = None
+        if best is not None:
+            grown |= best
+    return grown.astype(mask.dtype)*mask.max()
+
+
 def _erase_area(mask, track, q, frame, refine=None):
     """Automatic readings lose only their strokes. A box drawn or adjusted by hand is erased whole."""
     if frame is not None and track.text and not track.corrections and not track.touchup:
         found = lettering(frame,q)
         if found is not None:
             roi,strokes = found
-            mask[roi] |= strokes if refine is None else refine(frame,track,q,roi,strokes)
-            return
+            strokes = strokes if refine is None else refine(frame,track,q,roi,strokes)
+            mask[roi] |= strokes
+            return roi,strokes,min(_dimensions(q))
     box = np.zeros_like(mask)
     cv2.fillConvexPoly(box,np.rint(q).astype(np.int32),255)
     mask |= cv2.dilate(box,np.ones((5,5),np.uint8))
+
+
+def _erase_shadows(mask, lines, frame):
+    """Second pass, once the letters of all lines are known."""
+    letters = mask.copy()
+    for roi,strokes,line in filter(None,lines):
+        mask[roi] |= _with_shadow(frame[roi],strokes,line,letters[roi])
 
 
 def _close_slivers(mask, size=9):
@@ -825,9 +894,8 @@ def removal_mask(shape, tracks, index, frame=None, refine=None):
     """
     pending = _pending(tracks, index)
     hole = np.zeros(shape[:2], np.uint8)
-    for t,q in pending:
-        if t.action != "protect":
-            _erase_area(hole,t,q,frame,refine)
+    lines = [_erase_area(hole,t,q,frame,refine) for t,q in pending if t.action != "protect"]
+    _erase_shadows(hole,lines,frame)
     if frame is not None and hole.any():
         # Slivers left between two lines would survive as specks on the repainted face.
         hole = _close_slivers(hole)
@@ -881,10 +949,9 @@ def render(frame, tracks, index, lama=None, *, overlay_only=False, history=None,
     if overlay_only and not any(t.touchup for t,_ in pending):
         return _draw_translations(frame.copy(),pending,index,frame)
     mask = np.zeros(frame.shape[:2], np.uint8)
-    for t, q in pending:
-        if t.action=="protect" or (overlay_only and not t.touchup):
-            continue
-        _erase_area(mask,t,q,frame,refine)
+    lines = [_erase_area(mask,t,q,frame,refine) for t,q in pending
+             if t.action!="protect" and (t.touchup or not overlay_only)]
+    _erase_shadows(mask,lines,frame)
     for t,q in pending:
         if t.action=="protect":
             cv2.fillConvexPoly(mask,np.rint(q).astype(np.int32),0)
