@@ -4144,6 +4144,32 @@ class TTSEngine:
         mode: Optional[str] = None,
     ) -> bool:
         """
+        Ghép vào tệp tạm rồi mới thay tệp đích: ghép hỏng không làm mất tệp cũ,
+        và tệp cũ còn đó không bị nhầm là kết quả vừa ghép.
+        """
+        out = Path(video_out)
+        temp_out = str(out.with_name(f"{out.stem}.dang_ghep_{uuid.uuid4().hex[:6]}{out.suffix}"))
+        try:
+            if not TTSEngine._mix_audio_into(video_in, tts_audio_in, temp_out, original_volume, mode or ducking_mode or "dynamic"):
+                return False
+            os.replace(temp_out, video_out)
+            return True
+        finally:
+            if os.path.exists(temp_out):
+                try:
+                    os.remove(temp_out)
+                except OSError:
+                    pass
+
+    @staticmethod
+    def _mix_audio_into(
+        video_in: str,
+        tts_audio_in: str,
+        video_out: str,
+        original_volume: float,
+        effective_ducking_mode: str,
+    ) -> bool:
+        """
         Giai đoạn 5: Hòa trộn âm thanh lồng tiếng TTS với âm thanh gốc của video bằng FFmpeg.
         - Hỗ trợ chế độ Ducking động theo đường bao lời thoại (dynamic): chỉ giảm nhạc nền khi có tiếng nói,
           giữ nguyên nhạc nền ở đoạn không thoại và chống clipping.
@@ -4152,7 +4178,7 @@ class TTSEngine:
         """
         ffmpeg_bin = FFmpegCLI.instance().ffmpeg_path
         has_bg_audio = TTSEngine._has_audio_stream(video_in)
-        effective_ducking_mode = mode or ducking_mode or "dynamic"
+
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
         if not has_bg_audio:
@@ -4166,10 +4192,10 @@ class TTSEngine:
                 video_out,
             ]
             try:
-                subprocess.run(fallback_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600, creationflags=creationflags)
+                res = subprocess.run(fallback_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600, creationflags=creationflags)
             except Exception:
-                pass
-            return os.path.exists(video_out) and os.path.getsize(video_out) > 0
+                return False
+            return res.returncode == 0 and os.path.exists(video_out) and os.path.getsize(video_out) > 0
 
         if effective_ducking_mode == "dynamic":
             # Thử nghiệm hòa trộn ducking động chất lượng cao giữ nguyên stereo 48 kHz bằng sidechaincompress
@@ -4276,10 +4302,10 @@ class TTSEngine:
                 video_out,
             ]
             try:
-                subprocess.run(fallback_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600, creationflags=creationflags)
+                res = subprocess.run(fallback_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600, creationflags=creationflags)
             except Exception:
-                pass
-        return os.path.exists(video_out) and os.path.getsize(video_out) > 0
+                return False
+        return res.returncode == 0 and os.path.exists(video_out) and os.path.getsize(video_out) > 0
 
     def dub_video(
         self,
@@ -4293,11 +4319,13 @@ class TTSEngine:
         Lồng tiếng hoàn chỉnh cho video chạy trực tiếp trên GPU NVIDIA với kiểm định nghiêm ngặt từng giai đoạn.
         Không báo thành công giả nếu toàn bộ câu thoại bị lỗi hoặc tệp đầu ra không hợp lệ.
         """
+        self.last_dub_error = ""
         video_path = get_readable_path(video_path)
         output_video_path = get_readable_path(output_video_path)
 
         if not os.path.exists(video_path):
-            self.log(f"Tệp video nguồn không tồn tại: {video_path}")
+            self.last_dub_error = f"Tệp video nguồn không tồn tại: {video_path}"
+            self.log(self.last_dub_error)
             return False
 
         if not subtitle_blocks:
@@ -4344,12 +4372,14 @@ class TTSEngine:
                 ducking_mode=self.ducking_mode,
             )
             if not mux_ok or not os.path.exists(output_video_path) or os.path.getsize(output_video_path) == 0:
+                self.last_dub_error = "Đã tạo xong giọng đọc nhưng không ghép được vào video. Kiểm tra dung lượng ổ đĩa và tệp video nguồn."
                 self.log("Lỗi: Tệp video xuất ra không tồn tại hoặc có dung lượng bằng 0.")
                 return False
 
             self.log(f"Đã xuất video lồng tiếng thành công: {output_video_path}")
             return True
         except Exception as e:
+            self.last_dub_error = f"Không xuất được video: {e}"
             self.log(f"Lỗi trong quá trình lồng tiếng cho video: {str(e)}")
             return False
         finally:

@@ -1267,8 +1267,8 @@ def test_casting_table_profile_sync(tmp_path):
 def test_character_voice_profiles_overview_layout_and_count(tmp_path):
     """
     Xác minh khối tổng quan hồ sơ nhân vật trong Bước 2:
-    - Tiêu đề phụ: 'Video đã phân tích âm thanh · Đã nhận diện'
-    - Nhãn số lượng hiển thị đúng số nhân vật thực tế tìm thấy: 'Tổng số nhân vật nhận diện: 3 nhân vật'
+    - Tiêu đề phụ: 'Giọng của từng nhân vật'
+    - Nhãn số lượng hiển thị đúng số nhân vật thực tế tìm thấy: '3 nhân vật'
     - Tạo đúng 3 thẻ con tương ứng với 3 nhân vật và hiển thị đúng huy hiệu trạng thái, loại giọng.
     """
     from PySide6.QtWidgets import QApplication
@@ -1315,9 +1315,9 @@ def test_character_voice_profiles_overview_layout_and_count(tmp_path):
     ui._update_character_profiles_overview()
 
     assert hasattr(ui, "lbl_char_overview_title")
-    assert ui.lbl_char_overview_title.text() == "Video đã phân tích âm thanh · Đã nhận diện"
+    assert ui.lbl_char_overview_title.text() == "Giọng của từng nhân vật"
     assert hasattr(ui, "lbl_char_count")
-    assert ui.lbl_char_count.text() == "Tổng số nhân vật nhận diện: 3 nhân vật"
+    assert ui.lbl_char_count.text() == "3 nhân vật"
 
     # Kiểm tra số lượng thẻ trong char_cards_layout
     cards = getattr(ui, "_character_cards", [])

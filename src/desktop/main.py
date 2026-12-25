@@ -383,7 +383,7 @@ class SubtitleExtractorGUI(FluentWindow):
                             duration=4000, parent=self)
             return
         if self.omnivoiceInterface.has_casting() and not workflow.ask(
-                self, "Thay phụ đề đang lồng tiếng?", "Phần phân vai của phụ đề hiện tại sẽ mất.", "Thay phụ đề"):
+                self, "Thay phụ đề đang lồng tiếng?", "Phân vai hiện tại được cất lại, mở đúng phụ đề này là dùng tiếp.", "Thay phụ đề"):
             return
         self.switchTo(self.omnivoiceInterface)
         self.omnivoiceInterface.load_subtitle_and_video(srt_path=srt_path, video_path=video_path, blocks=blocks)
@@ -399,6 +399,7 @@ class SubtitleExtractorGUI(FluentWindow):
         if hasattr(self, "check_update_timer"):
             self.check_update_timer.stop()
         self.save_window_position()
+        self.translationInterface.save_draft()
         ProcessManager.instance().terminate_all()
         if hasattr(self, "omnivoiceInterface") and self.omnivoiceInterface is not None:
             try:
@@ -428,10 +429,10 @@ class SubtitleExtractorGUI(FluentWindow):
         losses = []
         running = [name for _key, name, page, _show in self._pages() if page.is_busy()]
         if running:
-            losses.append(f"Đang chạy: {', '.join(running)}.")
+            losses.append(f"Đang chạy: {', '.join(running)}. Đóng bây giờ sẽ dừng giữa chừng.")
         if self.translationInterface.has_unsaved_changes():
-            losses.append("Bản dịch chưa được lưu.")
-        return not losses or workflow.ask(self, "Đóng ứng dụng?", " ".join(losses) + " Đóng bây giờ sẽ mất phần này.",
+            losses.append("Bản dịch chưa lưu ra tệp. Bản nháp được giữ lại, mở đúng phụ đề gốc là dịch tiếp.")
+        return not losses or workflow.ask(self, "Đóng ứng dụng?", " ".join(losses),
                                           "Đóng", "Ở lại")
 
     def _onThemeChangedFinished(self):

@@ -133,12 +133,13 @@ from src.desktop.ui.component.workflow import RevealButton
 from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ROW_REVIEW, ROW_UNASSIGNED, MoreButton, PageHeader,
                                              set_tone, show_when_enabled, style_step, tone_color)
 from src.core.config import config, app_config, BASE_DIR
+from src.core.tools import casting_store
 from src.core.tools.app_data import keep_voice_sample
 
 from src.core.tools.folder_memory import FolderMemoryDialog
 from src.core.tools.common_tools import is_video_file
 
-from src.ai_engines.translator import SubtitleBlock, parse_srt
+from src.ai_engines.translator import SubtitleBlock, SubtitleTranslator, parse_srt
 
 from src.ai_engines.speaker_diarization import CharacterVoiceProfile, normalize_character_profile
 
@@ -1011,7 +1012,7 @@ class OmniVoiceTaskWorker(QThread):
 
                 if ok and rep and rep.status == "partial":
 
-                    msg = f"Đã xuất video một phần — {rep.message}: {self.output_path}"
+                    msg = f"[PARTIAL] Đã xuất video một phần — {rep.message}: {self.output_path}"
 
                     self.progressSignal.emit(100, rep.message)
 
@@ -1027,7 +1028,11 @@ class OmniVoiceTaskWorker(QThread):
 
                 else:
 
-                    err_msg = rep.message if (rep and rep.message) else "Quá trình ghép âm thanh vào video thất bại."
+                    dub_error = getattr(engine, "last_dub_error", "")
+                    if isinstance(dub_error, str) and dub_error:
+                        err_msg = dub_error
+                    else:
+                        err_msg = rep.message if (rep and rep.message) else "Quá trình ghép âm thanh vào video thất bại."
 
                     self.progressSignal.emit(0, err_msg)
 
@@ -1166,6 +1171,13 @@ class OmniVoiceInterface(ScrollArea):
         self.speaker_profiles: Dict[str, Dict[str, Any]] = {}
 
         self.is_speakers_detected: bool = False
+
+        self._casting_key = ""
+        self._casting_loaded: List[Dict[str, Any]] = []
+        self._casting_timer = QTimer(self)
+        self._casting_timer.setSingleShot(True)
+        self._casting_timer.setInterval(800)
+        self._casting_timer.timeout.connect(self._save_casting)
 
         self._active_audition_button: Optional[PushButton] = None
 
@@ -2004,11 +2016,11 @@ class OmniVoiceInterface(ScrollArea):
 
         char_top_row = QHBoxLayout()
 
-        self.lbl_char_overview_title = StrongBodyLabel("Video đã phân tích âm thanh · Đã nhận diện", self.char_overview_card)
+        self.lbl_char_overview_title = StrongBodyLabel("Giọng của từng nhân vật", self.char_overview_card)
 
         self.lbl_char_overview_title.setWordWrap(True)
 
-        self.lbl_char_count = StrongBodyLabel("Tổng số nhân vật nhận diện: 0 nhân vật", self.char_overview_card)
+        self.lbl_char_count = StrongBodyLabel("0 nhân vật", self.char_overview_card)
 
         self.lbl_char_count.setWordWrap(True)
 
@@ -3708,6 +3720,7 @@ class OmniVoiceInterface(ScrollArea):
             prof["source_audio_path"] = ""
             prof["ref_audio_path"] = ""
             prof["status"] = "locked"
+            prof["user_locked"] = True
         elif hasattr(prof, "method"):
             if getattr(prof, "source_audio_path", ""):
                 prof._backup_source_audio = prof.source_audio_path
@@ -3716,6 +3729,7 @@ class OmniVoiceInterface(ScrollArea):
             prof.voice_instruct = ins
             prof.source_audio_path = ""
             prof.status = "locked"
+            prof.user_locked = True
 
         for blk in self.subtitle_blocks:
             if getattr(blk, "speaker", "") == spk_name:
@@ -3892,8 +3906,8 @@ class OmniVoiceInterface(ScrollArea):
         )
 
         if not file_path or not os.path.isfile(file_path):
-
             return
+        file_path = keep_voice_sample(file_path)
 
         prof = self.speaker_profiles.get(spk_name)
 
@@ -4003,8 +4017,23 @@ class OmniVoiceInterface(ScrollArea):
 
         if old_name and old_name != new_name:
 
+            if new_name in self.speaker_profiles:
+                # Đặt trùng tên nghĩa là gộp hai nhân vật làm một, giữ giọng của nhân vật có sẵn
+                self.speaker_profiles.pop(old_name)
+                kept = self.speaker_profiles[new_name]
+                cloned = kept.get("method") == "clone" and kept.get("source_audio_path")
+                for blk in self.subtitle_blocks:
+                    if getattr(blk, "speaker", "") == old_name:
+                        blk.speaker = new_name
+                        blk.voice_ref_path = kept.get("source_audio_path") if cloned else ""
+                        blk.voice_instruct = "" if cloned else (kept.get("voice_instruct") or "")
+                self._populate_subtitle_table()
+                # Bảng đang trong lượt sửa ô, vẽ lại sau khi ô đóng
+                QTimer.singleShot(0, self._update_casting_table)
+                self._sync_speaker_selectors()
+                InfoBar.success("Đã gộp nhân vật", f"Các câu của {old_name} chuyển sang {new_name}.", parent=self, duration=3000)
+                return
             prof = self.speaker_profiles.pop(old_name)
-
             if hasattr(prof, "speaker_id"):
 
                 prof.speaker_id = spk_id
@@ -4067,7 +4096,7 @@ class OmniVoiceInterface(ScrollArea):
         if not target_path:
             from PySide6.QtWidgets import QFileDialog
             from pathlib import Path
-            default_dir = os.path.dirname(self.current_video_path) if self.current_video_path else os.getcwd()
+            default_dir = os.path.dirname(self.current_video_path or self.current_subtitle_path) or os.path.expanduser("~")
             suggested_name = "omnivoice_subtitles.srt"
             if self.current_video_path:
                 suggested_name = f"{Path(self.current_video_path).stem}_phu_de.srt"
@@ -4096,6 +4125,7 @@ class OmniVoiceInterface(ScrollArea):
             return True
         except Exception as e:
             self.log(f"Lỗi khi xuất tệp phụ đề SRT: {e}")
+            InfoBar.error("Không lưu được phụ đề", str(e), parent=self, duration=5000)
             return False
 
     def _handle_export_subtitles_clicked(self):
@@ -4178,7 +4208,7 @@ class OmniVoiceInterface(ScrollArea):
 
                 item_src = self.sub_table.item(row, 4)
                 if item_src:
-                    item_src.setText(self._format_voice_source_display(blk))
+                    item_src.setText(self._voice_source_text(blk))
 
                 for c in (0, 1, 2, 3, 4, 6):
                     it = self.sub_table.item(row, c)
@@ -4321,6 +4351,8 @@ class OmniVoiceInterface(ScrollArea):
 
         """Cập nhật khối tổng quan hồ sơ giọng nhân vật ở Bước 2."""
 
+        self._casting_timer.start()
+        self._refresh_voice_sources()
         if not hasattr(self, "char_cards_layout"):
 
             return
@@ -4369,7 +4401,7 @@ class OmniVoiceInterface(ScrollArea):
 
         if hasattr(self, "lbl_char_overview_title"):
 
-            self.lbl_char_overview_title.setText("Video đã phân tích âm thanh · Đã nhận diện")
+            self.lbl_char_overview_title.setText("Giọng của từng nhân vật")
 
         speaker_names: List[str] = []
 
@@ -4399,7 +4431,7 @@ class OmniVoiceInterface(ScrollArea):
 
         if hasattr(self, "lbl_char_count"):
 
-            self.lbl_char_count.setText(f"Tổng số nhân vật nhận diện: {count} nhân vật")
+            self.lbl_char_count.setText(f"{count} nhân vật")
 
         if not speaker_names:
 
@@ -5313,8 +5345,16 @@ class OmniVoiceInterface(ScrollArea):
             return issues
 
         is_single_unified = hasattr(self, "chk_single_unified_voice") and self.chk_single_unified_voice.isChecked()
+
+        # Cả phụ đề đọc một giọng thì không cần biết ai nói câu nào
+        needs_casting = self.has_casting() or (
+            not is_single_unified and self._get_selected_multi_speaker_mode() != "single"
+        )
+
         if is_single_unified:
+
             preset_name = self.combo_single_unified_preset.currentText().strip() if hasattr(self, "combo_single_unified_preset") else ""
+
             if not preset_name or preset_name not in VIETNAMESE_VOICE_CATALOG:
                 issues.append({
                     "severity": "error",
@@ -5379,8 +5419,9 @@ class OmniVoiceInterface(ScrollArea):
 
                 })
 
-            if not spk or spk in ("Chưa phân vai", "Chưa xác định") or conf in ("unassigned", "review_needed"):
-
+            if needs_casting and (
+                not spk or spk in ("Chưa phân vai", "Chưa xác định") or conf in ("unassigned", "review_needed")
+            ):
                 issues.append({
 
                     "severity": "warning",
@@ -6183,7 +6224,13 @@ class OmniVoiceInterface(ScrollArea):
 
         if save_path:
 
-            shutil.copy2(self.last_generated_audio_path, save_path)
+            try:
+                shutil.copy2(self.last_generated_audio_path, save_path)
+            except shutil.SameFileError:
+                pass
+            except OSError as e:
+                InfoBar.error("Không lưu được tệp âm thanh", str(e), parent=self, duration=5000)
+                return
 
             InfoBar.success("Đã lưu tệp âm thanh", save_path, parent=self, duration=3000)
 
@@ -6216,6 +6263,8 @@ class OmniVoiceInterface(ScrollArea):
         self.workspace_pivot.setCurrentItem("sub_dub_page")
 
         self.workspace_stack.setCurrentIndex(1)
+
+        self._save_casting()
 
         # Đặt lại trạng thái phiên để không âm thầm giữ tệp video hoặc phụ đề cũ
 
@@ -6256,8 +6305,9 @@ class OmniVoiceInterface(ScrollArea):
                 )
 
                 for b in blocks
-
             ]
+
+            self._restore_casting()
 
             self._populate_subtitle_table()
             self._update_casting_table()
@@ -6270,6 +6320,8 @@ class OmniVoiceInterface(ScrollArea):
 
             self.subtitle_blocks = []
 
+            self._restore_casting()
+
             self._populate_subtitle_table()
             self._update_casting_table()
 
@@ -6278,6 +6330,36 @@ class OmniVoiceInterface(ScrollArea):
             self.casting_progress_bar.update_progress(self.subtitle_blocks)
 
         self._update_subtitle_action_buttons()
+
+    def _save_casting(self):
+        """Ghi phân vai và lời thoại đã sửa của phụ đề đang mở."""
+        self._casting_timer.stop()
+        casting_store.save(self._casting_key, self._casting_loaded, self.subtitle_blocks, self.speaker_profiles,
+                           self.combo_multi_speaker_mode.currentIndex())
+
+    def _restore_casting(self):
+        """Gọi ngay sau khi thay subtitle_blocks: nhớ bản gốc rồi áp phân vai lần trước nếu có."""
+        self._casting_timer.stop()
+        self._casting_key = casting_store.key_of(self.subtitle_blocks)
+        self._casting_loaded = casting_store.snapshot(self.subtitle_blocks)
+        restored = casting_store.restore(self._casting_key, self.subtitle_blocks)
+        if not restored:
+            return False
+        profiles, mode, lost = restored
+        for name, data in profiles.items():
+            profile = normalize_character_profile(data, speaker_id=name)
+            profile._backup_source_audio = data.get("_backup_source_audio", "")
+            self.speaker_profiles[name] = profile
+        self.is_speakers_detected = bool(profiles)
+        if profiles and isinstance(mode, int) and 0 <= mode < self.combo_multi_speaker_mode.count():
+            self.combo_multi_speaker_mode.setCurrentIndex(mode)
+        if lost:
+            InfoBar.warning("Mất tệp giọng mẫu", f"{', '.join(lost)} tạm dùng giọng có sẵn. Hãy chọn lại giọng mẫu.",
+                            parent=self, duration=6000)
+        else:
+            InfoBar.success("Đã mở lại phần làm dở", "Phân vai và lời thoại đã sửa được giữ nguyên.",
+                            parent=self, duration=4000)
+        return True
 
     def is_busy(self):
         try:
@@ -6332,13 +6414,15 @@ class OmniVoiceInterface(ScrollArea):
 
         try:
 
-            content = Path(filepath).read_text(encoding="utf-8", errors="ignore")
+            content = SubtitleTranslator._read_text_with_fallback(Path(filepath))
 
             blocks = parse_srt(content)
 
             if not blocks and filepath.lower().endswith(".ass"):
 
                 blocks = self._parse_ass_fallback(content)
+
+            self._save_casting()
 
             self.subtitle_blocks = blocks
 
@@ -6347,7 +6431,7 @@ class OmniVoiceInterface(ScrollArea):
             self.speaker_profiles = {}
 
             self.is_speakers_detected = False
-
+            restored = self._restore_casting()
             self.lbl_speaker_summary.setText(
 
                 "Mẹo: Bấm Tự động nhận diện nhiều người nói để hệ thống tự tách giọng từng nhân vật từ video hoặc phân vai hội thoại từ tệp phụ đề."
@@ -6376,8 +6460,7 @@ class OmniVoiceInterface(ScrollArea):
 
                 )
 
-            else:
-
+            elif not restored:
                 InfoBar.success("Đã nạp phụ đề", f"{len(blocks)} câu thoại từ {os.path.basename(filepath)}", parent=self, duration=2500)
 
         except Exception as e:
@@ -6547,6 +6630,24 @@ class OmniVoiceInterface(ScrollArea):
 
         return "Chưa có giọng"
 
+    def _voice_source_text(self, blk: SubtitleBlock) -> str:
+        """Tên giọng câu này sẽ đọc. Câu chưa có giọng riêng thì lấy giọng của nhân vật."""
+        profile = self.speaker_profiles.get(getattr(blk, "speaker", ""))
+        if profile and not blk.voice_ref_path and profile.get("method") == "preset" and profile.get("preset_name"):
+            if not blk.voice_instruct:
+                blk.voice_instruct = profile.get("voice_instruct") or ""
+            if blk.voice_instruct == profile.get("voice_instruct"):
+                return profile["preset_name"]
+        return self._format_voice_source_display(blk)
+
+    def _refresh_voice_sources(self):
+        self.sub_table.blockSignals(True)
+        for row, blk in enumerate(self.subtitle_blocks[:self.sub_table.rowCount()]):
+            item = self.sub_table.item(row, 4)
+            if item:
+                item.setText(self._voice_source_text(blk))
+        self.sub_table.blockSignals(False)
+
     def _populate_subtitle_table(self):
         self._reset_audition_button()
         self.sub_table.blockSignals(True)
@@ -6641,7 +6742,7 @@ class OmniVoiceInterface(ScrollArea):
             self.sub_table.setCellWidget(row, 3, combo_row_spk)
 
             # Cột 4: Nguồn giọng
-            item_src = QTableWidgetItem(self._format_voice_source_display(blk))
+            item_src = QTableWidgetItem(self._voice_source_text(blk))
             item_src.setFlags(item_src.flags() & ~Qt.ItemIsEditable)
             item_src.setBackground(row_bg)
             self.sub_table.setItem(row, 4, item_src)
@@ -6698,7 +6799,7 @@ class OmniVoiceInterface(ScrollArea):
             blk.voice_instruct = ""
 
         # Cập nhật ô nguồn giọng ở cột 4
-        item_src = QTableWidgetItem(self._format_voice_source_display(blk))
+        item_src = QTableWidgetItem(self._voice_source_text(blk))
         item_src.setFlags(item_src.flags() & ~Qt.ItemIsEditable)
         self.sub_table.blockSignals(True)
         self.sub_table.setItem(row, 4, item_src)
@@ -6858,6 +6959,8 @@ class OmniVoiceInterface(ScrollArea):
 
                     blk.end_time = new_val
 
+                self._casting_timer.start()
+
             elif col == 3:
                 new_spk = item.text().strip()
                 w = self.sub_table.cellWidget(row, 3)
@@ -6916,7 +7019,7 @@ class OmniVoiceInterface(ScrollArea):
 
                     blk.is_speaker_locked = False
 
-                item_src = QTableWidgetItem(self._format_voice_source_display(blk))
+                item_src = QTableWidgetItem(self._voice_source_text(blk))
 
                 item_src.setFlags(item_src.flags() & ~Qt.ItemIsEditable)
 
@@ -6931,6 +7034,8 @@ class OmniVoiceInterface(ScrollArea):
                 self._update_character_profiles_overview()
 
             elif col in (5, 6):
+
+                self._casting_timer.start()
 
                 blk.translated_text = item.text()
 
@@ -7037,9 +7142,8 @@ class OmniVoiceInterface(ScrollArea):
 
         if not profiles:
 
+            # Lần nhận diện này không ra ai thì vẫn giữ phân vai đã có
             self.is_speakers_detected = False
-
-            self.speaker_profiles = {}
 
             if hasattr(self, "lbl_diarization_summary"):
 
@@ -7262,8 +7366,8 @@ class OmniVoiceInterface(ScrollArea):
             prof.custom_audio_path = ""
 
             prof.voice_clone_prompt_path = ""
-
             prof.status = "locked"
+            prof.user_locked = True
 
             if hasattr(prof, "ref_audio_path"):
 
@@ -7290,6 +7394,7 @@ class OmniVoiceInterface(ScrollArea):
             prof["prompt"] = None
 
             prof["description"] = preset_label
+            prof["user_locked"] = True
 
             prof["status"] = "locked"
 
@@ -7348,8 +7453,8 @@ class OmniVoiceInterface(ScrollArea):
         )
 
         if not filepath:
-
             return
+        filepath = keep_voice_sample(filepath)
 
         if target_spk not in self.speaker_profiles:
 
@@ -7364,8 +7469,8 @@ class OmniVoiceInterface(ScrollArea):
             prof.source_audio_path = filepath
 
             prof.custom_audio_path = filepath
-
             prof.voice_instruct = ""
+            prof.user_locked = True
 
             prof.status = "locked"
 
@@ -7388,6 +7493,7 @@ class OmniVoiceInterface(ScrollArea):
             prof["voice_instruct"] = ""
 
             prof["description"] = os.path.basename(filepath)
+            prof["user_locked"] = True
 
             prof["status"] = "locked"
 
@@ -7505,6 +7611,12 @@ class OmniVoiceInterface(ScrollArea):
 
         )
 
+    def _is_auto_locked_sample(self, path) -> bool:
+        if not path or not os.path.basename(path).startswith("locked_"):
+            return False
+        app_dirs = (self.voice_prompt_cache_dir, os.path.join(BASE_DIR, "output"))
+        return any(Path(d).resolve() in Path(path).resolve().parents for d in app_dirs)
+
     def _reset_target_speaker_locked_voice(self):
 
         """Xóa mẫu giọng tự động khóa của nhân vật đang chọn để hệ thống tạo lại mẫu mới sạch hơn."""
@@ -7513,25 +7625,28 @@ class OmniVoiceInterface(ScrollArea):
 
         prof = self.speaker_profiles.get(target_spk)
 
-        if prof and "locked_" in str(prof.get("ref_audio_path", "")):
+        locked_path = str((prof.get("ref_audio_path", "") if prof else "") or "")
 
-            locked_path = prof.get("ref_audio_path", "")
+        # Chỉ mẫu do ứng dụng tự khóa mới được xóa, không đụng tới giọng người dùng tự chọn
+        if not self._is_auto_locked_sample(locked_path):
+            InfoBar.info(
+                "Không có mẫu tự khóa",
+                f"{target_spk} chưa có mẫu giọng nào do hệ thống tự khóa.",
+                parent=self,
+                duration=3000,
+            )
+            return
 
-            prof["ref_audio_path"] = ""
+        prof["ref_audio_path"] = ""
 
-            if locked_path and os.path.exists(locked_path):
-
-                try:
-
-                    os.remove(locked_path)
-
-                except Exception:
-
-                    pass
+        try:
+            os.remove(locked_path)
+        except OSError:
+            pass
 
         for blk in self.subtitle_blocks:
 
-            if getattr(blk, "speaker", "") == target_spk and "locked_" in str(getattr(blk, "voice_ref_path", "")):
+            if getattr(blk, "speaker", "") == target_spk and self._is_auto_locked_sample(getattr(blk, "voice_ref_path", "")):
 
                 blk.voice_ref_path = ""
 
@@ -7730,10 +7845,9 @@ class OmniVoiceInterface(ScrollArea):
             default_name,
 
             "Tệp âm thanh WAV (*.wav)",
-
         )
 
-        if save_path:
+        if save_path and self._can_write_output(save_path):
 
             self._launch_worker(
 
@@ -7746,6 +7860,25 @@ class OmniVoiceInterface(ScrollArea):
                 subtitle_blocks=self.subtitle_blocks,
 
             )
+
+    def _can_write_output(self, path: str) -> bool:
+        """Báo ngay thay vì để người dùng chờ tổng hợp xong mới biết không ghi được."""
+        reason = ""
+        try:
+            for source in (self.current_video_path, self.current_subtitle_path):
+                if source and os.path.exists(source) and os.path.exists(path) and os.path.samefile(source, path):
+                    reason = "Tệp này đang là nguồn của phiên lồng tiếng. Hãy đặt tên khác để không mất bản gốc."
+            if not reason:
+                existed = os.path.exists(path)
+                with open(path, "ab"):
+                    pass
+                if not existed:
+                    os.remove(path)
+        except OSError as e:
+            reason = f"Tệp đang mở ở chương trình khác hoặc thư mục không cho ghi: {e}"
+        if reason:
+            InfoBar.error("Không ghi được vào tệp này", reason, parent=self, duration=6000)
+        return not reason
 
     def _dub_and_merge_video(self):
 
@@ -7780,10 +7913,9 @@ class OmniVoiceInterface(ScrollArea):
             default_name,
 
             "Tệp Video MP4 (*.mp4)",
-
         )
 
-        if save_path:
+        if save_path and self._can_write_output(save_path):
 
             self._launch_worker(
 
@@ -8333,6 +8465,8 @@ class OmniVoiceInterface(ScrollArea):
     def closeEvent(self, event):
 
         """Dừng phát âm thanh và dọn dẹp luồng nền an toàn khi đóng cửa sổ."""
+
+        self._save_casting()
 
         try:
 

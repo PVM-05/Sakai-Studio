@@ -33,7 +33,7 @@ from qfluentwidgets import (
 )
 
 from src.core.config import config, tr
-from src.ai_engines.translator import SubtitleTranslator, SubtitleBlock, blocks_to_srt
+from src.ai_engines.translator import DEFAULT_MODELS, SubtitleTranslator, SubtitleBlock, blocks_to_srt
 from src.core.tools.subtitle_exporter import SubtitleExporter
 from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ActionBar, Field, MoreButton, PageHeader,
                                              caption, show_when_enabled)
@@ -667,7 +667,8 @@ class AutoPipelineWorker(QThread):
                             engine=self.engine_type,
                             api_key=self.api_config.get("api_key"),
                             api_base=self.api_config.get("base_url"),
-                            model=self.api_config.get("model_name", "gpt-4o-mini"),
+                            model=self.api_config.get("model_name")
+                            or next(iter(DEFAULT_MODELS.get(self.api_config.get("provider_name"), [])), ""),
                         )
 
                         if self.engine_type in ("llm", "gguf") and self.api_config.get("custom_prompt"):
@@ -1559,7 +1560,9 @@ class AutoPipelineInterface(QWidget):
             model_name = api_config.get("model_name", "")
             has_key = bool(str(api_config.get("api_key", "")).strip())
             is_verified = bool(api_config.get("api_key_verified", False))
-            if not has_key:
+            if PROVIDERS_INFO.get(provider_name, {}).get("is_local"):
+                key_str = "chạy trên máy"
+            elif not has_key:
                 key_str = "Chưa nạp khóa"
             elif is_verified:
                 key_str = "Đã xác thực"

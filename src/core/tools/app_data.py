@@ -91,7 +91,22 @@ def reachable_dir(path, fallback) -> str:
     return str(fallback)
 
 
-def keep_voice_sample(path: str) -> str:
+def prune_voice_samples():
+    """Bỏ các bản sao giọng mẫu cũ, trừ giọng còn được thiết lập hoặc phân vai đã lưu dùng tới."""
+    folder = data_dir() / "giong_mau"
+    if not folder.is_dir():
+        return
+    samples = sorted((p for p in folder.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True)
+    if len(samples) <= KEEP_VOICE_SAMPLES:
+        return
+    in_use = "".join(p.read_text(encoding="utf-8", errors="ignore")
+                     for p in (*data_dir().glob("*.json"), *(data_dir() / "phan_vai").glob("*.json")))
+    for old in samples[KEEP_VOICE_SAMPLES:]:
+        if old.name not in in_use:
+            shutil.rmtree(old, ignore_errors=True)
+
+
+def keep_voice_sample(path: str, prune: bool = True) -> str:
     """Chép giọng mẫu vào thư mục dữ liệu và trả về bản sao, để xóa tệp gốc không làm mất giọng."""
     folder = data_dir() / "giong_mau"
     try:
@@ -109,9 +124,8 @@ def keep_voice_sample(path: str) -> str:
             shutil.copyfile(source, temp)
             os.replace(temp, target)
         os.utime(target.parent)
-        samples = sorted((p for p in folder.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True)
-        for old in samples[KEEP_VOICE_SAMPLES:]:
-            shutil.rmtree(old, ignore_errors=True)
+        if prune:
+            prune_voice_samples()
         return str(target)
     except OSError as exc:
         logger.warning("Không chép được giọng mẫu %s: %s", path, exc)

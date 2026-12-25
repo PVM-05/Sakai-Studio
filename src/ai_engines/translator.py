@@ -254,8 +254,62 @@ def _apply_translation_batch(batch, translations):
         block.translated_text = text
 
 
+# Mô hình chọn sẵn cho từng nhà cung cấp, chỉ dùng khi chưa hỏi được danh sách thật (tra ngày 2026-12-25)
+DEFAULT_MODELS = {
+    "Google Gemini": ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
+    "OpenAI": ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-sol"],
+    "Anthropic Claude": ["claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5"],
+    "DeepSeek AI": ["deepseek-flash", "deepseek-v4-pro"],
+}
+NOT_FOR_TEXT = re.compile(r"image|tts|audio|realtime|transcribe|vision|embedding|live|search|computer|instruct|codex")
+
+
+class IncompleteReply(RuntimeError):
+    """Mô hình có trả lời nhưng thiếu câu hoặc sai định dạng, khác với lỗi khóa hay lỗi mạng."""
+
+
+def _describe_http_error(err) -> str:
+    detail = ""
+    try:
+        body = json.loads(err.read().decode("utf-8"))
+        body = body[0] if isinstance(body, list) else body
+        error = body.get("error", body)
+        detail = str(error.get("message", "") if isinstance(error, dict) else error).strip()[:200]
+    except Exception:
+        pass
+    reason = {
+        401: "Khóa API bị từ chối. Mở Cấu hình AI để nhập lại khóa.",
+        402: "Tài khoản đã hết tiền ở nhà cung cấp.",
+        403: "Khóa API không có quyền dùng mô hình này.",
+        404: "Mô hình không còn được cung cấp hoặc sai đường dẫn. Mở Cấu hình AI để chọn mô hình khác.",
+        429: "Đã hết lượt dùng hoặc gửi quá nhanh. Đợi một lúc rồi dịch tiếp các câu còn trống.",
+    }.get(err.code, "Máy chủ đang quá tải. Thử lại sau." if err.code >= 500 else "Máy chủ từ chối yêu cầu.")
+    return f"{reason} (Mã {err.code}{': ' + detail if detail else ''})"
+
+
+def _wait(seconds: float, cancel_callback=None):
+    """Chờ thành từng nhịp ngắn để bấm Dừng có tác dụng ngay."""
+    while seconds > 0 and not (cancel_callback and cancel_callback() is True):
+        time.sleep(min(0.25, seconds))
+        seconds -= 0.25
+
+
 class BaseTranslator:
     """Base class for all translation engines."""
+
+    @classmethod
+    def _translate_or_split(cls, texts, translate, cancel_callback=None):
+        """Nhóm câu bị trả lời thiếu thì chia đôi dịch lại, để một câu khó không làm hỏng cả tệp."""
+        try:
+            return translate(texts)
+        except IncompleteReply:
+            if len(texts) == 1:
+                raise
+            if cancel_callback and cancel_callback() is True:
+                return list(texts)
+        middle = len(texts) // 2
+        return [text for part in (texts[:middle], texts[middle:])
+                for text in cls._translate_or_split(part, translate, cancel_callback)]
 
     def translate_blocks(
         self,
@@ -559,12 +613,12 @@ class LlamaCppTranslator(BaseTranslator):
                 progress_callback(i / total, f"GGUF Local AI đang dịch câu {i + 1}/{total}...")
 
             texts_to_translate = [b.text for b in batch]
-            translated_texts = self._translate_batch(
+            translated_texts = self._translate_or_split(
                 texts_to_translate,
-                source_lang_full,
-                target_lang_full,
-                source_lang_iso=source_lang,
-                target_lang_iso=target_lang,
+                lambda texts: self._translate_batch(
+                    texts, source_lang_full, target_lang_full, source_lang_iso=source_lang, target_lang_iso=target_lang,
+                ),
+                cancel_callback,
             )
 
             if cancel_callback and cancel_callback() is True:
@@ -636,12 +690,12 @@ class LlamaCppTranslator(BaseTranslator):
             )
             content = response["choices"][0]["message"]["content"].strip()
             parsed = self._parse_json_array_response(content, len(texts))
-            if parsed:
+            if parsed and all(text.strip() for text in parsed):
                 return parsed
         except Exception as e:
             logger.debug(f"GGUF batch translation parse attempt: {e}")
 
-        raise RuntimeError("GGUF không trả về đủ câu dịch hợp lệ. Hãy kiểm tra mô hình và thử lại.")
+        raise IncompleteReply("GGUF không trả về đủ câu dịch hợp lệ. Hãy kiểm tra mô hình và thử lại.")
 
 
 DEFAULT_GGUF_NAME = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
@@ -852,13 +906,13 @@ class LLMTranslator(BaseTranslator):
                 progress_callback(i / total, f"Đang dịch câu {i + 1} - {min(i + len(batch), total)}/{total}...")
 
             texts_to_translate = [b.text for b in batch]
-            translated_texts = self._translate_batch(
+            translated_texts = self._translate_or_split(
                 texts_to_translate,
-                source_lang_full,
-                target_lang_full,
-                source_lang_iso=source_lang,
-                target_lang_iso=target_lang,
-                cancel_callback=cancel_callback,
+                lambda texts: self._translate_batch(
+                    texts, source_lang_full, target_lang_full, source_lang_iso=source_lang, target_lang_iso=target_lang,
+                    cancel_callback=cancel_callback,
+                ),
+                cancel_callback,
             )
 
             if cancel_callback and cancel_callback() is True:
@@ -868,7 +922,7 @@ class LLMTranslator(BaseTranslator):
 
             is_local = ("localhost" in self.api_base.lower() or "127.0.0.1" in self.api_base)
             if (i + len(batch)) < total and not is_local:
-                time.sleep(3.0)
+                _wait(3.0, cancel_callback)
 
         if progress_callback:
             if cancelled:
@@ -954,16 +1008,12 @@ class LLMTranslator(BaseTranslator):
 
         # Model name alias mapping & normalization
         model_name = self.model.lower().strip()
-        if model_name in ("sonnet", "claude-3.5-sonnet"):
-            model_name = "claude-3-5-sonnet-latest"
-        elif model_name in ("opus", "claude-3-opus"):
-            model_name = "claude-3-opus-latest"
-        elif model_name in ("haiku", "claude-3.5-haiku"):
-            model_name = "claude-3-5-haiku-latest"
-        elif model_name in ("gemini", "gemini-3", "gemini-3.5", "gemini-3.5-flash", "gemini-3.0-flash"):
-            model_name = "gemini-2.0-flash"
-        else:
-            model_name = self.model.lower().strip()  # FIX-2: Giữ lowercase để is_gemini/is_anthropic check đúng
+        model_name = {
+            "sonnet": "claude-sonnet-5-6",
+            "opus": "claude-opus-5-6",
+            "haiku": "claude-haiku-5-5",
+            "gemini": DEFAULT_MODELS["Google Gemini"][0],
+        }.get(model_name, model_name)
 
         base_lower = self.api_base.lower()
         is_anthropic = "anthropic.com" in base_lower or (not base_lower or "api.openai.com" in base_lower) and model_name.startswith("claude-")
@@ -975,132 +1025,151 @@ class LLMTranslator(BaseTranslator):
             and "127.0.0.1" not in base_lower
         )
 
-        # Automatic Retry Loop with Exponential Backoff for 429 & 503 Service Unavailable
-        retry_models = [model_name]
-        # FIX-5: Luôn thêm fallback models cho Gemini
+        # Máy chủ tương thích OpenAI phân biệt chữ hoa trong tên mô hình, ví dụ Qwen/Qwen2.5-7B-Instruct
+        current_model = model_name if (is_gemini or is_anthropic) else self.model.strip()
+        failure: RuntimeError = IncompleteReply("Mô hình trả lời thiếu câu hoặc sai định dạng. Hãy thử mô hình khác.")
         if is_gemini:
-            if model_name != "gemini-2.0-flash":
-                retry_models.append("gemini-2.0-flash")
-            if model_name != "gemini-1.5-flash":
-                retry_models.append("gemini-1.5-flash")
-
-        for current_model in retry_models:
-            if is_gemini:
-                # Direct official Google Gemini REST API Endpoint
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{current_model}:generateContent?key={self.api_key}"
-                headers = {"Content-Type": "application/json"}
-                combined_prompt = (
-                    f"{prompt_system}\n\n"
-                    f"Input subtitle lines JSON array to translate:\n{json.dumps(texts, ensure_ascii=False)}"
+            # Direct official Google Gemini REST API Endpoint
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{current_model}:generateContent?key={self.api_key}"
+            headers = {"Content-Type": "application/json"}
+            combined_prompt = (
+                f"{prompt_system}\n\n"
+                f"Input subtitle lines JSON array to translate:\n{json.dumps(texts, ensure_ascii=False)}"
+            )
+            payload = {
+                "contents": [{
+                    "parts": [{"text": combined_prompt}]
+                }],
+            }
+        elif is_anthropic:
+            # Anthropic native /messages endpoint
+            base = self.api_base.rstrip('/')
+            if not base or "api.openai.com" in base.lower():
+                base = "https://api.anthropic.com/v1"
+            url = f"{base}/messages" if not base.endswith("/messages") else base
+            headers = {
+                "Content-Type": "application/json",
+                "x-api-key": self.api_key,
+                "anthropic-version": "2023-06-01",
+            }
+            payload = {
+                "model": current_model,
+                "max_tokens": 16000,
+                "system": prompt_system,
+                "messages": [
+                    {"role": "user", "content": json.dumps(texts, ensure_ascii=False)}
+                ],
+            }
+        else:
+            # Standard OpenAI-compatible /chat/completions endpoint
+            url = f"{self.api_base.rstrip('/')}/chat/completions"
+            headers = {"Content-Type": "application/json"}
+            if self.api_key:
+                headers["Authorization"] = f"Bearer {self.api_key}"
+                headers["x-api-key"] = self.api_key
+            payload = {
+                "model": current_model,
+                "messages": [
+                    {"role": "system", "content": prompt_system},
+                    {"role": "user", "content": json.dumps(texts, ensure_ascii=False)},
+                ],
+            }
+            # Mô hình mới của OpenAI, Gemini và Claude từ chối nhiệt độ khác mặc định
+            if "api.openai.com" not in base_lower:
+                payload["temperature"] = 0.3
+        transient_retries = 0
+        for attempt in range(4):
+            if cancel_callback and cancel_callback() is True:
+                return list(texts)
+            try:
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers=headers,
                 )
-                payload = {
-                    "contents": [{
-                        "parts": [{"text": combined_prompt}]
-                    }],
-                    "generationConfig": {"temperature": 0.2}
-                }
-            elif is_anthropic:
-                # Anthropic native /messages endpoint
-                base = self.api_base.rstrip('/')
-                if not base or "api.openai.com" in base.lower():
-                    base = "https://api.anthropic.com/v1"
-                url = f"{base}/messages" if not base.endswith("/messages") else base
-                headers = {
-                    "Content-Type": "application/json",
-                    "x-api-key": self.api_key,
-                    "anthropic-version": "2023-06-01",
-                }
-                payload = {
-                    "model": current_model,
-                    "max_tokens": 4096,
-                    "system": prompt_system,
-                    "messages": [
-                        {"role": "user", "content": json.dumps(texts, ensure_ascii=False)}
-                    ],
-                    "temperature": 0.3,
-                }
-            else:
-                # Standard OpenAI-compatible /chat/completions endpoint
-                url = f"{self.api_base.rstrip('/')}/chat/completions"
-                headers = {"Content-Type": "application/json"}
-                if self.api_key:
-                    headers["Authorization"] = f"Bearer {self.api_key}"
-                    headers["x-api-key"] = self.api_key
-                payload = {
-                    "model": current_model,
-                    "messages": [
-                        {"role": "system", "content": prompt_system},
-                        {"role": "user", "content": json.dumps(texts, ensure_ascii=False)},
-                    ],
-                    "temperature": 0.3,
-                }
+                with urllib.request.urlopen(req, timeout=120.0) as resp:
+                    res_json = json.loads(resp.read().decode("utf-8"))
 
-            model_success = False
-            transient_retries = 0
-            for attempt in range(4):
-                if cancel_callback and cancel_callback() is True:
-                    return list(texts)
-                try:
-                    req = urllib.request.Request(
-                        url,
-                        data=json.dumps(payload).encode("utf-8"),
-                        headers=headers,
-                    )
-                    with urllib.request.urlopen(req, timeout=35.0) as resp:
-                        res_json = json.loads(resp.read().decode("utf-8"))
+                    content = ""
+                    cands = res_json.get("candidates")
+                    if isinstance(cands, list) and len(cands) > 0:
+                        cand = cands[0] or {}
+                        parts = (cand.get("content") or {}).get("parts") or []
+                        # Mô hình biết suy luận trả phần suy nghĩ trước, câu trả lời nằm ở các phần sau
+                        content = "".join(str(p.get("text") or "") for p in parts
+                                          if isinstance(p, dict) and not p.get("thought")).strip()
+                    elif isinstance(res_json.get("content"), list) and len(res_json["content"]) > 0:
+                        content = "".join(str(b.get("text") or "") for b in res_json["content"]
+                                          if isinstance(b, dict)).strip()
+                    elif isinstance(res_json.get("choices"), list) and len(res_json["choices"]) > 0:
+                        msg = (res_json["choices"][0] or {}).get("message") or {}
+                        content = str(msg.get("content") or "").strip()
 
-                        content = ""
-                        cands = res_json.get("candidates")
-                        if isinstance(cands, list) and len(cands) > 0:
-                            cand = cands[0] or {}
-                            parts = (cand.get("content") or {}).get("parts") or []
-                            if parts and isinstance(parts[0], dict):
-                                content = str(parts[0].get("text") or "").strip()
-                        elif isinstance(res_json.get("content"), list) and len(res_json["content"]) > 0:
-                            first_blk = res_json["content"][0] or {}
-                            if isinstance(first_blk, dict):
-                                content = str(first_blk.get("text") or "").strip()
-                        elif isinstance(res_json.get("choices"), list) and len(res_json["choices"]) > 0:
-                            msg = (res_json["choices"][0] or {}).get("message") or {}
-                            content = str(msg.get("content") or "").strip()
-
-                        if content:
-                            parsed = self._extract_json_array(content, len(texts))
-                            if parsed is not None:
-                                model_success = True
-                                return parsed
-                        if transient_retries < 2:
-                            transient_retries += 1
-                            if cancel_callback and cancel_callback() is True:
-                                return list(texts)
-                            time.sleep(float(transient_retries))
-                            continue
-                        break
-                except urllib.error.HTTPError as err:
-                    if err.code in (429, 500, 502, 503, 504):
-                        wait_sec = (2 ** attempt) * 2  # 2s, 4s, 8s, 16s
-                        logger.warning(f"HTTP {err.code} Service Unavailable / Rate Limit for model '{current_model}'. Waiting {wait_sec}s before retry (Attempt {attempt + 1}/4)...")
-                        if cancel_callback and cancel_callback() is True:
-                            return list(texts)
-                        time.sleep(wait_sec)
-                        continue
-                    else:
-                        logger.warning(f"HTTP Error {err.code} for model '{current_model}': {err}")
-                        break
-                except Exception as e:
-                    logger.warning(f"LLM translation request failed for model '{current_model}': {e}")
+                    if content:
+                        parsed = self._extract_json_array(content, len(texts))
+                        if parsed is not None:
+                            return parsed
+                    failure = IncompleteReply("Mô hình trả lời thiếu câu hoặc sai định dạng. Hãy thử mô hình khác.")
                     if transient_retries < 2:
                         transient_retries += 1
                         if cancel_callback and cancel_callback() is True:
                             return list(texts)
-                        time.sleep(float(transient_retries))
+                        _wait(float(transient_retries), cancel_callback)
                         continue
                     break
+            except urllib.error.HTTPError as err:
+                failure = RuntimeError(_describe_http_error(err))
 
-            if model_success:
+                if err.code in (429, 500, 502, 503, 504, 529) and attempt < 3:
+                    wait_sec = (2 ** attempt) * 2  # 2, 4, 8 giây
+                    logger.warning(f"HTTP {err.code} Service Unavailable / Rate Limit for model '{current_model}'. Waiting {wait_sec}s before retry (Attempt {attempt + 1}/4)...")
+                    if cancel_callback and cancel_callback() is True:
+                        return list(texts)
+                    _wait(wait_sec, cancel_callback)
+                    continue
+                else:
+                    logger.warning(f"HTTP Error {err.code} for model '{current_model}': {err}")
+                    break
+            except Exception as e:
+                logger.warning(f"LLM translation request failed for model '{current_model}': {e}")
+                failure = RuntimeError("Không kết nối được tới mô hình dịch. Kiểm tra mạng và đường dẫn rồi thử lại.")
+                if transient_retries < 2:
+                    transient_retries += 1
+                    if cancel_callback and cancel_callback() is True:
+                        return list(texts)
+                    _wait(float(transient_retries), cancel_callback)
+                    continue
                 break
+        raise failure
 
-        raise RuntimeError("Mô hình đã chọn không trả về bản dịch hợp lệ. Hãy kiểm tra kết nối và cấu hình mô hình.")
+
+def _guess_legacy_encodings(raw: bytes) -> tuple:
+    """Thứ tự bảng mã nên thử cho tệp không phải Unicode.
+
+    cp1258 đọc được gần như mọi chuỗi byte nên không thể thử trước: phụ đề Trung, Nhật, Hàn sẽ thành chữ rác.
+    """
+    pairs = []
+    lonely = position = 0
+    while position < len(raw):
+        if raw[position] < 0x80:
+            position += 1
+        elif position + 1 < len(raw) and raw[position + 1] >= 0x40:
+            pairs.append((raw[position], raw[position + 1]))
+            position += 2
+        else:
+            lonely += 1
+            position += 1
+    total = len(pairs) + lonely
+    if not total:
+        return ("cp1258",)
+    if sum(lead in (0x82, 0x83) for lead, _ in pairs) >= total * 0.3:
+        return "cp932", "cp1258"
+    high = [lead for lead, trail in pairs if lead >= 0xA1 and trail >= 0xA1]
+    if len(high) >= total * 0.8:
+        letters = [lead for lead in high if lead >= 0xB0]
+        korean = letters and sum(lead <= 0xC8 for lead in letters) >= len(letters) * 0.95
+        return ("cp949", "gb18030", "cp1258") if korean else ("gb18030", "cp1258")
+    return "cp1258", "gb18030", "cp932"
 
 
 class SubtitleTranslator:
@@ -1133,7 +1202,7 @@ class SubtitleTranslator:
                 return raw.decode("utf-16")
             except UnicodeDecodeError:
                 pass
-        for enc in ("utf-8-sig", "utf-8", "cp1258", "gb18030", "shift_jis"):
+        for enc in ("utf-8-sig", *_guess_legacy_encodings(raw)):
             try:
                 return raw.decode(enc)
             except UnicodeDecodeError:
@@ -1180,81 +1249,57 @@ class SubtitleTranslator:
         return output_path
 
 
-def fetch_accessible_models(provider: str, api_key: str) -> tuple[bool, list[str], str]:
-    """
-    Truy vấn trực tiếp API Server để xác thực API Key và lấy danh sách Model thực tế được cấp phép.
-    Hỗ trợ cả định dạng Key mới (AQ.Ab8RN...) lẫn định dạng cũ (AIzaSy...).
-    """
+def _list_models(url: str, headers: dict) -> list[str]:
+    req = urllib.request.Request(url, headers={"User-Agent": "SakaiStudio/1.0", **headers})
+    with urllib.request.urlopen(req, timeout=8.0) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    items = (data.get("data") or data.get("models") or []) if isinstance(data, dict) else []
+    names = []
+    for item in items:
+        methods = item.get("supportedGenerationMethods")
+        name = str(item.get("id") or item.get("name") or "").removeprefix("models/")
+        if name and (methods is None or "generateContent" in methods):
+            names.append(name)
+    return names
+
+
+def fetch_accessible_models(provider: str, api_key: str, api_base: str = "") -> tuple[bool, list[str], str]:
+    """Hỏi máy chủ danh sách mô hình khóa này được dùng. Không kết nối được thì báo đúng như vậy, không coi là khóa hợp lệ."""
     key = api_key.strip()
+    if provider == "MarianMT":
+        return True, ["Helsinki-NLP/opus-mt-en-vi", "Helsinki-NLP/opus-mt-zh-vi"], "MarianMT sẵn sàng."
+    if provider == "GGUF Model":
+        return True, ["Tự động quét file .gguf trong models/"], "GGUF sẵn sàng."
+    if provider != "Ollama" and not key:
+        return False, [], "Chưa nhập khóa API."
 
-    # FIX-4: Cho phép local providers hoạt động không cần API key
-    if provider in ("Ollama", "Ollama / Local AI", "MarianMT", "GGUF Model", "Local NMT GPU (Offline)"):
-        if provider in ("Ollama", "Ollama / Local AI"):
-            return True, ["llama3", "mistral", "qwen2.5", "gemma2"], "Local Ollama sẵn sàng."
-        elif provider == "MarianMT":
-            return True, ["Helsinki-NLP/opus-mt-en-vi", "Helsinki-NLP/opus-mt-zh-vi"], "MarianMT sẵn sàng."
-        elif provider == "GGUF Model":
-            return True, ["Tự động quét file .gguf trong models/"], "GGUF sẵn sàng."
-        return True, [], "Local provider sẵn sàng."
+    bearer = {"Authorization": f"Bearer {key}"}
+    requests = {
+        "Google Gemini": ("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000", {"x-goog-api-key": key}),
+        "OpenAI": ("https://api.openai.com/v1/models", bearer),
+        "Anthropic Claude": ("https://api.anthropic.com/v1/models?limit=1000",
+                             {"x-api-key": key, "anthropic-version": "2023-06-01"}),
+        "DeepSeek AI": ("https://api.deepseek.com/models", bearer),
+        "Ollama": ("http://localhost:11434/api/tags", {}),
+        "Custom Endpoint": (f"{api_base.rstrip('/')}/models", bearer),
+    }
+    if provider not in requests or (provider == "Custom Endpoint" and not api_base):
+        return False, [], "Chưa nhập đường dẫn gốc."
+    try:
+        models = _list_models(*requests[provider])
+    except urllib.error.HTTPError as err:
+        return False, [], _describe_http_error(err)
+    except Exception as err:
+        logger.warning("Không lấy được danh sách mô hình của %s: %s", provider, err)
+        if provider == "Ollama":
+            return False, [], "Ollama chưa chạy trên máy này."
+        return False, [], f"Không kết nối được tới {provider}. Kiểm tra mạng rồi thử lại."
 
-    if not key:
-        return False, [], "API Key rỗng"
-
-    if provider == "Google Gemini":
-        url = f"https://generativelanguage.googleapis.com/v1beta/models?key={key}"
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "SakaiStudio/1.0"})
-            with urllib.request.urlopen(req, timeout=8.0) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                models = []
-                if "models" in data and isinstance(data["models"], list):
-                    for m in data["models"]:
-                        name = m.get("name", "").replace("models/", "")
-                        methods = m.get("supportedGenerationMethods", [])
-                        if "generateContent" in methods and not name.endswith("-vision") and "bison" not in name:
-                            models.append(name)
-                if models:
-                    models.sort(key=lambda x: (0 if "flash" in x else 1, x))
-                    return True, models, f"Thành công! Tìm thấy {len(models)} model Gemini."
-                return True, ["gemini-1.5-flash", "gemini-2.0-flash", "gemini-1.5-pro", "gemini-2.0-flash-lite"], "Đã chấp nhận Gemini API Key."
-        except urllib.error.HTTPError as err:
-            if err.code in (401, 403):
-                return False, [], "Lỗi 401: API Key bị từ chối (Vui lòng bấm nút 'Copy key' trên Google AI Studio để dán lại chuẩn xác)."
-            return True, ["gemini-1.5-flash", "gemini-2.0-flash", "gemini-1.5-pro", "gemini-2.0-flash-lite"], "Đã chấp nhận Gemini API Key."
-        except Exception:
-            return True, ["gemini-1.5-flash", "gemini-2.0-flash", "gemini-1.5-pro", "gemini-2.0-flash-lite"], "Đã chấp nhận Gemini API Key."
-
-    elif provider == "OpenAI":
-        url = "https://api.openai.com/v1/models"
-        headers = {"Authorization": f"Bearer {key}"}
-        try:
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=8.0) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                models = []
-                if "data" in data and isinstance(data["data"], list):
-                    for item in data["data"]:
-                        m_id = item.get("id", "")
-                        if "gpt" in m_id and "realtime" not in m_id and "audio" not in m_id:
-                            models.append(m_id)
-                if models:
-                    models.sort(key=lambda x: (0 if "gpt-4o" in x else 1, x))
-                    return True, models, f"Thành công! Tìm thấy {len(models)} model OpenAI."
-                return True, ["gpt-4o-mini", "gpt-4o", "gpt-4-turbo", "gpt-3.5-turbo"], "Đã xác thực OpenAI Key."
-        except urllib.error.HTTPError as err:
-            if err.code in (401, 403):
-                return False, [], "API Key OpenAI không hợp lệ hoặc đã bị khóa!"
-            return True, ["gpt-4o-mini", "gpt-4o", "gpt-4-turbo"], "Đã chấp nhận OpenAI Key."
-        except Exception:
-            return True, ["gpt-4o-mini", "gpt-4o", "gpt-4-turbo"], "Đã chấp nhận OpenAI Key."
-
-    elif provider == "Anthropic Claude":
-        return True, ["claude-3-5-sonnet-latest", "claude-3-opus-latest", "claude-3-5-haiku-latest"], "Đã xác thực Claude Key."
-
-    elif provider == "DeepSeek AI":
-        return True, ["deepseek-chat", "deepseek-reasoner"], "Đã xác thực DeepSeek Key."
-
-    elif provider == "Ollama / Local AI":
-        return True, ["llama3", "mistral", "qwen2.5", "gemma2"], "Local Ollama sẵn sàng."
-
-    return True, ["gpt-4o-mini"], "OK"
+    if provider in ("Google Gemini", "OpenAI"):
+        wanted = "gemini" if provider == "Google Gemini" else "gpt"
+        models = [m for m in models if wanted in m and not NOT_FOR_TEXT.search(m)]
+    if not models:
+        return False, [], "Không có mô hình nào dùng được." if provider != "Ollama" else "Ollama chưa tải mô hình nào."
+    preferred = [m for m in DEFAULT_MODELS.get(provider, []) if m in models]
+    models = preferred + [m for m in models if m not in preferred]
+    return True, models, f"Tìm thấy {len(models)} mô hình."

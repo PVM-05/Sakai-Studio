@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QTableWidgetItem,
     QHeaderView, QAbstractItemView
 )
-from PySide6.QtCore import Qt, Signal, Slot, QSaveFile, QIODevice
+from PySide6.QtCore import Qt, Signal, Slot, QSaveFile, QIODevice, QTimer
 from qfluentwidgets import (
     CardWidget, PushButton, ComboBox, EditableComboBox, TableWidget, TitleLabel,
     BodyLabel, InfoBar, FluentIcon, ProgressBar, PrimaryPushButton, LineEdit,
@@ -21,9 +21,10 @@ from qfluentwidgets import (
 )
 
 from src.ai_engines.translator import SubtitleTranslator, parse_srt, blocks_to_srt, SubtitleBlock, fetch_accessible_models
-from src.ai_engines.translator import blocks_to_bilingual_srt
+from src.ai_engines.translator import DEFAULT_MODELS, blocks_to_bilingual_srt
 from src.desktop.ui.component import workflow
 from src.desktop.ui.component.design import PAGE_MARGINS, PAGE_SPACING, ActionBar, Field, PageHeader, caption
+from src.core.tools import translation_draft
 from src.core.tools.app_data import data_file, read_json, write_json
 from src.core.tools.folder_memory import FolderMemoryDialog
 from src.core.tools.secret_store import protect, unprotect
@@ -88,28 +89,28 @@ PROVIDERS_INFO = {
     "Google Gemini": {
         "label": "Google Gemini",
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
-        "models": ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash-lite"],
+        "models": DEFAULT_MODELS["Google Gemini"],
         "key_prefix": ["AIzaSy", "AQ.Ab8RN"],
         "is_local": False,
     },
     "OpenAI": {
         "label": "OpenAI",
         "base_url": "https://api.openai.com/v1",
-        "models": ["gpt-4o-mini", "gpt-4o", "gpt-4-turbo", "o3-mini", "gpt-3.5-turbo"],
+        "models": DEFAULT_MODELS["OpenAI"],
         "key_prefix": ["sk-proj-", "sk-admin-"],
         "is_local": False,
     },
     "Anthropic Claude": {
         "label": "Anthropic Claude",
         "base_url": "https://api.anthropic.com/v1",
-        "models": ["claude-3-5-sonnet-latest", "claude-3-5-haiku-latest", "claude-3-opus-latest"],
+        "models": DEFAULT_MODELS["Anthropic Claude"],
         "key_prefix": ["sk-ant-"],
         "is_local": False,
     },
     "DeepSeek AI": {
         "label": "DeepSeek AI",
         "base_url": "https://api.deepseek.com/v1",
-        "models": ["deepseek-chat", "deepseek-reasoner"],
+        "models": DEFAULT_MODELS["DeepSeek AI"],
         "key_prefix": ["deepseek", "ds-"],
         "is_local": False,
     },
@@ -131,14 +132,14 @@ PROVIDERS_INFO = {
     "Ollama": {
         "label": "Ollama",
         "base_url": "http://localhost:11434/v1",
-        "models": ["qwen2.5:7b", "qwen2.5:14b", "llama3.1:8b", "phi4", "gemma2:9b", "mistral"],
+        "models": [],
         "key_prefix": [],
         "is_local": True,
     },
     "Custom Endpoint": {
         "label": "Custom Endpoint",
         "base_url": "https://api.openai.com/v1",
-        "models": ["gpt-4o-mini", "claude-3-5-sonnet-latest", "deepseek-chat"],
+        "models": [],
         "key_prefix": [],
         "is_local": False,
     },
@@ -167,6 +168,12 @@ class TranslationInterface(QWidget):
         self._is_updating_provider = False
         self._is_loading_config = False
         self._pending_saved_model_name = ""
+        self._model_provider = ""  # Nhà cung cấp của danh sách mô hình đang hiện
+        self._chosen_models: dict[str, str] = {}  # Mô hình đã chọn của từng nhà cung cấp
+        self._draft_timer = QTimer(self)
+        self._draft_timer.setSingleShot(True)
+        self._draft_timer.setInterval(1500)
+        self._draft_timer.timeout.connect(self.save_draft)
         self._model_fetch_req_id: int = 0
         self.api_key_verified: bool = False
 
@@ -460,8 +467,25 @@ class TranslationInterface(QWidget):
 
         return "Google Gemini"
 
+    def _provider_name(self) -> str:
+        keys = list(PROVIDERS_INFO)
+        index = self.provider_combo.currentIndex()
+        return keys[index] if 0 <= index < len(keys) else ""
+
+    def _remember_model(self):
+        """Ghi nhớ mô hình đang chọn trước khi danh sách bị nạp lại."""
+        name = self.model_combo.currentText().strip()
+        if name and self._model_provider:
+            self._chosen_models[self._model_provider] = name
+
+    def _wanted_model(self) -> str:
+        return self._pending_saved_model_name or self._chosen_models.get(self._provider_name(), "")
+
     def _start_async_fetch_models(self, provider_name: str, key: str, show_toast: bool = False):
         """Nạp danh sách mô hình bất đồng bộ trên luồng nền có gắn mã yêu cầu để chống ghi đè kết quả cũ."""
+        self._remember_model()
+        self._model_provider = provider_name
+        api_base = self.custom_base_url_edit.text().strip()
         self._model_fetch_req_id += 1
         req_id = self._model_fetch_req_id
         self._pending_toast_provider = provider_name if show_toast else ""
@@ -471,7 +495,7 @@ class TranslationInterface(QWidget):
 
         def _fetch_worker():
             try:
-                ok, models, msg = fetch_accessible_models(provider_name, key)
+                ok, models, msg = fetch_accessible_models(provider_name, key, api_base)
                 try:
                     from shiboken6 import isValid
                     if not isValid(self):
@@ -527,7 +551,12 @@ class TranslationInterface(QWidget):
         if 0 <= index < len(provider_keys):
             p_key = provider_keys[index]
             info = PROVIDERS_INFO[p_key]
+            self._remember_model()
+            if self._model_provider and self._model_provider != p_key and not self._is_loading_config:
+                self._pending_saved_model_name = ""
+            self._model_provider = p_key
             self._is_updating_provider = True
+            self._model_fetch_req_id += 1  # Bỏ kết quả của nhà cung cấp trước còn đang về
             self.model_combo.clear()
             is_custom_ep = (p_key == "Custom Endpoint")
             if hasattr(self, "custom_base_url_label"):
@@ -545,13 +574,17 @@ class TranslationInterface(QWidget):
                     self.model_combo.addItems([p.name for p in ggufs])
                 else:
                     self.model_combo.addItem("Tự động tải Qwen2.5 GGUF khi bắt đầu Dịch")
-                self.model_combo.setCurrentIndex(0)
+                self._select_wanted_model()
+            elif p_key == "Ollama":
+                self.api_key_label.setVisible(False)
+                self.key_box_widget.setVisible(False)
+                self._start_async_fetch_models(p_key, "")
             elif info.get("is_local"):
                 self.api_key_label.setVisible(False)
                 self.key_box_widget.setVisible(False)
                 self.model_combo.setEnabled(True)
                 self.model_combo.addItems(info["models"])
-                self.model_combo.setCurrentIndex(0)
+                self._select_wanted_model()
             else:
                 self.api_key_label.setVisible(True)
                 self.key_box_widget.setVisible(True)
@@ -566,6 +599,10 @@ class TranslationInterface(QWidget):
 
             self._is_updating_provider = False
             self._save_api_config()
+
+    def _select_wanted_model(self):
+        index = self.model_combo.findText(self._wanted_model())
+        self.model_combo.setCurrentIndex(max(0, index))
 
     @Slot(int, str, bool, list, str)
     def _on_fetch_models_done(self, req_id: int, provider_name: str, ok: bool, models: list, msg: str):
@@ -585,11 +622,12 @@ class TranslationInterface(QWidget):
             self.model_combo.setEnabled(True)
             self.model_combo.blockSignals(True)
             self.model_combo.addItems(models)
-            pending_model = getattr(self, "_pending_saved_model_name", "")
-            if pending_model and pending_model in models:
-                self.model_combo.setCurrentText(pending_model)
-            else:
-                self.model_combo.setCurrentIndex(0)
+            wanted = self._wanted_model()
+            self._select_wanted_model()
+            if wanted and wanted not in models:
+                InfoBar.warning("Mô hình đã chọn không còn", f"{wanted} không có trong danh sách của {provider_name}. "
+                                f"Đã chuyển sang {models[0]}.", parent=self, duration=6000)
+            self._model_provider = provider_name
             self._pending_saved_model_name = ""
             self.model_combo.blockSignals(False)
             self._save_api_config(show_toast=False)
@@ -603,7 +641,12 @@ class TranslationInterface(QWidget):
         else:
             self.api_key_verified = False
             self.model_combo.setPlaceholderText(msg)
-            self.model_combo.setEnabled(False)
+            # Lỗi mạng nhất thời không được làm mất mô hình đã chọn
+            wanted = self._wanted_model()
+            if wanted:
+                self.model_combo.addItem(wanted)
+                self.model_combo.setCurrentIndex(0)
+            self.model_combo.setEnabled(bool(wanted))
             if toast_provider:
                 InfoBar.error("Xác thực thất bại", msg, parent=self, duration=4000)
         self._save_api_config()
@@ -640,7 +683,6 @@ class TranslationInterface(QWidget):
             if self.provider_combo.currentIndex() != idx:
                 self.provider_combo.setCurrentIndex(idx)
             else:
-                from PySide6.QtCore import QTimer
                 self._pending_debounce_fetch = (detected_provider, key)
                 if getattr(self, "_debounce_timer", None) is None:
                     self._debounce_timer = QTimer(self)
@@ -682,10 +724,13 @@ class TranslationInterface(QWidget):
                 return
 
             if self.has_unsaved_changes() and not workflow.ask(
-                    self, "Mở tệp khác?", "Bản dịch đang mở chưa được lưu và sẽ mất khi mở tệp khác.", "Bỏ và mở tệp"):
+                    self, "Mở tệp khác?", "Bản dịch đang mở chưa lưu ra tệp. Bản nháp được giữ lại, "
+                    "mở đúng phụ đề này là dịch tiếp.", "Mở tệp khác"):
                 return
-
+            self.save_draft()
             self._unsaved = False
+            restored = translation_draft.restore(blocks)
+            self._unsaved = bool(restored)
             self.subtitle_blocks = blocks
             self.current_srt_path = filepath
             self.current_video_path = video_path if video_path and os.path.isfile(video_path) else None
@@ -699,7 +744,7 @@ class TranslationInterface(QWidget):
             self.keep_existing.setChecked(True)
             self._populate_table(self.subtitle_blocks)
             self.progress_bar.setValue(0)
-            self.status_label.setText("Sẵn sàng.")
+            self.status_label.setText(f"Đã mở lại bản nháp có {restored} câu đã dịch." if restored else "Sẵn sàng.")
             InfoBar.success(
                 "Đã nạp tệp phụ đề",
                 f"Tệp {os.path.basename(filepath)} ({len(self.subtitle_blocks)} câu)",
@@ -790,6 +835,16 @@ class TranslationInterface(QWidget):
     def has_unsaved_changes(self):
         return self._unsaved and any(self._has_translation(block) for block in self.subtitle_blocks)
 
+    def save_draft(self):
+        self._draft_timer.stop()
+        if self.has_unsaved_changes():
+            translation_draft.save(self.subtitle_blocks)
+
+    def _schedule_draft(self):
+        # Không khởi động lại khi đang đếm, nếu không lúc dịch liên tục sẽ chẳng bao giờ ghi
+        if not self._draft_timer.isActive():
+            self._draft_timer.start()
+
     def _retranslate(self):
         if workflow.ask(self, "Dịch lại toàn bộ?", "Mọi câu đã dịch, kể cả câu sửa tay, sẽ được thay bằng bản mới.",
                         "Dịch lại"):
@@ -801,6 +856,7 @@ class TranslationInterface(QWidget):
             new_text = self.table.item(row, 3).text()
             self.subtitle_blocks[row].translated_text = new_text if new_text.strip() else ""
             self._unsaved = True
+            self._schedule_draft()
             self._filter_table(self.search_edit.text())
 
     def _start_translation(self):
@@ -831,7 +887,7 @@ class TranslationInterface(QWidget):
         p_info = PROVIDERS_INFO.get(p_key, {})
         is_local = p_info.get("is_local", False)
 
-        model_name = self.model_combo.currentText().strip() or "gemini-1.5-flash"
+        model_name = self.model_combo.currentText().strip() or self._wanted_model()
         if engine_type == "llm":
             if p_key in ("MarianMT", "Local NMT GPU Ngoại tuyến"):
                 engine_type = "local_nmt"
@@ -857,6 +913,12 @@ class TranslationInterface(QWidget):
 
         if engine_type == "llm" and not is_local and not api_key:
             InfoBar.warning("Cần khóa API", "Vui lòng nhập API Key để dùng mô hình AI Online!", parent=self, duration=3500)
+            self.api_config_card.setVisible(True)
+            return
+
+        if engine_type == "llm" and not model_name:
+            InfoBar.warning("Chưa chọn mô hình", self.model_combo.placeholderText() or "Hãy chọn mô hình dịch.",
+                            parent=self, duration=4000)
             self.api_config_card.setVisible(True)
             return
 
@@ -964,6 +1026,8 @@ class TranslationInterface(QWidget):
             return
         self.progress_bar.setValue(min(99, int(val * 100)))
         self.status_label.setText(msg)
+        self._unsaved = True
+        self._schedule_draft()
         self._update_table_live()
 
     @Slot(bool, str)
@@ -971,6 +1035,7 @@ class TranslationInterface(QWidget):
         stopped = self._is_stopped
         self._is_translating = self._is_paused = self._is_stopped = False
         self._unsaved = True
+        self.save_draft()
         self._sync_actions()
         self._update_table_live()
         for button in (self.pause_btn, self.stop_btn):
@@ -984,7 +1049,9 @@ class TranslationInterface(QWidget):
             self.status_label.setText("Đã dịch xong. Lưu bản dịch hoặc chuyển sang lồng tiếng.")
             self.keep_existing.setChecked(True)
         else:
-            self.status_label.setText("Lỗi khi dịch.")
+            done = sum(self._has_translation(b) for b in self.subtitle_blocks)
+            self.status_label.setText(f"Dừng vì lỗi. {done}/{len(self.subtitle_blocks)} câu đã dịch được giữ lại, bấm Bắt đầu dịch để dịch tiếp."
+                                      if done else "Lỗi khi dịch.")
             InfoBar.error("Lỗi dịch thuật", message, parent=self, duration=6000)
         if stopped or not success:
             self.keep_existing.setChecked(True)
@@ -1017,8 +1084,15 @@ class TranslationInterface(QWidget):
             if output.write(data) != len(data) or not output.commit():
                 raise OSError(output.errorString())
             self._unsaved = False
+            self._draft_timer.stop()
+            translation_draft.discard(self.subtitle_blocks)
             self.status_label.setText(f"Đã lưu {Path(filepath).name}.")
-            InfoBar.success("Đã lưu", Path(filepath).name, parent=self, duration=3000)
+            missing = sum(not self._has_translation(b) for b in self.subtitle_blocks)
+            if missing:
+                InfoBar.warning("Đã lưu, còn câu chưa dịch", f"{missing} câu trống được giữ nguyên lời gốc trong tệp.",
+                                parent=self, duration=5000)
+            else:
+                InfoBar.success("Đã lưu", Path(filepath).name, parent=self, duration=3000)
         except Exception as exc:
             InfoBar.error("Lỗi lưu tệp", str(exc), parent=self, duration=3500)
 
@@ -1027,6 +1101,10 @@ class TranslationInterface(QWidget):
             return
         if not self.subtitle_blocks:
             InfoBar.warning("Cảnh báo", "Chưa có dữ liệu phụ đề để chuyển sang lồng tiếng!", parent=self, duration=2500)
+            return
+        missing = sum(not self._has_translation(b) for b in self.subtitle_blocks)
+        if 0 < missing < len(self.subtitle_blocks) and not workflow.ask(
+                self, "Còn câu chưa dịch", f"{missing} câu trống sẽ được đọc bằng lời gốc.", "Vẫn chuyển"):
             return
         win = self.window()
         if hasattr(win, "open_in_omnivoice"):
@@ -1040,7 +1118,6 @@ class TranslationInterface(QWidget):
         """Giãn nhịp lưu cấu hình API để tránh mã hóa và ghi đĩa liên tục khi đang gõ."""
         if getattr(self, "_is_loading_config", False):
             return
-        from PySide6.QtCore import QTimer
         if not hasattr(self, "_save_cfg_timer") or self._save_cfg_timer is None:
             self._save_cfg_timer = QTimer(self)
             self._save_cfg_timer.setSingleShot(True)
@@ -1048,6 +1125,7 @@ class TranslationInterface(QWidget):
         self._save_cfg_timer.start(500)
 
     def closeEvent(self, event):
+        self.save_draft()
         self._is_stopped = True
         self._is_paused = False
         super().closeEvent(event)
@@ -1071,7 +1149,7 @@ class TranslationInterface(QWidget):
             else:
                 engine_type = "llm"
 
-            model_name = self.model_combo.currentText().strip() or getattr(self, "_pending_saved_model_name", "")
+            model_name = self.model_combo.currentText().strip() or self._wanted_model()
             src_label = self.src_lang_combo.currentText().strip()
             tgt_label = self.tgt_lang_combo.currentText().strip()
             if provider_name == "Custom Endpoint" and self.custom_base_url_edit.text().strip():
@@ -1132,6 +1210,7 @@ class TranslationInterface(QWidget):
                 self.api_key_verified = bool(data.get("api_key_verified", False))
                 saved_model = str(data.get("model_name", "") or "").strip()
                 self._pending_saved_model_name = saved_model
+                self._chosen_models[self._provider_name()] = saved_model
                 if "custom_prompt" in data and data["custom_prompt"]:
                     self.prompt_edit.setText(data["custom_prompt"])
                 if "base_url" in data and data["base_url"]:
