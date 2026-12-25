@@ -110,6 +110,12 @@ Nếu phụ đề của video không có vị trí cố định, ứng dụng x�
 
 Lệnh `python -m scripts.cham_diem_xoa_chu` vẽ mười kiểu chữ khó lên nền đã biết rồi đo hai số: phần nét chữ còn sót và phần nền bị xóa nhầm. Thêm `--nen` cùng một thư mục ảnh không có chữ để chấm trên nền thật, và `--anh` để lưu ảnh xem vùng xóa. Hãy chạy trước và sau khi sửa bước tách nét. Tệp `test/test_cham_diem_xoa_chu.py` báo lỗi khi điểm tụt quá giới hạn. Bộ này chỉ chấm vùng xóa, không chấm chất lượng nền được vẽ lại.
 
+## Bóng đổ và màu khi xuất
+
+Khi phụ đề có bóng đổ mềm, vùng xóa tự nới theo hướng có bóng, tối đa khoảng một phần năm chiều cao chữ. Bóng được nhận ra nhờ đậm nhất sát chữ rồi nhạt dần dọc cả dòng. Viền tối đều của biển hiệu không bị nới theo.
+
+Bước xuất làm tròn màu chính xác để cảnh tối không ngả xanh, và ghi lại nhãn màu BT.709 khi video gốc có nhãn này.
+
 ## Đọc chữ bằng GPU
 
 Phần đọc chữ dùng PP-OCRv6 qua `src/ai_engines/text_reader.py` và luôn ưu tiên GPU. Phần trống được hỏi thẳng trình điều khiển card, vì trên Windows torch không thấy bộ nhớ mà chương trình khác đang giữ. Khi card còn dưới 1500 MB trống hoặc báo hết bộ nhớ, ứng dụng tạm đọc bằng CPU với bản nhỏ, rồi thử lại GPU sau 20 giây. Trước mỗi lượt vẽ nền, bộ đọc trả lại bộ nhớ đồ họa cho ProPainter. Vẽ nền và lồng tiếng chỉ được dùng phần còn trống. Nếu thiếu, vẽ nền giảm kích thước trước rồi mới chuyển sang CPU.

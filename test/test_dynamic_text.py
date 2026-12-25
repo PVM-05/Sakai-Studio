@@ -1024,3 +1024,30 @@ def test_mask_does_not_grow_without_a_shadow(monkeypatch):
     monkeypatch.setattr(dt,"_with_shadow",lambda crop,mask,line,others:mask)
     before,_ = dt.removal_mask(frame.shape,[track],0,frame)
     assert np.count_nonzero(hole) <= 1.02*np.count_nonzero(before)
+
+
+def test_export_keeps_the_colours_of_the_source(tmp_path,monkeypatch):
+    """The default conversion rounds every plane down, which shows as a green tint in dark scenes."""
+    import subprocess
+    from src.core import dynamic_text_video as jobs
+    from src.core.config import config
+    from src.core.tools.ffmpeg_cli import FFmpegCLI
+    monkeypatch.setattr(config.hardwareAcceleration,"value",False)
+    source,dest = tmp_path/"in.avi",tmp_path/"out.mp4"
+    rng = np.random.default_rng(3)
+    frame = cv2.resize(rng.integers(20,130,(6,10,3),np.uint8),(320,180),interpolation=cv2.INTER_CUBIC)
+    out = cv2.VideoWriter(str(source),cv2.VideoWriter_fourcc(*"FFV1"),25,(320,180))
+    for _ in range(12):
+        out.write(frame)
+    out.release()
+    track = dt.Track("",{0:np.float32([[10,10],[40,10],[40,30],[10,30]])},action="erase")
+    jobs.export(source,dest,[track],False,Event(),lambda *_: None)
+
+    def planes(path):
+        raw = subprocess.run([FFmpegCLI.instance().ffmpeg_path,"-v","error","-i",str(path),"-frames:v","1",
+                              "-f","rawvideo","-pix_fmt","yuv420p","-"],capture_output=True,check=True).stdout
+        image = np.frombuffer(raw,np.uint8).reshape(270,320).astype(float)
+        return image[60:180],image[180:225],image[225:]
+
+    shift = [abs((b-a).mean()) for a,b in zip(planes(source),planes(dest))]
+    assert shift[0] <= 1.25 and max(shift[1:]) <= .2, shift

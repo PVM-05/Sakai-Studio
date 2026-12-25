@@ -199,10 +199,11 @@ def _rescue():
 def _media_options(cli, source, fps):
     rate = str(fps)
     audio = ["-c:a", "aac", "-b:a", "192k"]
+    colour = []
     if cli.ffprobe_path:
         try:
             probe = subprocess.run([cli.ffprobe_path, "-v","error","-show_entries",
-                                    "stream=codec_type,codec_name,r_frame_rate","-of","json",str(source)],
+                                    "stream=codec_type,codec_name,r_frame_rate,color_space","-of","json",str(source)],
                                    capture_output=True,timeout=10,check=True,
                                    creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
             streams = json.loads(probe.stdout)["streams"]
@@ -211,13 +212,17 @@ def _media_options(cli, source, fps):
                 audio = ["-c:a","copy"]
             for s in streams:
                 if s.get("codec_type")=="video":
+                    if s.get("color_space")=="bt709":
+                        # Frames go to BGR and back with the same matrix, so the label of the source still holds.
+                        colour = ["-bsf:v","h264_metadata=colour_primaries=1:transfer_characteristics=1:"
+                                  "matrix_coefficients=1:video_full_range_flag=0"]
                     exact = Fraction(s["r_frame_rate"])
                     if abs(float(exact)-fps)<0.0001:
                         rate = str(exact)
                     break
         except (OSError,subprocess.SubprocessError,KeyError,ValueError,ZeroDivisionError):
             pass
-    return rate,audio
+    return rate,audio+colour
 
 
 def _encoder(quick):
@@ -260,7 +265,9 @@ def export(source, destination, tracks, use_lama, stop, progress, *, batches=Non
                "-f", "rawvideo", "-pixel_format", "bgr24", "-video_size", f"{w}x{h}",
                "-framerate", rate, "-i", "pipe:0", "-i", str(source),
                "-map", "0:v:0", "-map", "1:a?", *_encoder(use_lama in ("compact","overlay")),
-               "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p",
+               # The default conversion rounds down, which darkens every frame and tints it green.
+               "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=flags=bicubic+accurate_rnd+full_chroma_int+full_chroma_inp",
+               "-pix_fmt", "yuv420p",
                *audio, "-movflags", "+faststart", str(target)]
         with (video(source) as cap, model(use_lama) as engine, refiner(careful and use_lama!="overlay") as refine,
               tempfile.TemporaryFile() as errors):
