@@ -16,7 +16,7 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, CheckBox, Combo
                             InfoBar, LineEdit, MessageBox, ProgressBar, PushButton,
                             Slider, TableWidget, TransparentPushButton)
 
-from src.ai_engines import text_strokes
+from src.ai_engines import sharpen, text_strokes
 from src.core import dynamic_text as dt, dynamic_text_auto as auto
 from src.core import dynamic_text_video as jobs
 from src.core.tools.folder_memory import FolderMemoryDialog
@@ -320,6 +320,11 @@ class DynamicTextInterface(QWidget):
         self.careful.setToolTip(self.no_careful or "Dùng thêm mô hình tách nét chữ để giữ ngôi sao, hình vẽ và viền biển hiệu nằm sát chữ. "
                                 "Xuất lâu hơn và cần GPU NVIDIA.")
         fine.addWidget(self.careful)
+        self.sharp = CheckBox("Làm nét bằng AI",self)
+        self.no_sharp = sharpen.problem()
+        self.sharp.setToolTip(self.no_sharp or "Vẽ lại từng khung cho đường viền sạch và bớt vỡ khối, giữ nguyên kích thước video. "
+                              "Hợp với phim hoạt hình nén nhiều. Có thể làm mịn mất hạt và vân nhỏ. Xuất lâu hơn và cần GPU NVIDIA.")
+        fine.addWidget(self.sharp)
         b.addWidget(Fold("Tinh chỉnh", fine_tuning, self))
         self.note = CaptionLabel("", self)
         self.note.setWordWrap(True)
@@ -480,6 +485,8 @@ class DynamicTextInterface(QWidget):
         self.stabilize.setEnabled(loaded and overlay)
         self.careful.setVisible(not overlay)
         self.careful.setEnabled(loaded and not overlay and not self.no_careful)
+        self.sharp.setVisible(not overlay)
+        self.sharp.setEnabled(loaded and not overlay and not self.no_sharp)
         self.touchup.setVisible(overlay)
         self.touchup.setEnabled(bool(t))
         if overlay:
@@ -865,8 +872,8 @@ class DynamicTextInterface(QWidget):
             return
         self._seek()
         raw, tracks, index, lama = self.raw, self._goal_tracks(), self.index, self._model()
-        careful = self._careful()
-        self._run("preview", lambda stop, report: jobs.preview(raw,tracks,index,lama,stop,careful))
+        careful,sharp = self._careful(),self._sharp()
+        self._run("preview", lambda stop, report: jobs.preview(raw,tracks,index,lama,stop,careful,sharp))
 
     def _scope(self):
         return list(SCOPES)[self.scope.currentIndex()]
@@ -926,24 +933,27 @@ class DynamicTextInterface(QWidget):
     def _careful(self):
         return self.careful.isChecked() and not self.no_careful and self._model()!="overlay"
 
+    def _sharp(self):
+        return self.sharp.isChecked() and not self.no_sharp and self._model()!="overlay"
+
     def start(self, destination, config=None):
         """Xử lý trọn video hiện tại và ghi ra tệp đích, dùng danh sách chữ nếu đã có."""
         path,tracks = self.path,self.processing_tracks()
         overlay,protect,quality = self._model()=="overlay",self.corner.isChecked(),self._model()
-        scope,careful = self._scope(),self._careful()
+        scope,careful,sharp = self._scope(),self._careful(),self._sharp()
         if self.translating:
             self.auto_draft = draft = auto.draft_path(destination)
             stabilize = overlay and self.stabilize.isChecked()
             self._run("localize",lambda stop,report:auto.localize(path,destination,tracks,config or {},stop,report,
-                      draft=draft,protect_corner=protect,overlay=overlay,stabilize=stabilize,quality=quality,scope=scope,careful=careful))
+                      draft=draft,protect_corner=protect,overlay=overlay,stabilize=stabilize,quality=quality,scope=scope,careful=careful,sharp=sharp))
         elif self.tracks:
             # Danh sách đã được xem lại: chỉ xóa đúng những dòng đó, không chèn bản dịch.
             erased = self._goal_tracks()
-            self._run("export",lambda stop,report:jobs.export(path,destination,erased,quality,stop,report,careful=careful))
+            self._run("export",lambda stop,report:jobs.export(path,destination,erased,quality,stop,report,careful=careful,sharp=sharp))
         else:
             self.auto_draft = draft = auto.draft_path(destination)
             self._run("auto",lambda stop,report:auto.run(path,destination,tracks,stop,report,
-                                                         protect_corner=protect,draft=draft,quality=quality,scope=scope,careful=careful))
+                                                         protect_corner=protect,draft=draft,quality=quality,scope=scope,careful=careful,sharp=sharp))
 
     def _run(self, task, worker):
         if self.stop is not None:

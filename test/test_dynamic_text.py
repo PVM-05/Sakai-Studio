@@ -290,8 +290,8 @@ def test_auto_ui_runs_without_manual_scan(monkeypatch,tmp_path):
     dest = tmp_path/"out.mp4"
     monkeypatch.setattr(ui.torch.cuda,"is_available",lambda:False)
     expected = "compact"
-    def run(path,output,tracks,stop,report,*,protect_corner,draft,quality,scope,careful):
-        assert quality==expected and careful is False
+    def run(path,output,tracks,stop,report,*,protect_corner,draft,quality,scope,careful,sharp):
+        assert quality==expected and careful is False and sharp is False
         assert not tracks and protect_corner and draft.parent==tmp_path
         return output,str(draft),[dt.Track("中国",{0:box()},action="erase")]
     monkeypatch.setattr(ui.auto,"run",run)
@@ -370,7 +370,7 @@ def test_localize_translates_missing_only_and_preserves_input(tmp_path,monkeypat
     def translate(texts,*args):
         assert texts==["中国"]
         return {"中国":"Trung Quốc"}
-    def export(src,path,rows,mode,*args,stabilize=False,careful=False):
+    def export(src,path,rows,mode,*args,stabilize=False,careful=False,sharp=False):
         assert mode=="overlay"
         assert [t.action for t in rows]==["replace","replace","keep","replace"]
         assert [t.vi for t in rows]==["Giá sốc","Trung Quốc","","Trung Quốc"]
@@ -889,22 +889,24 @@ def test_fine_print_that_ocr_cannot_read_steadily_is_kept():
         assert {t.action for t in steady}=={"erase"}
 
 
-def test_careful_option_reaches_every_job_and_is_off_by_default(monkeypatch,tmp_path):
+@pytest.mark.parametrize("name,module,place",[("careful","text_strokes",5),("sharp","sharpen",6)])
+def test_model_option_reaches_every_job_and_is_off_by_default(monkeypatch,tmp_path,name,module,place):
     from PySide6.QtWidgets import QApplication
     from src.desktop.ui import dynamic_text_interface as ui
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(ui.jobs,"read_frame",lambda *_:(scene(),10,10))
-    monkeypatch.setattr(ui.text_strokes,"problem",lambda:"")
+    monkeypatch.setattr(getattr(ui,module),"problem",lambda:"")
     seen = []
-    monkeypatch.setattr(ui.jobs,"export",lambda *a,**k:seen.append(k["careful"]))
-    monkeypatch.setattr(ui.auto,"run",lambda *a,**k:seen.append(k["careful"]))
-    monkeypatch.setattr(ui.auto,"localize",lambda *a,**k:seen.append(k["careful"]))
-    monkeypatch.setattr(ui.jobs,"preview",lambda *a:seen.append(a[-1]))
+    monkeypatch.setattr(ui.jobs,"export",lambda *a,**k:seen.append(k[name]))
+    monkeypatch.setattr(ui.auto,"run",lambda *a,**k:seen.append(k[name]))
+    monkeypatch.setattr(ui.auto,"localize",lambda *a,**k:seen.append(k[name]))
+    monkeypatch.setattr(ui.jobs,"preview",lambda *a:seen.append(a[place]))
     w = ui.DynamicTextInterface()
+    option,chosen = getattr(w,name),getattr(w,"_"+name)
     try:
-        assert not w.careful.isChecked()
+        assert not option.isChecked()
         w.load_video("test.mp4")
-        assert w.careful.isEnabled()
+        assert option.isEnabled()
         monkeypatch.setattr(w,"_run",lambda task,worker:worker(Event(),lambda *_:None))
 
         def every_job():
@@ -915,14 +917,14 @@ def test_careful_option_reaches_every_job_and_is_off_by_default(monkeypatch,tmp_
             w._preview()
         every_job()
         assert seen==[False]*4
-        w.careful.setChecked(True)
+        option.setChecked(True)
         every_job()
         assert seen[4:]==[True]*4
         w.mode.setCurrentIndex(ui.MODELS.index("overlay"))
-        assert not w._careful() and w.careful.isHidden()
-        w.no_careful = "Thiếu tệp"
+        assert not chosen() and option.isHidden()
+        setattr(w,"no_"+name,"Thiếu tệp")
         w.mode.setCurrentIndex(ui.MODELS.index("video"))
-        assert not w._careful() and not w.careful.isEnabled()
+        assert not chosen() and not option.isEnabled()
     finally:
         w.close()
         app.processEvents()

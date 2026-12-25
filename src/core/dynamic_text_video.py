@@ -9,11 +9,13 @@ from fractions import Fraction
 import subprocess
 import tempfile
 from contextlib import contextmanager
+from copy import copy
 from pathlib import Path
 
 import cv2
 import numpy as np
 
+from src.ai_engines.sharpen import sharpener
 from src.ai_engines.text_strokes import refiner
 from src.core import dynamic_text as dt
 from src.core.tools.moving_background import FramePainter, MovingBackground, VideoPainter
@@ -151,10 +153,17 @@ def model(use_lama):
             torch.cuda.empty_cache()
 
 
-def preview(frame, tracks, index, use_lama, stop, careful=False):
+def preview(frame, tracks, index, use_lama, stop, careful=False, sharp=False):
     dt.check_stop(stop)
     # Mô hình video cần nhiều khung liền nhau. Xem một khung dùng LaMa để có kết quả nhanh.
-    with model("compact" if use_lama=="video" else use_lama) as engine, refiner(careful and use_lama!="overlay") as refine:
+    overlay = use_lama=="overlay"
+    with (model("compact" if use_lama=="video" else use_lama) as engine, refiner(careful and not overlay) as refine,
+          sharpener(sharp and not overlay) as redraw):
+        if redraw:
+            erased = [copy(t) for t in tracks]
+            for t in erased:
+                t.action = "erase" if t.action=="replace" else t.action
+            return dt.compose(frame,redraw(dt.render(frame,erased,index,engine,refine=refine)),tracks,index)
         return dt.render(frame, tracks, index, engine,overlay_only=use_lama=="overlay",refine=refine)
 
 
@@ -235,10 +244,11 @@ def _encoder(quick):
     return ["-c:v","libx264","-preset","veryfast" if quick else "fast","-crf","17"]
 
 
-def export(source, destination, tracks, use_lama, stop, progress, *, batches=None, stabilize=False, careful=False):
+def export(source, destination, tracks, use_lama, stop, progress, *, batches=None, stabilize=False, careful=False, sharp=False):
     """Optional chronological (exclusive end, tracks) batches support long scans in progress.
 
     `careful` narrows the mask with the stroke model, which shares the graphics memory with the painter.
+    `sharp` redraws every restored frame before the translations go on top, so the new text stays as drawn.
     """
     from src.core.tools.ffmpeg_cli import FFmpegCLI
     from src.core.tools.process_manager import ProcessManager
@@ -270,7 +280,7 @@ def export(source, destination, tracks, use_lama, stop, progress, *, batches=Non
                "-pix_fmt", "yuv420p",
                *audio, "-movflags", "+faststart", str(target)]
         with (video(source) as cap, model(use_lama) as engine, refiner(careful and use_lama!="overlay") as refine,
-              tempfile.TemporaryFile() as errors):
+              sharpener(sharp and use_lama!="overlay") as redraw, tempfile.TemporaryFile() as errors):
             dt.check_stop(stop)
             proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors,
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -287,6 +297,10 @@ def export(source, destination, tracks, use_lama, stop, progress, *, batches=Non
                 painter = (VideoPainter(_roomy(engine.inpaint,refine),stop=halt,rescue=_rescue()) if use_lama=="video" else
                            FramePainter(lambda image,hole:dt.fill_region(image,hole,engine),history))
                 background = MovingBackground(painter,stop=halt)
+
+                def finish(clean, source_frame, drawn, k):
+                    dt.check_stop(stop)
+                    write(dt.compose(source_frame,redraw(clean) if redraw else clean,drawn,k))
 
                 def write(processed):
                     nonlocal written
@@ -324,9 +338,9 @@ def export(source, destination, tracks, use_lama, stop, progress, *, batches=Non
                     for (k,source_frame,drawn),clean in background.push(
                             frame,hole,blocked,(i,frame,list(current)),
                             [t.quad(i) for t in current if t.action!="protect"]):
-                        write(dt.compose(source_frame,clean,drawn,k))
+                        finish(clean,source_frame,drawn,k)
                 for (k,source_frame,drawn),clean in background.flush():
-                    write(dt.compose(source_frame,clean,drawn,k))
+                    finish(clean,source_frame,drawn,k)
                 proc.stdin.close()
                 while proc.poll() is None:
                     dt.check_stop(stop)

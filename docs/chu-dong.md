@@ -100,6 +100,14 @@ Mỗi dòng chữ cần thêm khoảng nửa giây. Dòng đứng yên hoặc tr
 
 Mục này cần GPU NVIDIA và tệp `src/ai_engines/models/hi-sam/tach-net.safetensors` nặng 203 MB. Tệp không nằm trong kho mã. Lệnh `python -m scripts.tao_mo_hinh_tach_net thu_muc` tạo tệp này từ hai tệp gốc, địa chỉ tải ghi ở đầu tệp lệnh. Mô hình rút gọn từ Hi-SAM, giấy phép Apache 2.0.
 
+## Làm nét bằng AI
+
+Mục này nằm trong phần Tinh chỉnh và mặc định tắt. Khi bật, mỗi khung được vẽ lại bằng mô hình Real-ESRGAN cho video hoạt hình sau khi đã xóa chữ. Đường viền sạch hơn và bớt vỡ khối, kích thước và màu của video giữ nguyên. Bản dịch được chèn sau bước này nên chữ mới không bị vẽ lại. Mô hình không lấy lại được chi tiết đã mất, và có thể làm mịn mất hạt hoặc vân nhỏ.
+
+Khung có cạnh ngắn từ 1000 điểm ảnh được thu nhỏ một nửa trước khi vẽ lại, vì video nén nhiều không còn chi tiết ở mức điểm ảnh. Khi thiếu bộ nhớ đồ họa, khung được chia thành dải, sau cùng mới chuyển sang CPU.
+
+Mục này cần GPU NVIDIA và tệp `src/ai_engines/models/real-esrgan/lam-net.safetensors` nặng 1,2 MB. Tệp không nằm trong kho mã. Lệnh `python -m scripts.tao_mo_hinh_lam_net tep_zip` tạo tệp này từ bản phát hành của tác giả, địa chỉ tải ghi ở đầu tệp lệnh.
+
 ## Tự tìm hàng phụ đề
 
 Khi chọn **Chỉ phụ đề phía dưới** và video dài từ 20 giây, ứng dụng xem trước 24 khung trải đều cả video để tìm hàng phụ đề. Đó là hàng ở phần dưới, canh giữa, có chữ khác nhau ở ít nhất 4 khung. Khi tìm thấy, ứng dụng chỉ xử lý chữ nằm đúng hàng và đúng cỡ đó, kèm dòng bị xuống hàng ngay cạnh. Trang chữ, biển hiệu và tiêu đề ở phần dưới được giữ lại.
