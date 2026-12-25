@@ -9,7 +9,7 @@ from functools import cached_property
 
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QAbstractItemView, QTableWidgetItem, QHeaderView
 from PySide6.QtCore import Qt, Signal, QModelIndex, QUrl, QEvent
-from qfluentwidgets import TableWidget, BodyLabel, CaptionLabel, FluentIcon, InfoBar, InfoBarPosition, RoundMenu, Action
+from qfluentwidgets import TableWidget, BodyLabel, CaptionLabel, FluentIcon, InfoBar, InfoBarPosition, RoundMenu, Action, TransparentPushButton
 from PySide6.QtGui import QColor, QBrush
 import platform
 import subprocess
@@ -47,7 +47,7 @@ class Task:
     options: dict
     # 用于储存只读的输出路径, 在任务完成后设置
     _output_path: str = None
-
+    note: str = ""  # Lý do lỗi của lần chạy gần nhất
     @property
     def output_path(self):
         """获取输出路径"""
@@ -80,6 +80,7 @@ class TaskListComponent(QWidget):
     # 定义信号
     task_selected = Signal(int, str)  # 任务被选中时发出信号，参数为任务索引和视频路径
     task_deleted = Signal(int)  # 任务被删除时发出信号，参数为任务索引
+    queue_changed = Signal()  # Danh sách, trạng thái hoặc vùng chọn vừa đổi
     selection_applied = Signal(list)  # Phát danh sách chỉ số tác vụ vừa được áp dụng vùng chọn hàng loạt
     
     def __init__(self, parent=None, *, extraction=False):
@@ -301,6 +302,8 @@ class TaskListComponent(QWidget):
                     TaskStatus.FAILED: tr['TaskList']['Failed'],
                 }
                 status_item.setText(status_map.get(status, status.value))
+                if status in (TaskStatus.PENDING, TaskStatus.PROCESSING):
+                    self.set_task_note(index, "")
 
                 if status == TaskStatus.COMPLETED:
                     status_item.setForeground(QBrush(tone_color("success")))
@@ -357,7 +360,20 @@ class TaskListComponent(QWidget):
                 return idx
         return -1  # 没找到返回-1
         
-    def apply_selection_to_pending_tasks(self, source_row: int) -> int:
+    def has_areas(self, row):
+        """Video đã có vùng hoặc nét cọ của riêng nó."""
+        task = self.get_task(row)
+        return bool(task and (task.options.get(TaskOptions.SUB_AREAS.value)
+                              or task.options.get(TaskOptions.FREEHAND_STROKES.value)))
+
+    def set_task_note(self, row, note):
+        """Ghi lý do vào ô trạng thái, xem được khi di chuột tới."""
+        item = self.table.item(row, 2)
+        if item and 0 <= row < len(self.tasks):
+            self.tasks[row].note = note
+            item.setToolTip(note)
+
+    def apply_selection_to_pending_tasks(self, source_row: int, only_missing: bool = False) -> int:
         """Nhân bản vùng phụ đề và nét vẽ tự do từ tác vụ nguồn sang toàn bộ tác vụ đang chờ."""
         if not (0 <= source_row < len(self.tasks)):
             return 0
@@ -371,7 +387,7 @@ class TaskListComponent(QWidget):
 
         updated_indices = []
         for i, t in enumerate(self.tasks):
-            if i != source_row and t.status == TaskStatus.PENDING:
+            if i != source_row and t.status == TaskStatus.PENDING and not (only_missing and self.has_areas(i)):
                 t.options[TaskOptions.SUB_AREAS.value] = copy.deepcopy(list(sub_areas))
                 t.options[TaskOptions.FREEHAND_STROKES.value] = copy.deepcopy(list(freehand))
                 t.options[TaskOptions.PROTECTED_AREAS.value] = copy.deepcopy(list(protected))
@@ -632,7 +648,7 @@ class TaskListComponent(QWidget):
             item0.setToolTip(task.path)
             item1.setTextAlignment(Qt.AlignCenter)
             item2.setTextAlignment(Qt.AlignCenter)
-            
+            item2.setToolTip(task.note)
             # Cập nhật màu sắc chữ trạng thái
             if task.status == TaskStatus.COMPLETED:
                 item2.setForeground(QBrush(tone_color("success")))
@@ -708,6 +724,7 @@ class TaskListComponent(QWidget):
 
     def save_session(self):
         """Lưu trạng thái danh sách hàng đợi vào cache JSON"""
+        self.queue_changed.emit()
         try:
             session_file = self.get_session_file()
             task_data = []
@@ -850,3 +867,36 @@ class TaskListComponent(QWidget):
                 os.remove(session_file)
             except Exception:
                 pass
+
+
+class SameAreaButton(TransparentPushButton):
+    """Chép vùng của video đang mở sang các video đang chờ. Chỉ hiện khi có video chờ dùng vùng khác."""
+
+    def __init__(self, tasks, parent):
+        super().__init__(parent)
+        self.setText("Dùng vùng này cho cả hàng đợi")
+        self.setIcon(FluentIcon.COPY)
+        self.setToolTip("Chép vùng đã khoanh sang mọi video đang chờ")
+        self.tasks = tasks
+        self.clicked.connect(self._apply)
+        tasks.queue_changed.connect(self.refresh)
+        tasks.task_selected.connect(self.refresh)
+        self.refresh()
+
+    def refresh(self, *_):
+        row = self.tasks.get_current_task_index()
+        source = self.tasks.get_task(row)
+        keys = (TaskOptions.SUB_AREAS.value, TaskOptions.FREEHAND_STROKES.value)
+
+        def areas(task):
+            return [[list(area) if isinstance(area, tuple) else area for area in task.options.get(key) or []] for key in keys]
+
+        self.setVisible(self.tasks.has_areas(row) and any(
+            areas(task) != areas(source) for _, task in self.tasks.get_pending_tasks() if task is not source))
+
+    def _apply(self):
+        count = self.tasks.apply_selection_to_pending_tasks(self.tasks.get_current_task_index())
+        self.refresh()
+        if count:
+            InfoBar.success("Đã chép vùng", f"{count} video đang chờ dùng cùng vùng với video này.",
+                            parent=self.window(), duration=3000)

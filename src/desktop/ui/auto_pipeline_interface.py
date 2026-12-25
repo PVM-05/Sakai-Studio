@@ -636,7 +636,9 @@ class AutoPipelineWorker(QThread):
 
             self.log_signal.emit(f"{prefix_tag}Đã phát hiện {len(extracted_blocks)} câu phụ đề.")
             if not extracted_blocks:
-                stage_warnings.append("Không phát hiện được phụ đề trong video (0 câu OCR); chỉ xuất video đã xử lý nền.")
+                reason = getattr(self, "_ocr_problem", "")
+                stage_warnings.append(f"Không đọc được phụ đề. {reason} Chỉ xuất video đã xử lý nền." if reason else
+                                      "Không phát hiện được phụ đề trong video (0 câu OCR); chỉ xuất video đã xử lý nền.")
                 self.log_signal.emit(
                     f"{prefix_tag}Cảnh báo: Không tìm thấy câu phụ đề nào từ OCR. Sẽ chỉ thực hiện xóa nền và xuất video."
                 )
@@ -1022,7 +1024,7 @@ class AutoPipelineWorker(QThread):
             )
         finally:
             self._active_ocr_engine = None
-
+        self._ocr_problem = engine.problem
         blocks = []
         for seg in segments:
             blocks.append(SubtitleBlock(

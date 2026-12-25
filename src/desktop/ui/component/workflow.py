@@ -34,6 +34,14 @@ def usable_file(path):
         return False
 
 
+def remaining_text(elapsed, done):
+    """Ước lượng thời gian còn lại từ phần đã xong (0 đến 1). Lúc đầu chưa đủ dữ liệu thì trả về chuỗi rỗng."""
+    if elapsed < 20 or not .02 <= done < 1:
+        return ""
+    minutes = max(1, round(elapsed * (1 - done) / done / 60))
+    return f"Còn khoảng {minutes // 60} giờ {minutes % 60} phút" if minutes >= 60 else f"Còn khoảng {minutes} phút"
+
+
 def reveal(path):
     """Mở thư mục và chọn sẵn tệp nếu hệ điều hành hỗ trợ."""
     path = os.path.abspath(path)

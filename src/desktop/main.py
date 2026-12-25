@@ -400,6 +400,7 @@ class SubtitleExtractorGUI(FluentWindow):
             self.check_update_timer.stop()
         self.save_window_position()
         self.translationInterface.save_draft()
+        self.toolsInterface.dynamicTextInterface.keep_draft()
         ProcessManager.instance().terminate_all()
         if hasattr(self, "omnivoiceInterface") and self.omnivoiceInterface is not None:
             try:

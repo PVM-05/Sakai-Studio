@@ -20,6 +20,7 @@ from src.ai_engines import text_strokes
 from src.core import dynamic_text as dt, dynamic_text_auto as auto
 from src.core import dynamic_text_video as jobs
 from src.core.tools.folder_memory import FolderMemoryDialog
+from src.core.tools import text_draft
 from src.desktop.ui.component.design import Fold, MoreToolButton, ToolFlow
 from src.desktop.ui.translation_interface import load_translation_api_config
 
@@ -177,6 +178,10 @@ class DynamicTextInterface(QWidget):
         self.sessions = {}  # Danh sách chữ của các video khác trong hàng đợi
         self.translating = True
         self._busy = False
+        self.draft_timer = QTimer(self)
+        self.draft_timer.setSingleShot(True)
+        self.draft_timer.setInterval(3000)
+        self.draft_timer.timeout.connect(self.keep_draft)
         self._build()
         self.progress.connect(self._progress)
         self.finished.connect(self._finished)
@@ -539,8 +544,15 @@ class DynamicTextInterface(QWidget):
             self.dirty = False
             self.status.setText(f"Đã mở bản nháp {Path(path).name}")
 
+    def keep_draft(self):
+        """Tự lưu danh sách chưa xuất vào thư mục dữ liệu của ứng dụng."""
+        self.draft_timer.stop()
+        if self.dirty and self.source_path and self.tracks:
+            # Nền thay thế không được lưu kèm, nên khi mở lại dùng cách phục hồi mặc định
+            text_draft.save(self.source_path, self.tracks, None if self._model()=="overlay" else self._model())
     def _stash(self):
         """Giữ danh sách chữ của video đang mở để quay lại không mất chỉnh sửa."""
+        self.keep_draft()
         if self.source_path and self.tracks:
             self.sessions[self.source_path] = (self.tracks,self.path,self.mode.currentIndex(),self.dirty)
         else:
@@ -573,7 +585,13 @@ class DynamicTextInterface(QWidget):
         self.source_path = str(path)
         self.shared_protection = []
         self.queue_output = None
-        tracks,backdrop,mode,dirty = self.sessions.pop(self.source_path,([],self.source_path,None,False))
+        restored = False
+        if self.source_path in self.sessions:
+            tracks,backdrop,mode,dirty = self.sessions.pop(self.source_path)
+        else:
+            tracks,mode,dirty = text_draft.restore(self.source_path,total)
+            backdrop,restored = self.source_path,bool(tracks)
+            mode = MODELS.index(mode) if mode in MODELS and tracks else None
         if backdrop != self.source_path and not Path(backdrop).is_file():
             backdrop,mode = self.source_path,None
         self.path, self.fps, self.total = backdrop, fps, total
@@ -586,7 +604,8 @@ class DynamicTextInterface(QWidget):
         self._jump(0)
         self._show_tracks(tracks)
         self.dirty = dirty
-        self.status.setText(f"{Path(path).name} · {total} khung · {fps:.2f} hình/giây")
+        self.status.setText(f"Đã mở lại {len(tracks)} cụm chữ của lần trước." if restored else
+                            f"{Path(path).name} · {total} khung · {fps:.2f} hình/giây")
         self.status.setToolTip(str(path))
         return True
 
@@ -713,6 +732,7 @@ class DynamicTextInterface(QWidget):
 
     def _modified(self):
         self.dirty = True
+        self.draft_timer.start()
         if self.canvas.result:
             self._original()
         for i in self._rows():
@@ -990,12 +1010,14 @@ class DynamicTextInterface(QWidget):
             dest,draft,tracks = value
             self._show_tracks([t for t in tracks if not t.shared])
             self.dirty = False
+            text_draft.save(self.source_path,self.tracks,None if self._model()=="overlay" else self._model(),finished=True)
             self.status.setText(f"Đã xuất {Path(dest).name} · Bản nháp {Path(draft).name}")
             self.status.setToolTip(str(dest)+"\n"+str(draft))
         elif task=="review":
             if value:
                 self._show_tracks(value+self.tracks)
                 self.dirty = True
+                self.keep_draft()
                 self.status.setText(f"Thêm {len(value)} vùng nghi sót ở đầu danh sách. "
                                     "Đang đặt Giữ. Chọn Xóa nếu đã có bản dịch ở vị trí này, hoặc Việt hóa.")
             else:
@@ -1007,6 +1029,7 @@ class DynamicTextInterface(QWidget):
             chosen = sum(t.action!="keep" for t in value)
             self._show_tracks(value)
             self.dirty = bool(value)
+            self.keep_draft()
             self.status.setText(f"Tìm thấy {len(value)} cụm, đã đánh dấu {chosen} cụm cần xử lý. Xem lại rồi bấm Chạy." if value else
                                 "Không phát hiện chữ. Thử quét từng khung hoặc khoanh thêm.")
         elif task=="translate":
@@ -1023,6 +1046,8 @@ class DynamicTextInterface(QWidget):
             self.preview.setText("Xem gốc")
             self.status.setText("Kết quả tại khung hiện tại, trước khi nén video.")
         elif task=="export":
+            self.dirty = False
+            text_draft.save(self.source_path,self.tracks,None if self._model()=="overlay" else self._model(),finished=True)
             self.status.setText(f"Đã xuất {Path(value).name}")
             self.status.setToolTip(str(value))
         if task in ("auto","localize") and not value and self.auto_draft and self.auto_draft.exists():
@@ -1037,6 +1062,7 @@ class DynamicTextInterface(QWidget):
             self.status.setText("Đang dừng…")
 
     def closeEvent(self,event):
+        self.keep_draft()
         self.timer.stop()
         self._cancel()
         super().closeEvent(event)

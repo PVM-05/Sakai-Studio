@@ -16,7 +16,7 @@ from src.desktop.ui.setting_interface import SettingInterface
 from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ActionBar, MoreButton, PageHeader, set_tone,
                                              show_when_enabled, show_with_rows)
 from src.desktop.ui.component.video_display_component import VideoDisplayComponent
-from src.desktop.ui.component.task_list_component import TaskListComponent, TaskStatus, TaskOptions
+from src.desktop.ui.component.task_list_component import SameAreaButton, TaskListComponent, TaskStatus, TaskOptions
 from src.desktop.ui.icon.my_fluent_icon import MyFluentIcon
 from src.core.config import config, tr
 from src.core.tools.app_data import data_file, read_json, write_json
@@ -464,6 +464,7 @@ class HomeInterface(QWidget):
     update_preview_with_comp_signal = Signal(list)
     task_error_signal = Signal(object)
     toggle_buttons_signal = Signal(bool)  # True=显示运行按钮, False=显示停止按钮
+    task_failed_signal = Signal(int, str)  # (task_index, lý do)
     task_status_signal = Signal(int, object)  # (task_index, TaskStatus)
     task_progress_signal = Signal(int, int)  # (task_index, progress)
     select_task_signal = Signal(int)  # task_index
@@ -534,6 +535,7 @@ class HomeInterface(QWidget):
         self.update_preview_with_comp_signal.connect(self.update_preview_with_comp)
         self.task_error_signal.connect(self.on_task_error)
         self.toggle_buttons_signal.connect(self._toggle_buttons)
+        self.task_failed_signal.connect(lambda idx, reason: self.task_list_component.set_task_note(idx, reason))
         self.task_status_signal.connect(lambda idx, status: self.task_list_component.update_task_status(idx, status))
         self.task_progress_signal.connect(self.task_list_component.update_task_progress)
         self.select_task_signal.connect(self.task_list_component.select_task)
@@ -750,6 +752,8 @@ class HomeInterface(QWidget):
         self.add_area_button.clicked.connect(self.add_area_button_clicked)
         tools = self.setting_interface.tools_flow
         tools.insertWidget(tools.count() - 1, self.add_area_button)
+        self.same_area_button = SameAreaButton(self.task_list_component, self)
+        tools.insertWidget(tools.count() - 1, self.same_area_button)
         
         self.mask_preview_button = PushButton(tr['Setting']['MaskPreview'], self)
         self.mask_preview_button.setIcon(FluentIcon.VIEW)
@@ -1995,6 +1999,8 @@ class HomeInterface(QWidget):
         self.file_button.setVisible(show_run)
         if hasattr(self, 'add_area_button'):
             self.add_area_button.setEnabled(show_run)
+        if hasattr(self, 'same_area_button'):
+            self.same_area_button.setEnabled(show_run)
         if hasattr(self, 'mask_preview_button'):
             self.mask_preview_button.setEnabled(show_run)
         if hasattr(self, 'btn_save_config'):
@@ -2129,6 +2135,7 @@ class HomeInterface(QWidget):
                             self.current_processing_task_index, task_item = pending_task
                             if not self._probe_media_metadata(task_item.path):
                                 self.append_log_signal.emit([tr['SubtitleExtractorGUI']['OpenVideoFailed'].format(task_item.path)])
+                                self.task_failed_signal.emit(self.current_processing_task_index, "Không mở được video.")
                                 self.task_status_signal.emit(self.current_processing_task_index, TaskStatus.FAILED)
                                 continue
 
@@ -2157,6 +2164,8 @@ class HomeInterface(QWidget):
 
                                 if not pixel_check_areas or len(pixel_check_areas) == 0 or is_full_screen or not tracked_list:
                                     self.append_log_signal.emit(["[Cảnh báo] Chưa xác định vùng di chuyển. Vui lòng khoanh vùng và bấm nhận diện trước khi chạy."])
+                                    self.task_failed_signal.emit(self.current_processing_task_index,
+                                                                 "Chưa xác định vùng di chuyển. Khoanh vùng và bấm nhận diện trước khi chạy.")
                                     self.task_status_signal.emit(self.current_processing_task_index, TaskStatus.FAILED)
                                     continue
                                 else:
@@ -2301,6 +2310,7 @@ class HomeInterface(QWidget):
                         except Exception as e:
                             print(e)
                             self.append_log_signal.emit([f"Lỗi: {e}"])
+                            self.task_failed_signal.emit(self.current_processing_task_index, str(e))
                             # 更新任务状态为失败
                             if self.current_processing_task_index >= 0:
                                 self.task_status_signal.emit(self.current_processing_task_index, TaskStatus.FAILED)
@@ -2335,6 +2345,7 @@ class HomeInterface(QWidget):
         self._last_process_result_detail = detail
         if detail and status == "failed":
             self.append_log_signal.emit([f"[Lỗi xử lý] {detail}"])
+            self.task_failed_signal.emit(self.current_processing_task_index, detail)
         elif detail and status == "partial":
             self.append_log_signal.emit([f"[Cảnh báo kiểm tra] {detail}"])
 

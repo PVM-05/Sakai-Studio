@@ -65,6 +65,20 @@ _TYPO_MAP_CACHE = {}
 _TYPO_MAP_STAMP = None
 
 
+def typo_map_problem() -> str:
+    """Lý do quy tắc lọc chữ không dùng được, hoặc chuỗi rỗng."""
+    path = data_file("typoMap.json")
+    if not path.exists():
+        return ""
+    try:
+        rules = json.loads(path.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as exc:
+        return f"Tệp quy tắc sai cú pháp ở dòng {exc.lineno}, cột {exc.colno}."
+    except (OSError, ValueError) as exc:
+        return f"Không đọc được tệp quy tắc: {exc}"
+    return "" if isinstance(rules, dict) else "Tệp quy tắc phải nằm trong một cặp ngoặc nhọn."
+
+
 def apply_typo_map(text: str) -> str:
     """Thay thế văn bản theo quy tắc trong typoMap.json. Tệp được đọc lại khi người dùng vừa sửa."""
     global _TYPO_MAP_CACHE, _TYPO_MAP_STAMP
@@ -87,6 +101,10 @@ def apply_typo_map(text: str) -> str:
         if k:
             text = text.replace(k, v)
     return text.strip()
+
+
+# Lỗi liên tiếp chừng này lần thì dừng đọc, thay vì chạy hết video rồi báo không có phụ đề
+MAX_FAILED_READS = 10
 
 
 class VideoOcrEngine:
@@ -128,7 +146,7 @@ class VideoOcrEngine:
         self.similarity_threshold = similarity_threshold
         self.default_crop_ratio = default_crop_ratio
         self._is_stopped = False
-
+        self.problem = ""  # Lý do không đọc được chữ, để màn hình không báo nhầm là video không có phụ đề
     def stop(self):
         """Dừng quá trình trích xuất."""
         self._is_stopped = True
@@ -136,7 +154,7 @@ class VideoOcrEngine:
     def reset(self):
         """Reset trạng thái để chạy lại."""
         self._is_stopped = False
-
+        self.problem = ""
     # =========================================================================
     # PUBLIC API
     # =========================================================================
@@ -173,6 +191,7 @@ class VideoOcrEngine:
             readable_path = video_path
         cap = cv2.VideoCapture(readable_path)
         if not cap.isOpened():
+            self.problem = "Không mở được video."
             return []
 
         try:
@@ -187,6 +206,8 @@ class VideoOcrEngine:
 
             # Load RapidOCR
             ocr = self._load_ocr_engine()
+            if ocr is None:
+                self.problem = "Chưa cài bộ đọc chữ."
 
             # Determine sample step based on mode
             sample_step = self._get_sample_step(fps)
@@ -213,6 +234,7 @@ class VideoOcrEngine:
             whisper_items = self._run_whisper_fallback(video_path, fps)
             if whisper_items:
                 items = whisper_items
+                self.problem = ""
 
         if self._is_stopped:
             return []
@@ -384,10 +406,21 @@ class VideoOcrEngine:
         if ocr is None:
             return []
         current_frame = 0
+        readings = {}  # Các cách đọc của câu đang hiện và số lần gặp
         active_text = ""
         start_frame = 0
         end_frame = 0
+        missed = False
+        self._failed_reads = 0
         items = []
+
+        def close_line():
+            items.append({
+                "start_frame": start_frame,
+                "end_frame": end_frame,
+                "text": active_text,
+                "source": "ocr"
+            })
         regions = areas_list if areas_list else [(ymin, ymax, xmin, xmax)]
 
         while cap.isOpened() and not self._is_stopped:
@@ -413,52 +446,38 @@ class VideoOcrEngine:
                 if t and t not in region_texts:
                     region_texts.append(t)
             detected_text = "\n".join(region_texts)
+            if self._failed_reads >= MAX_FAILED_READS:
+                self.problem += f" Đã dừng đọc ở giây {int(current_frame / fps)}."
+                break
 
             # Apply typo map if enabled
             if detected_text and self.use_typo_map:
                 detected_text = apply_typo_map(detected_text)
 
             # Clustering logic with SequenceMatcher
-            max_end = min(total_frames, current_frame + sample_step) if total_frames > 0 else (current_frame + sample_step)
+            shown = current_frame - 1  # current_frame đã tăng sau khi đọc
+            max_end = min(total_frames, shown + sample_step) if total_frames > 0 else (shown + sample_step)
             if detected_text:
-                if not active_text:
-                    active_text = detected_text
-                    start_frame = current_frame
-                    end_frame = max_end
-                elif self._text_similarity(active_text, detected_text) >= self.similarity_threshold:
-                    end_frame = max_end
-                    # Keep the longer/better text
-                    if len(detected_text) > len(active_text):
-                        active_text = detected_text
-                else:
-                    items.append({
-                        "start_frame": start_frame,
-                        "end_frame": end_frame,
-                        "text": active_text,
-                        "source": "ocr"
-                    })
-                    active_text = detected_text
-                    start_frame = current_frame
-                    end_frame = max_end
-            else:
-                if active_text:
-                    items.append({
-                        "start_frame": start_frame,
-                        "end_frame": end_frame,
-                        "text": active_text,
-                        "source": "ocr"
-                    })
-                    active_text = ""
-
-        # Flush remaining
+                same = active_text and self._text_similarity(active_text, detected_text) >= self.similarity_threshold
+                if not same:
+                    if active_text:
+                        close_line()
+                    readings = {}
+                    start_frame = shown
+                readings[detected_text] = readings.get(detected_text, 0) + 1
+                # Cách đọc gặp nhiều nhất đáng tin hơn một lần đọc thừa ký tự, bằng nhau thì lấy câu dài hơn
+                active_text = max(readings, key=lambda text: (readings[text], len(text)))
+                end_frame = max_end
+                missed = False
+            elif active_text and not missed:
+                missed = True  # Trượt đúng một lần đọc thì chưa coi là hết câu, tránh cắt đôi phụ đề
+            elif active_text:
+                close_line()
+                active_text = ""
         if active_text:
-            items.append({
-                "start_frame": start_frame,
-                "end_frame": end_frame,
-                "text": active_text,
-                "source": "ocr"
-            })
-
+            close_line()
+        if items and self._failed_reads < MAX_FAILED_READS:
+            self.problem = ""
         return items
 
     def _ocr_single_frame(self, ocr, crop: np.ndarray) -> str:
@@ -513,6 +532,7 @@ class VideoOcrEngine:
                                         pass
                                 lines.append(str(item[1]).strip())
                             
+            self._failed_reads = 0
             return " ".join(lines).strip()
         except Exception as e:
             from src.ai_engines.text_reader import TextReader, out_of_memory
@@ -521,7 +541,10 @@ class VideoOcrEngine:
                     logger.warning("Hết bộ nhớ đồ họa khi đọc phụ đề, chuyển sang bộ đọc dự phòng.")
                     self._spare_reader = TextReader()
                 return self._ocr_single_frame(self._spare_reader, crop)
-            logger.debug(f"OCR frame error: {e}")
+            self._failed_reads = getattr(self, "_failed_reads", 0) + 1
+            if self._failed_reads == 1:
+                logger.warning(f"Lỗi khi đọc chữ trong khung hình: {e}")
+            self.problem = f"Bộ đọc chữ gặp lỗi: {e}"
         return ""
 
     def _text_similarity(self, s1: str, s2: str) -> float:

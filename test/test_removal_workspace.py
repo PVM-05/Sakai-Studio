@@ -34,6 +34,7 @@ def clips(tmp_path):
 
 @pytest.fixture
 def space(monkeypatch):
+    rw.data_file("removal_options.json").unlink(missing_ok=True)
     app = QApplication.instance() or QApplication([])
     w = rw.RemovalWorkspace()
     w.resize(1280, 760)
@@ -46,6 +47,7 @@ def space(monkeypatch):
     w.editor.close()
     w.close()
     app.processEvents()
+    rw.data_file("removal_options.json").unlink(missing_ok=True)
 
 
 def finish_at_once(space, monkeypatch, outcome):

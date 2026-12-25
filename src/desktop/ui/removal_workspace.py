@@ -9,10 +9,12 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, ComboBox, InfoB
 from src.core.config import config
 from src.core.dynamic_text import Track
 from src.core.tools.common_tools import is_image_file
+from src.core.tools.app_data import data_file, reachable_dir, read_json, write_json
 from src.desktop.ui.component.design import caption
-from src.desktop.ui.component.task_list_component import TaskStatus
-from src.desktop.ui.component.workflow import REMOVE, NextButton
-from src.desktop.ui.dynamic_text_interface import DynamicTextInterface
+from src.desktop.ui.component.task_list_component import TaskOptions, TaskStatus
+from src.desktop.ui.component.workflow import REMOVE, NextButton, remaining_text
+from src.desktop.ui.component import workflow
+from src.desktop.ui.dynamic_text_interface import MODELS, SCOPES, DynamicTextInterface
 from src.desktop.ui.home_interface import HomeInterface
 from src.desktop.ui.translation_interface import load_translation_api_config
 
@@ -37,8 +39,8 @@ class RemovalWorkspace(QWidget):
         self.queue = []       # Các video còn lại của lượt chạy
         self.running = None   # Video đang được chạy, khác với quét hoặc xem trước
         self.results = []
+        self.region_run = []  # Các video của lượt xóa theo vùng đang chạy
         self.api = None
-
         card = CardWidget(home)
         body = QVBoxLayout(card)
         body.setContentsMargins(16, 12, 16, 12)
@@ -97,7 +99,41 @@ class RemovalWorkspace(QWidget):
         editor.busyChanged.connect(self._busy)
         home.toggle_buttons_signal.connect(self.goal.setEnabled)
         editor.taskEnded.connect(self._task_ended)
+        home.toggle_buttons_signal.connect(self._region_ended)
+        self._load_choices()
         self._goal_changed()
+        for box in (self.goal, editor.scope, editor.speed, editor.mode):
+            box.currentIndexChanged.connect(self._save_choices)
+        for box in (editor.corner, editor.careful):
+            box.toggled.connect(self._save_choices)
+    # Nhớ lựa chọn cho lần mở sau
+    def _load_choices(self):
+        saved = read_json(data_file("removal_options.json"))
+        editor = self.editor
+        scope, mode = saved.get("scope"), saved.get("mode")
+        if saved.get("goal") in range(len(GOALS)):
+            self.goal.setCurrentIndex(saved["goal"])
+        if scope in SCOPES:
+            editor.scope.setCurrentIndex(list(SCOPES).index(scope))
+        if saved.get("speed") in range(editor.speed.count()):
+            editor.speed.setCurrentIndex(saved["speed"])
+        if mode in MODELS and mode != "overlay":
+            editor.mode.setCurrentIndex(MODELS.index(mode))
+        if isinstance(saved.get("corner"), bool):
+            editor.corner.setChecked(saved["corner"])
+        if saved.get("careful") is True and not editor.no_careful:
+            editor.careful.setChecked(True)
+    def _save_choices(self, *_):
+        editor = self.editor
+        path = data_file("removal_options.json")
+        choices = {"goal": self.goal.currentIndex(), "scope": editor._scope(), "speed": editor.speed.currentIndex(),
+                   "mode": editor._model(), "corner": editor.corner.isChecked(), "careful": editor.careful.isChecked()}
+        if choices["mode"] == "overlay":  # Chỉ hợp với video vừa đổi nền, không phải lựa chọn chung
+            choices["mode"] = read_json(path).get("mode")
+        try:
+            write_json(path, choices)
+        except OSError as exc:
+            self.home.append_output(f"Không lưu được lựa chọn của màn Xóa phụ đề: {exc}")
 
     # Mục tiêu và phần hiển thị
 
@@ -202,13 +238,10 @@ class RemovalWorkspace(QWidget):
 
     def _show_remaining(self, done, _message):
         """Ước lượng thời gian còn lại của lượt chạy trọn video."""
-        total, elapsed = self.editor.bar.maximum(), time.monotonic()-self.started
-        if self.running is None or elapsed < 20 or done < total*.02:
-            return
-        minutes = max(1, round(elapsed*(total-done)/done/60))
-        self.remaining.setText(f"Còn khoảng {minutes//60} giờ {minutes%60} phút" if minutes >= 60 else
-                               f"Còn khoảng {minutes} phút")
-        self.remaining.show()
+        text = remaining_text(time.monotonic()-self.started, done/max(1, self.editor.bar.maximum()))
+        if self.running is not None and text:
+            self.remaining.setText(text)
+            self.remaining.show()
 
     def is_busy(self):
         return self.home._is_processing or self.editor.stop is not None
@@ -228,18 +261,25 @@ class RemovalWorkspace(QWidget):
 
     def run(self):
         home, editor = self.home, self.editor
+        tasks = home.task_list_component
         if not self.text_goal:
+            self._share_area()
+            self.region_run = [task for _, task in tasks.get_pending_tasks()]
             home.run_button_clicked()
             return
-        tasks = home.task_list_component
         current = tasks.get_task(tasks.get_current_task_index())
         waiting = [task for _, task in tasks.get_pending_tasks()]
         # Video đang mở được chạy trước, và được chạy lại khi vừa sửa danh sách chữ
         if current and (current in waiting or editor.dirty or not waiting):
             waiting = [current] + [task for task in waiting if task is not current]
+        images = sum(task.is_image for task in waiting)
         waiting = [task for task in waiting if not task.is_image]
+        if images:
+            InfoBar.warning("Xóa phụ đề", f"Bỏ qua {images} ảnh. Ảnh chỉ xử lý được khi chọn Xóa phụ đề theo vùng.",
+                            parent=self.window(), duration=5000)
         if not waiting:
-            InfoBar.warning("Xóa phụ đề", "Hãy thêm video vào hàng đợi trước.", parent=self.window())
+            if not images:
+                InfoBar.warning("Xóa phụ đề", "Hãy thêm video vào hàng đợi trước.", parent=self.window())
             return
         if editor.path and waiting[0] is current and editor.problem():
             editor._notice(editor.problem())
@@ -255,6 +295,32 @@ class RemovalWorkspace(QWidget):
         self.queue, self.results = waiting, []
         self._next()
 
+    def _share_area(self):
+        """Video chưa khoanh vùng sẽ bị xóa chữ trên cả khung hình, nên hỏi trước khi hàng đợi có cả hai loại."""
+        tasks = self.home.task_list_component
+        pending = [index for index, _ in tasks.get_pending_tasks()]
+        bare = [index for index in pending if not tasks.has_areas(index)
+                and not tasks.get_task_option(index, TaskOptions.TRACKED_SUB_LIST)]
+        current = tasks.get_current_task_index()
+        source = next((index for index in (current, *pending) if tasks.has_areas(index)), None)
+        if bare and source is not None and workflow.ask(
+                self, "Dùng chung vùng đã khoanh?",
+                f"{len(bare)} mục trong hàng đợi chưa khoanh vùng. Nếu không dùng chung vùng của "
+                f"{tasks.get_task(source).name}, chữ trên cả khung hình của chúng sẽ bị xóa.",
+                "Dùng chung vùng", "Xóa cả khung hình"):
+            tasks.apply_selection_to_pending_tasks(source, only_missing=True)
+    def _region_ended(self, idle):
+        """Lỗi của từng video chỉ nằm trong nhật ký, nên báo gộp khi chạy hết hàng đợi."""
+        if not idle or not self.region_run:
+            return
+        tasks, ran = self.home.task_list_component, self.region_run
+        self.region_run = []
+        failed = [task for task in ran if task in tasks.tasks and task.status == TaskStatus.FAILED]
+        if failed:
+            done = sum(task.status in (TaskStatus.COMPLETED, TaskStatus.WARNING) for task in ran)
+            reason = f" {failed[0].name}: {failed[0].note}" if len(failed) == 1 and failed[0].note else ""
+            InfoBar.warning("Xóa phụ đề", f"Xong {done} mục, {len(failed)} mục bị lỗi.{reason} "
+                            "Di chuột vào cột trạng thái để xem lý do.", parent=self.window(), duration=8000)
     def _agree_to_translate(self, count):
         provider = "Google Dịch" if self.api.get("engine_type") == "google" else self.api.get("provider_name", "")
         box = MessageBox("Dịch và chèn tiếng Việt?",
@@ -267,7 +333,8 @@ class RemovalWorkspace(QWidget):
     def _destination(self, source):
         """Tên tệp mới cạnh video gốc hoặc trong thư mục lưu, không ghi đè tệp có sẵn."""
         source = Path(source)
-        folder = Path(config.saveDirectory.value) if config.saveDirectory.value else source.parent
+        # Ổ đĩa đã chọn có thể đã rút ra, khi đó lưu cạnh video gốc
+        folder = Path(reachable_dir(config.saveDirectory.value, source.parent))
         folder.mkdir(parents=True, exist_ok=True)
         base = source.stem + ("_vi" if self.editor.translating else "_xoa")
         name, number = base, 2
@@ -308,6 +375,8 @@ class RemovalWorkspace(QWidget):
             index = tasks.tasks.index(task)
             tasks.update_task_progress(index, 100 if output else 0)
             tasks.update_task_status(index, status)
+            if status == TaskStatus.FAILED:
+                tasks.set_task_note(index, message)
         self.results.append((status, message))
         self.home.append_output(message)
 
@@ -333,7 +402,7 @@ class RemovalWorkspace(QWidget):
         done = sum(status == TaskStatus.COMPLETED for status, _ in self.results)
         failed = len(self.results)-done
         if failed:
-            InfoBar.warning("Xóa phụ đề", f"Xong {done} video, {failed} video bị lỗi. Mở Thêm rồi chọn Xem nhật ký để biết lý do.",
+            InfoBar.warning("Xóa phụ đề", f"Xong {done} video, {failed} video bị lỗi. Di chuột vào cột trạng thái để xem lý do.",
                             parent=self.window(), duration=6000)
         elif done:
             InfoBar.success("Xóa phụ đề", f"Đã xử lý xong {done} video.", parent=self.window())
