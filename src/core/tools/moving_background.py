@@ -536,7 +536,8 @@ def _hide_passing_objects(images, holes, limit=40):
     # Vật lướt ngang phủ một mảng đáng kể. Phần nhỏ hơn chỉ tính khi nó đang đến hoặc đang rời đi.
     part = np.array([np.count_nonzero(c) for c in crossed]) / max(1, np.count_nonzero(still))
     large = part >= .25
-    beside = np.convolve(large, np.ones(3), "same") > 0
+    # Kiểu "same" trả về ít nhất ba phần tử, nên hỏng khi chỉ còn một hoặc hai khung.
+    beside = np.convolve(np.pad(large, 1), np.ones(3), "valid") > 0
     out = []
     for hole, mine, passing, use in zip(holes, taken, crossed, large | (beside & (part >= .12))):
         if use and (passing & (mine == 0)).any():

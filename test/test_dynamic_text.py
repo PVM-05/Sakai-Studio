@@ -1053,3 +1053,25 @@ def test_export_keeps_the_colours_of_the_source(tmp_path,monkeypatch):
 
     shift = [abs((b-a).mean()) for a,b in zip(planes(source),planes(dest))]
     assert shift[0] <= 1.25 and max(shift[1:]) <= .2, shift
+
+
+@pytest.mark.parametrize("count",[1,2,3])
+def test_video_painter_handles_a_subtitle_of_very_few_frames(count):
+    """One or two frames left before a cut used to stop the whole export."""
+    from src.core.tools.moving_background import VideoPainter, _hide_passing_objects
+    images = [scene() for _ in range(count)]
+    hole = np.zeros(images[0].shape[:2],np.uint8)
+    hole[40:60,30:90] = 1
+    assert len(_hide_passing_objects(images,[hole]*count)) == count
+
+    class Item:
+        pass
+    painter = VideoPainter(lambda frames,masks:[np.full_like(f,77) for f in frames])
+    done = []
+    for image in images:
+        item = Item()
+        item.scene = 0
+        item.hole,item.blocked,item.frame,item.payload = hole*255,np.zeros_like(hole),image,None
+        done += painter.add(item,image.copy(),hole > 0)
+    done += painter.flush()
+    assert len(done) == count
