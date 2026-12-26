@@ -19,7 +19,7 @@ from src.core.config import config, tr, VERSION, PROJECT_HOME_URL, PROJECT_ISSUE
 from src.core.tools.folder_memory import FolderMemoryDialog
 from src.core.tools.version_service import VersionService
 from src.core.tools.concurrent import TaskExecutor
-from src.desktop.ui.component.design import PAGE_MARGINS, PAGE_SPACING, PageHeader, fit_setting_cards
+from src.desktop.ui.component.design import PAGE_MARGINS, PAGE_SPACING, PageHeader, fit_setting_cards, search_key, set_tone, bind_find
 
 class AdvancedSettingInterface(QWidget):
     """Giao diện Cài Đặt Nâng Cao chia sub-tab chuyên biệt với thanh tìm kiếm & các cải tiến trải nghiệm:
@@ -43,7 +43,11 @@ class AdvancedSettingInterface(QWidget):
 
         header = PageHeader("Cài đặt nâng cao", "Thông số kỹ thuật dùng chung cho mọi công cụ.", self)
         self.search_edit = SearchLineEdit(self)
-        self.search_edit.setPlaceholderText("Tìm cài đặt")
+        self.search_feedback = header.hint
+        self.search_hint = header.hint.text()
+        self.search_edit.setAccessibleName("Tìm cài đặt")
+        self.search_edit.setPlaceholderText("Tìm cài đặt   Ctrl+F")
+        bind_find(self, self.search_edit)
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.setFixedWidth(260)
         self.search_edit.textChanged.connect(self._on_search_text_changed)
@@ -783,7 +787,7 @@ class AdvancedSettingInterface(QWidget):
 
     def _on_search_text_changed(self, text: str):
         """Tìm kiếm & lọc các thẻ cài đặt theo từ khóa"""
-        text = text.strip().lower()
+        text = search_key(text)
 
         found_count = 0
         matching_tab_index = -1
@@ -795,10 +799,9 @@ class AdvancedSettingInterface(QWidget):
                 for card in group.findChildren(SettingCard):
                     title = getattr(card, 'titleLabel', None)
                     content = getattr(card, 'contentLabel', None)
-                    card_title = title.text().lower() if title else ""
-                    card_content = content.text().lower() if content else ""
-
-                    if not text or (text in card_title or text in card_content):
+                    words = search_key(" ".join(label.text() for label in
+                                               (group.titleLabel, title, content) if label))
+                    if all(word in words for word in text.split()):
                         card.show()
                         group_has_visible_card = True
                         found_count += 1
@@ -811,6 +814,13 @@ class AdvancedSettingInterface(QWidget):
                     group.show()
                 else:
                     group.hide()
+
+        message = self.search_hint
+        if text:
+            message = (f"Tìm thấy {found_count} cài đặt trên các thẻ." if found_count else
+                       "Không tìm thấy cài đặt. Thử từ khóa ngắn hơn hoặc xóa bộ lọc.")
+        self.search_feedback.setText(message)
+        set_tone(self.search_feedback, "warning" if text and not found_count else "muted")
 
         if text and matching_tab_index != -1 and matching_tab_index != self.stackedWidget.currentIndex():
             self.stackedWidget.setCurrentIndex(matching_tab_index)

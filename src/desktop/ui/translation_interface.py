@@ -23,7 +23,7 @@ from qfluentwidgets import (
 
 from src.ai_engines.translator import SubtitleTranslator, parse_srt, blocks_to_srt, SubtitleBlock, fetch_accessible_models
 from src.ai_engines.translator import blocks_to_bilingual_srt
-from src.desktop.ui.component.design import PAGE_MARGINS, PAGE_SPACING, ActionBar, Field, PageHeader, caption
+from src.desktop.ui.component.design import PAGE_MARGINS, PAGE_SPACING, ActionBar, Field, PageHeader, caption, search_key, bind_find
 from src.core.tools.folder_memory import FolderMemoryDialog
 
 # File cấu hình lưu API Settings người dùng
@@ -391,7 +391,9 @@ class TranslationInterface(QWidget):
         # Search Bar
         filter_layout = QHBoxLayout()
         self.search_edit = LineEdit(self)
-        self.search_edit.setPlaceholderText("Tìm trong câu gốc và bản dịch")
+        self.search_edit.setPlaceholderText("Tìm câu gốc hoặc bản dịch   Ctrl+F")
+        self.search_edit.setAccessibleName("Tìm trong phụ đề")
+        bind_find(self, self.search_edit)
         self.search_edit.setClearButtonEnabled(True)
         filter_layout.addWidget(self.search_edit, 1)
         self.only_missing = CheckBox("Chỉ hiện câu trống", self)
@@ -847,14 +849,14 @@ class TranslationInterface(QWidget):
         self._filter_table(self.search_edit.text())
 
     def _filter_table(self, query: str):
-        query = query.casefold().strip()
+        query = search_key(query)
         only_missing = self.only_missing.isChecked()
         visible = missing = 0
         for row, block in enumerate(self.subtitle_blocks):
             blank = not self._has_translation(block)
             missing += blank
-            match = not query or query in block.text.casefold() or (
-                not blank and query in block.translated_text.casefold())
+            match = not query or query in search_key(block.text) or (
+                not blank and query in search_key(block.translated_text))
             show = match and (blank or not only_missing)
             if self.table.isRowHidden(row) == show:
                 self.table.setRowHidden(row, not show)

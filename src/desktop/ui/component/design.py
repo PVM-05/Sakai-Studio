@@ -1,14 +1,16 @@
 # -*- coding: utf-8 -*-
 """Bộ thành phần dùng chung cho mọi màn hình: màu, đầu trang, thanh tác vụ, ô chọn và thẻ cài đặt."""
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer, QTranslator, Slot
-from PySide6.QtGui import QColor
+import unicodedata
+
+from PySide6.QtGui import QColor, QPainter, QKeySequence, QShortcut
 from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (Action, BodyLabel, CaptionLabel, CardWidget, CheckableMenu, DropDownPushButton, FlowLayout,
                             FluentIcon, SettingCard, SettingCardGroup, SubtitleLabel, ThemeColor,
                             TransparentDropDownPushButton, TransparentPushButton, isDarkTheme, setCustomStyleSheet,
                             setFont)
 
-ACCENT = "#0E7C86"          # Màu nhấn của nút chính, thẻ đang chọn và tiến trình
+ACCENT = "#086D74"          # Màu nhấn của nút chính, thẻ đang chọn và tiến trình
 SUBTITLE_YELLOW = "#FFD84D"  # Vàng phụ đề, chỉ dùng trên khung video
 PAGE_MARGINS = (24, 14, 24, 16)
 PAGE_SPACING = 12
@@ -16,7 +18,7 @@ PAGE_SPACING = 12
 # Mỗi sắc thái gồm màu cho nền sáng và nền tối, đủ tương phản để đọc chữ nhỏ
 TONES = {
     "normal": ("#1A1D1F", "#F2F4F5"),
-    "muted": ("#5B6468", "#A9B2B6"),
+    "muted": ("#505E66", "#BBC7CE"),
     "accent": ("#0B636B", "#62CBD4"),
     "success": ("#0F6B39", "#6CCB8F"),
     "warning": ("#8A5300", "#F2B84B"),
@@ -90,6 +92,41 @@ def caption(text="", parent=None, tone="muted"):
     return set_tone(label, tone)
 
 
+def bind_find(page, field):
+    """Ctrl+F chỉ hoạt động trong trang đang mở."""
+    def focus_search():
+        field.setFocus()
+        field.selectAll()
+
+    field.find_shortcut = QShortcut(QKeySequence("Ctrl+F"), page)
+    field.find_shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+    field.find_shortcut.activated.connect(focus_search)
+    field.setToolTip("Ctrl+F · Tìm có hoặc không dấu")
+
+
+def search_key(text):
+    """Cho phép nhập tiếng Việt có hoặc không dấu."""
+    value = unicodedata.normalize("NFD", text.casefold().replace("đ", "d"))
+    return " ".join("".join(c for c in value if not unicodedata.combining(c)).split())
+
+
+class _PageIcon(QWidget):
+    def __init__(self, icon, parent):
+        super().__init__(parent)
+        self.icon = icon
+        self.setFixedSize(40, 40)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#224549" if isDarkTheme() else "#D7EFEB"))
+        painter.drawRoundedRect(self.rect(), 11, 11)
+        self.icon.render(painter, self.rect().adjusted(10, 10, -10, -10))
+        painter.end()
+
+
 class PageHeader(QWidget):
     """Đầu trang: tên việc, một dòng hướng dẫn và các nút chọn nguồn ở bên phải."""
 
@@ -97,10 +134,19 @@ class PageHeader(QWidget):
         super().__init__(parent)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(8)
+        icons = {
+            "Tự động": FluentIcon.HOME, "Tải video": FluentIcon.DOWNLOAD,
+            "Trích xuất phụ đề": FluentIcon.DOCUMENT, "Dịch phụ đề": FluentIcon.LANGUAGE,
+            "Xóa phụ đề": FluentIcon.ERASE_TOOL, "Lồng tiếng": FluentIcon.MICROPHONE,
+            "Cấu hình MMO": FluentIcon.MARKET, "Cài đặt nâng cao": FluentIcon.SETTING,
+        }
+        self._row = row
+        row.setSpacing(12)
+        self._badge = _PageIcon(icons.get(title, FluentIcon.SETTING), self)
+        row.addWidget(self._badge, 0, Qt.AlignVCenter)
         text = QVBoxLayout()
         text.setSpacing(2)
-        self.title = SubtitleLabel(title, self)
+        self.title = set_tone(SubtitleLabel(title, self))
         self.hint = caption(hint, self)
         self.hint.setVisible(bool(hint))
         text.addWidget(self.title)
@@ -110,6 +156,12 @@ class PageHeader(QWidget):
         self.actions.setSpacing(8)
         row.addLayout(self.actions)
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = event.size().width() < max(940, self.actions.sizeHint().width() + 530)
+        self._badge.setVisible(not compact)
+        self._row.setSpacing(8 if compact else 12)
 
     def add(self, *widgets):
         for widget in widgets:
@@ -122,7 +174,8 @@ class ActionBar(CardWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.body = QVBoxLayout(self)
-        self.body.setContentsMargins(14, 10, 14, 10)
+        self.setAccessibleName("Trạng thái và thao tác")
+        self.body.setContentsMargins(14, 9, 14, 9)
         self.body.setSpacing(8)
         self.row = QHBoxLayout()
         self.row.setSpacing(8)
@@ -145,6 +198,11 @@ class Field(QWidget):
         self.titleLabel = BodyLabel(title, self)
         self.titleLabel.setWordWrap(True)
         body.addWidget(self.titleLabel)
+        self.titleLabel.setBuddy(control)
+        if not control.accessibleName():
+            control.setAccessibleName(title)
+        if note and not control.accessibleDescription():
+            control.setAccessibleDescription(note)
         body.addWidget(control)
         self.contentLabel = caption(note, self)
         self.contentLabel.setVisible(bool(note))
@@ -172,6 +230,9 @@ class Fold(QWidget):
 
     def set_open(self, on):
         self.content.setVisible(on)
+        action = "Thu gọn" if on else "Mở rộng"
+        self.button.setToolTip(f"{action} {self.button.text()}")
+        self.button.setAccessibleDescription(action)
         self.button.setIcon(FluentIcon.CHEVRON_DOWN_MED if on else FluentIcon.CHEVRON_RIGHT_MED)
 
 

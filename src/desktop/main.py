@@ -38,6 +38,7 @@ from src.desktop.ui.auto_pipeline_interface import AutoPipelineInterface
 from src.desktop.ui.advanced_setting_interface import AdvancedSettingInterface
 from src.desktop.ui.tools_interface import TOOLS, ToolsInterface
 from src.desktop.ui.component.design import ACCENT, install_vietnamese
+from src.desktop.ui.component.quick_switch import QuickSwitch
 from src.desktop.ui.home_interface import HomeInterface
 from src.desktop.ui.extractor_interface import ExtractorInterface
 from src.desktop.ui.ytdlp_interface import YtdlpInterface
@@ -189,6 +190,8 @@ class SubtitleExtractorGUI(FluentWindow):
         nav.setExpandWidth(212)
         nav.setMinimumExpandWidth(1160)
         nav.setAcrylicEnabled(False)
+        nav.addItem("quickSwitch", FluentIcon.SEARCH, "Tìm nhanh   Ctrl+K",
+                    onClick=self._show_switcher, selectable=False, tooltip="Tìm nhanh (Ctrl+K)")
         self.addSubInterface(self.autoPipelineInterface, FluentIcon.HOME, "Tự động")
         # Fluent Widgets trước bản 1.10 chưa có tiêu đề nhóm, khi đó dùng đường kẻ để ứng dụng vẫn mở được.
         header = getattr(nav, "addItemHeader", lambda text: nav.addSeparator())
@@ -202,6 +205,30 @@ class SubtitleExtractorGUI(FluentWindow):
         self.addSubInterface(self.omnivoiceInterface, FluentIcon.MICROPHONE, "Lồng tiếng")
         self.addSubInterface(self.mmoSettingInterface, FluentIcon.MARKET, "Cấu hình MMO", NavigationItemPosition.BOTTOM)
         self.addSubInterface(self.advancedSettingInterface, FluentIcon.SETTING, tr['Setting']['AdvancedSetting'], NavigationItemPosition.BOTTOM)
+
+        self.quick_shortcut = QtGui.QShortcut(QtGui.QKeySequence("Ctrl+K"), self)
+        self.quick_shortcut.activated.connect(self._show_switcher)
+
+    def _show_switcher(self, *_):
+        if not hasattr(self, "quick_switch"):
+            pages = [("Tự động", FluentIcon.HOME, "hàng loạt pipeline",
+                      lambda: self.switchTo(self.autoPipelineInterface))]
+            aliases = {"YtdlpSubInterface": "youtube link tải âm thanh",
+                       "ExtractorSubInterface": "ocr whisper nhận diện chữ giọng nói srt",
+                       "TranslationSubInterface": "srt vtt ass dịch thuật",
+                       "HomeSubInterface": "xóa chữ phục hồi nền"}
+            for i, (key, name, icon) in enumerate(TOOLS):
+                pages.append((name, icon, aliases.get(key, ""), lambda index=i: self.open_tool(index)))
+            pages.extend([
+                ("Lồng tiếng", FluentIcon.MICROPHONE, "tts giọng nói phân vai omnivoice",
+                 lambda: self.switchTo(self.omnivoiceInterface)),
+                ("Cấu hình MMO", FluentIcon.MARKET, "kiểu phụ đề khung hình giọng đọc",
+                 lambda: self.switchTo(self.mmoSettingInterface)),
+                ("Cài đặt nâng cao", FluentIcon.SETTING, "hệ thống gpu mô hình ngôn ngữ",
+                 lambda: self.switchTo(self.advancedSettingInterface)),
+            ])
+            self.quick_switch = QuickSwitch(self, pages)
+        self.quick_switch.open()
 
     def resizeEvent(self, event):
         """Mở thanh bên khi cửa sổ vừa đủ rộng. Người dùng vẫn thu gọn được bằng nút ở đầu thanh."""

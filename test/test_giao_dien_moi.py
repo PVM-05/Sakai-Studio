@@ -42,6 +42,34 @@ def window():
     patch.undo()
 
 
+def test_quick_switch_keyboard_and_empty_result(window):
+    window.switchTo(window.autoPipelineInterface)
+    window._show_switcher()
+    QTest.qWait(50)
+    dialog = window.quick_switch
+    dialog.query.setText("khong co ket qua")
+    assert dialog.results.count() == 0
+    QTest.keyClick(dialog.query, Qt.Key_Return)
+    assert dialog.isVisible()
+    dialog.query.setText("dich phu de")
+    assert dialog.results.count() == 1
+    QTest.keyClick(dialog.query, Qt.Key_Return)
+    assert not dialog.isVisible()
+    assert window.stackedWidget.currentWidget() is window.toolsInterface
+    assert window.toolsInterface.current_tool() == TOOLS[2][0]
+
+
+def test_settings_search_and_reset(window):
+    page = window.advancedSettingInterface
+    window.switchTo(page)
+    page.search_edit.setText("zzzzzzzzzzzzz")
+    assert "Không tìm thấy" in page.search_feedback.text()
+    page.search_edit.setText("ngon ngu")
+    assert "Tìm thấy" in page.search_feedback.text()
+    page.search_edit.clear()
+    assert page.search_feedback.text() == page.search_hint
+
+
 def test_each_tool_opens_from_sidebar_and_stays_marked(window):
     nav = window.navigationInterface
     for index, (key, _name, _icon) in enumerate(TOOLS):
