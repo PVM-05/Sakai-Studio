@@ -26,6 +26,9 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt, Signal, Slot, QThread
 from PySide6.QtGui import QShowEvent
+from PySide6.QtWidgets import QListWidgetItem
+from qfluentwidgets import ListWidget
+from src.desktop.ui.component.editor_timeline import EditorTimeline
 from qfluentwidgets import (
     ScrollArea, CardWidget, PushButton, PrimaryPushButton, ComboBox, StrongBodyLabel,
     BodyLabel, TransparentPushButton, CaptionLabel, InfoBar, FluentIcon, ProgressBar, TextEdit,
@@ -1172,6 +1175,8 @@ class AutoPipelineInterface(QWidget):
     def _set_pipeline_busy(self, busy: bool):
         if busy:
             self._show_progress(True)
+            self.focus_preview.setChecked(False)
+        self.focus_preview.setEnabled(not busy)
         self.setup_page.setEnabled(not busy)
         self.setAcceptDrops(not busy)
         self.btn_select_video.setEnabled(not busy)
@@ -1180,6 +1185,8 @@ class AutoPipelineInterface(QWidget):
         self.btn_run_pipeline.setEnabled(not busy and bool(self.current_video_path))
         self.btn_cancel_pipeline.setEnabled(busy)
         self.video_display.setEnabled(not busy)
+        self.timeline.setEnabled(not busy)
+        self.media_panel.setEnabled(not busy)
 
     @staticmethod
     def _dropped_videos(event):
@@ -1234,7 +1241,11 @@ class AutoPipelineInterface(QWidget):
         self.btn_select_folder = PushButton(FluentIcon.FOLDER, "Chọn thư mục", self)
         self.btn_select_video = PushButton(FluentIcon.VIDEO, "Chọn video", self)
         self.more_button = MoreButton("Thêm", (self.btn_select_folder, self.btn_nav_ytdlp), self)
-        header.add(self.btn_view_queue, self.more_button, self.btn_select_video)
+        self.focus_preview = TransparentPushButton(FluentIcon.VIEW, "Mở rộng", self)
+        self.focus_preview.setCheckable(True)
+        self.focus_preview.setToolTip("Ẩn bảng tư liệu và thiết lập để xem video lớn hơn")
+        self.focus_preview.toggled.connect(self._arrange_workspace)
+        header.add(self.focus_preview, self.btn_view_queue, self.more_button, self.btn_select_video)
         show_when_enabled(self.btn_view_queue)
         main_layout.addWidget(header)
 
@@ -1294,16 +1305,42 @@ class AutoPipelineInterface(QWidget):
         # 3. Không gian làm việc: Khung Xem Video & Nhật Ký Tiến Trình
         # -------------------------------------------------------------
         workspace_layout = QHBoxLayout()
-        workspace_layout.setSpacing(12)
+        workspace_layout.setSpacing(8)
+        self.media_panel = CardWidget(self)
+        self.media_panel.setFixedWidth(218)
+        media = QVBoxLayout(self.media_panel)
+        media.setContentsMargins(12, 12, 12, 12)
+        media.setSpacing(8)
+        self.media_count = StrongBodyLabel("Tư liệu", self.media_panel)
+        media.addWidget(self.media_count)
+        add_folder = PushButton(FluentIcon.FOLDER, "Nhập thư mục", self.media_panel)
+        add_folder.setToolTip("Thay hàng đợi bằng các video trong thư mục")
+        add_folder.clicked.connect(self._select_video_folder)
+        media.addWidget(add_folder)
+        self.media_empty = caption("Thả video vào đây hoặc chọn thư mục để nhập nhiều video.", self.media_panel)
+        media.addWidget(self.media_empty)
+        self.sources = ListWidget(self.media_panel)
+        self.sources.setAccessibleName("Video theo thứ tự xử lý")
+        self.sources.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.sources.setTextElideMode(Qt.ElideMiddle)
+        self.sources.setMinimumHeight(64)
+        self.sources.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        media.addWidget(self.sources, 1)
+        self.promote = PushButton("Đưa lên đầu", self.media_panel)
+        self.promote.setToolTip("Xem trước và xử lý video này đầu tiên")
+        self.promote.clicked.connect(self._promote_source)
+        self.sources.currentRowChanged.connect(lambda row: self.promote.setEnabled(row > 0))
+        media.addWidget(self.promote)
+        workspace_layout.addWidget(self.media_panel)
 
         self.video_display = VideoDisplayComponent(self)
         self.video_display.enable_fit_to_space()
         self.video_display.open_requested.connect(self._select_video_file)
         self.lbl_video_status = caption("Chưa chọn video", self)
         self.lbl_video_status.setTextFormat(Qt.PlainText)
-        workspace_layout.addWidget(self.video_display, 3)
+        workspace_layout.addWidget(self.video_display, 1)
 
-        monitor_card = CardWidget(self)
+        monitor_card = self.inspector = CardWidget(self)
         monitor_layout = QVBoxLayout(monitor_card)
         monitor_layout.setContentsMargins(14, 12, 14, 12)
         monitor_layout.setSpacing(6)
@@ -1339,7 +1376,9 @@ class AutoPipelineInterface(QWidget):
         progress_layout.addWidget(self.log_console, 1)
         self._show_progress(False)
 
-        workspace_layout.addWidget(monitor_card, 2)
+        monitor_card.setMinimumWidth(308)
+        monitor_card.setMaximumWidth(360)
+        workspace_layout.addWidget(monitor_card)
         main_layout.addLayout(workspace_layout, 1)
 
         # Thanh tác vụ nằm ngoài vùng cuộn để nút chính luôn thấy ở cửa sổ nhỏ
@@ -1357,7 +1396,10 @@ class AutoPipelineInterface(QWidget):
         action_bar.add(self.btn_cancel_pipeline, self.btn_run_pipeline)
         show_when_enabled(self.btn_cancel_pipeline)
         footer = QVBoxLayout()
-        footer.setContentsMargins(left, PAGE_SPACING, right, bottom)
+        footer.setContentsMargins(left, 8, right, bottom)
+        footer.setSpacing(6)
+        self.timeline = EditorTimeline(self.video_display, self)
+        footer.addWidget(self.timeline)
         footer.addWidget(action_bar)
         outer.addLayout(footer)
 
@@ -1545,8 +1587,38 @@ class AutoPipelineInterface(QWidget):
         if not files:
             InfoBar.warning("Thư mục trống", "Không tìm thấy video trong thư mục đã chọn.", parent=self, duration=3000)
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "timeline"):
+            self._arrange_workspace()
+
+    def _arrange_workspace(self, *_):
+        focus = self.focus_preview.isChecked()
+        self.focus_preview.setText("Thu lại" if focus else "Mở rộng")
+        self.focus_preview.setToolTip("Hiện lại các bảng công cụ" if focus else "Phóng lớn khung xem video")
+        self.media_panel.setVisible(not focus and self.width() >= 1140)
+        self.inspector.setVisible(not focus)
+        self.timeline.set_compact(self.height() < 690)
+
+    def _promote_source(self):
+        row = self.sources.currentRow()
+        if 0 < row < len(self.video_queue) and self.media_panel.isEnabled():
+            files = self.video_queue.copy()
+            files.insert(0, files.pop(row))
+            self._set_video_queue(files)
+
     def _set_video_queue(self, files):
         self.video_queue = list(dict.fromkeys(files))
+        self.media_count.setText(f"Tư liệu  ·  {len(self.video_queue)}")
+        self.media_empty.setVisible(not self.video_queue)
+        self.promote.setVisible(len(self.video_queue) > 1)
+        self.sources.clear()
+        for number, path in enumerate(self.video_queue, 1):
+            item = QListWidgetItem(f"{number:02}   {os.path.basename(path)}")
+            item.setToolTip(path)
+            self.sources.addItem(item)
+        self.sources.setCurrentRow(0 if self.video_queue else -1)
+        self.promote.setEnabled(False)
         first = self.video_queue[0] if self.video_queue else ""
         if first != self.current_video_path or not first or not os.path.isfile(first):
             self._select_video_file_by_path(first)
@@ -1567,6 +1639,7 @@ class AutoPipelineInterface(QWidget):
 
     def _select_video_file_by_path(self, filepath: str):
         self.current_video_path = filepath if self.video_display.load_video_preview(filepath) else None
+        self.timeline.load_source(self.current_video_path)
 
     def _cancel_pipeline(self):
         if self.pipeline_worker and self.pipeline_worker.isRunning():

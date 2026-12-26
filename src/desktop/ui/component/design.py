@@ -10,16 +10,16 @@ from qfluentwidgets import (Action, BodyLabel, CaptionLabel, CardWidget, Checkab
                             TransparentDropDownPushButton, TransparentPushButton, isDarkTheme, setCustomStyleSheet,
                             setFont)
 
-ACCENT = "#086D74"          # Màu nhấn của nút chính, thẻ đang chọn và tiến trình
+ACCENT = "#006F72"          # Màu nhấn của nút chính, thẻ đang chọn và tiến trình
 SUBTITLE_YELLOW = "#FFD84D"  # Vàng phụ đề, chỉ dùng trên khung video
-PAGE_MARGINS = (24, 14, 24, 16)
-PAGE_SPACING = 12
+PAGE_MARGINS = (14, 10, 14, 12)
+PAGE_SPACING = 9
 
 # Mỗi sắc thái gồm màu cho nền sáng và nền tối, đủ tương phản để đọc chữ nhỏ
 TONES = {
     "normal": ("#1A1D1F", "#F2F4F5"),
     "muted": ("#505E66", "#BBC7CE"),
-    "accent": ("#0B636B", "#62CBD4"),
+    "accent": ("#0B636B", "#57E4DA"),
     "success": ("#0F6B39", "#6CCB8F"),
     "warning": ("#8A5300", "#F2B84B"),
     "error": ("#B3261E", "#FF9A92"),
@@ -63,7 +63,7 @@ def set_tone(label, tone="normal"):
 def style_step(button, state):
     """Vẽ nút của một quy trình nhiều bước: đang mở, đã xong hoặc đang chờ."""
     rules = []
-    for dark, base in enumerate((ACCENT, "#4FBAC3")):
+    for dark, base in enumerate((ACCENT, "#38D9D4")):
         color = {"current": ("#FFFFFF", "#0B1F21")[dark], "done": TONES["success"][dark],
                  "waiting": TONES["normal"][dark]}[state]
         fill = f"background-color: {base};" if state == "current" else ""
@@ -76,7 +76,7 @@ def _accent_shade(self):
     """Thư viện đẩy màu nhấn lên độ sáng tối đa ở nền tối, làm màu xanh này thành chói mắt. Giữ nó dịu hơn."""
     if not isDarkTheme():
         return _library_shade(self)
-    hue = QColor("#4FBAC3")
+    hue = QColor("#38D9D4")
     return {"DARK_1": hue.darker(112), "DARK_2": hue.darker(125), "DARK_3": hue.darker(145),
             "LIGHT_1": hue.lighter(108), "LIGHT_2": hue.lighter(116), "LIGHT_3": hue.lighter(124)}.get(
                 self._name_, hue)
@@ -121,7 +121,7 @@ class _PageIcon(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#224549" if isDarkTheme() else "#D7EFEB"))
+        painter.setBrush(QColor("#193E40" if isDarkTheme() else "#D7EFEB"))
         painter.drawRoundedRect(self.rect(), 11, 11)
         self.icon.render(painter, self.rect().adjusted(10, 10, -10, -10))
         painter.end()

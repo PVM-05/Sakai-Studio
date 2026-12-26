@@ -8,7 +8,6 @@ from PySide6 import QtCore, QtWidgets, QtGui
 from qfluentwidgets import qconfig, CardWidget, TransparentToolButton, FluentIcon, RoundMenu, Action
 
 from src.core.config import config, tr
-from src.desktop.ui.component.design import SUBTITLE_YELLOW
 
 
 def format_seconds_to_hms(seconds: float) -> str:
@@ -237,7 +236,7 @@ class VideoDisplayComponent(QWidget):
             border-top-left-radius: 10px;
             border-top-right-radius: 10px;
             border: 0px solid transparent;
-        """ % SUBTITLE_YELLOW)
+        """ % "#E2E7ED")
         self.video_display.setWordWrap(True)
         self.video_display.setMinimumSize(480, 270)
         
@@ -249,7 +248,7 @@ class VideoDisplayComponent(QWidget):
         self.video_display.mouseMoveEvent = self.selection_mouse_move
         self.video_display.mouseReleaseEvent = self.selection_mouse_release
         
-        # 视频滑块 - Thanh trượt Đỏ chuẩn YouTube
+        # Thanh tua của trình phát
         self.video_slider = ClickableSlider(Qt.Horizontal)
         self.video_slider.setMinimum(1)
         self.video_slider.setFixedHeight(16)
@@ -263,7 +262,7 @@ class VideoDisplayComponent(QWidget):
                 border-radius: 2px;
             }
             QSlider::sub-page:horizontal {
-                background: #FFD84D;
+                background: #38D9D4;
                 border-radius: 2px;
             }
             QSlider::sub-page:horizontal:disabled {
@@ -274,7 +273,7 @@ class VideoDisplayComponent(QWidget):
                 border-radius: 2px;
             }
             QSlider::handle:horizontal {
-                background: #FFD84D;
+                background: #38D9D4;
                 width: 12px;
                 height: 12px;
                 margin-top: -4px;
@@ -285,7 +284,7 @@ class VideoDisplayComponent(QWidget):
                 background: #555555;
             }
             QSlider::handle:horizontal:hover {
-                background: #FFD84D;
+                background: #38D9D4;
                 width: 14px;
                 height: 14px;
                 margin-top: -5px;
@@ -429,7 +428,7 @@ class VideoDisplayComponent(QWidget):
                 background: #555555;
             }
             QSlider::handle:horizontal:hover {
-                background: #FFD84D;
+                background: #38D9D4;
             }
         """)
         self.volume_slider.valueChanged.connect(self.on_volume_changed)
@@ -457,7 +456,7 @@ class VideoDisplayComponent(QWidget):
 
         control_container.setLayout(control_layout)
         control_container.setStyleSheet("""
-            background-color: #0F0F0F;
+            background-color: #191B20;
             border-bottom-left-radius: 8px;
             border-bottom-right-radius: 8px;        
         """)
@@ -472,10 +471,10 @@ class VideoDisplayComponent(QWidget):
         self.set_controls_enabled(False)
 
     def _show_empty_stage(self):
-        """Lời mời nằm đúng chỗ của một dòng phụ đề ở chân khung hình."""
-        self.video_display.setAlignment(Qt.AlignHCenter | Qt.AlignBottom)
+        """Hiển thị vùng nhập ở giữa khung xem."""
+        self.video_display.setAlignment(Qt.AlignCenter)
         self.video_display.setCursor(Qt.PointingHandCursor)
-        self.video_display.setMargin(20)
+        self.video_display.setMargin(12)
         self.video_display.setText(self.empty_text)
 
     def set_empty_text(self, text):

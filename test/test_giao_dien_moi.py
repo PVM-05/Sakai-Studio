@@ -128,6 +128,40 @@ def test_every_page_is_dark_in_dark_theme(window):
         assert window.grab().toImage().pixelColor(corner * window.devicePixelRatioF()).lightness() < 90, page.objectName()
 
 
+def test_workspace_and_timeline(window):
+    from src.desktop.ui.component.editor_timeline import timecode
+    assert timecode(1, 30) == "00:00"
+    assert timecode(108001, 30) == "1:00:00"
+    page = window.autoPipelineInterface
+    window.switchTo(page)
+    window.resize(1500, 850)
+    QTest.qWait(250)
+    assert page.media_panel.isVisible()
+    assert page.timeline.slider is page.video_display.video_slider
+    page.focus_preview.click()
+    assert not page.media_panel.isVisible() and not page.inspector.isVisible()
+    assert page.timeline.isVisible() and page.video_display.isVisible()
+    page.focus_preview.click()
+    window.resize(960, 600)
+    QTest.qWait(250)
+    assert not page.media_panel.isVisible() and page.inspector.isVisible()
+    assert page.timeline.slider.height() == 46
+
+
+def test_promote_keeps_other_sources_in_order(window, monkeypatch):
+    page = window.autoPipelineInterface
+    original = page.video_queue
+    try:
+        page.video_queue = ["a.mp4", "b.mp4", "c.mp4"]
+        result = []
+        monkeypatch.setattr(page, "_set_video_queue", result.extend)
+        monkeypatch.setattr(page.sources, "currentRow", lambda: 2)
+        page._promote_source()
+        assert result == ["c.mp4", "a.mp4", "b.mp4"]
+    finally:
+        page.video_queue = original
+
+
 def test_clicking_empty_stage_asks_for_a_video(window):
     stage = window.toolsInterface.extractorInterface.video_display_component
     asked = []

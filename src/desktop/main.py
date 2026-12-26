@@ -53,7 +53,10 @@ class SubtitleExtractorGUI(FluentWindow):
         super().__init__()
         # Bật hiệu ứng Mica (nếu Windows hỗ trợ) để tăng độ thẩm mỹ theo taste-skill
         self.setMicaEffectEnabled(True)
-        setTheme(Theme.AUTO)
+        self.appearance = QtCore.QSettings("Sakai Studio", "Desktop")
+        self.theme_modes = {"dark": Theme.DARK, "light": Theme.LIGHT, "auto": Theme.AUTO}
+        mode = self.appearance.value("appearance", "dark")
+        setTheme(self.theme_modes.get(mode, Theme.DARK), save=False)
         setThemeColor(ACCENT, save=True)
 
         # Khởi tạo hệ thống theme listener để đồng bộ nếu cần
@@ -187,7 +190,7 @@ class SubtitleExtractorGUI(FluentWindow):
         # Mỗi công cụ là một mục riêng để mở được bằng một lần bấm.
         nav = self.navigationInterface
         nav.setReturnButtonVisible(False)
-        nav.setExpandWidth(212)
+        nav.setExpandWidth(194)
         nav.setMinimumExpandWidth(1160)
         nav.setAcrylicEnabled(False)
         nav.addItem("quickSwitch", FluentIcon.SEARCH, "Tìm nhanh   Ctrl+K",
@@ -206,8 +209,28 @@ class SubtitleExtractorGUI(FluentWindow):
         self.addSubInterface(self.mmoSettingInterface, FluentIcon.MARKET, "Cấu hình MMO", NavigationItemPosition.BOTTOM)
         self.addSubInterface(self.advancedSettingInterface, FluentIcon.SETTING, tr['Setting']['AdvancedSetting'], NavigationItemPosition.BOTTOM)
 
+        nav.addItem("appearance", getattr(FluentIcon, "PALETTE", FluentIcon.SETTING), "Giao diện", onClick=self._choose_theme,
+                    selectable=False, position=NavigationItemPosition.BOTTOM, tooltip="Chọn giao diện")
         self.quick_shortcut = QtGui.QShortcut(QtGui.QKeySequence("Ctrl+K"), self)
         self.quick_shortcut.activated.connect(self._show_switcher)
+
+    def _choose_theme(self, *_):
+        from qfluentwidgets import Action, CheckableMenu
+        if hasattr(self, "_appearance_menu"):
+            self._appearance_menu.deleteLater()
+        menu = self._appearance_menu = CheckableMenu(parent=self)
+        for key, label in (("dark", "Tối"), ("light", "Sáng"), ("auto", "Theo hệ thống")):
+            action = Action(label, menu)
+            action.setCheckable(True)
+            action.setChecked(self.appearance.value("appearance", "dark") == key)
+            action.triggered.connect(lambda checked=False, k=key: self._apply_theme(k))
+            menu.addAction(action)
+        button = self.navigationInterface.widget("appearance")
+        menu.exec(button.mapToGlobal(button.rect().topRight()))
+
+    def _apply_theme(self, key):
+        self.appearance.setValue("appearance", key)
+        setTheme(self.theme_modes[key], save=False)
 
     def _show_switcher(self, *_):
         if not hasattr(self, "quick_switch"):
