@@ -1,3 +1,5 @@
+# EN: Named groups of settings for common kinds of video.
+# VI: Các nhóm thiết lập có tên cho những loại video thường gặp.
 """Shared preset library for the GUI and CLI.
 
 Both `VideoSubtitleRemover.py` (GUI) and `backend/processor.py` (CLI)

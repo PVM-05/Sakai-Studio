@@ -1,3 +1,6 @@
+# EN: Handles subtitles stored as a separate stream. They can be removed without re-encoding
+# the picture.
+# VI: Xử lý phụ đề nằm ở luồng riêng. Loại này bỏ được mà không cần mã hóa lại hình ảnh.
 """Soft-subtitle remux helpers.
 
 These helpers intentionally stay below the processing pipeline: they never

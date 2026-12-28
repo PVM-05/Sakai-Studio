@@ -1,3 +1,5 @@
+# EN: Uses the SAM 2 model to outline an object inside a box.
+# VI: Dùng mô hình SAM 2 để tách đường viền của vật nằm trong một hộp.
 """
 SAM 2 (Segment Anything Model 2) Helper Module.
 Provides prompt-based (box / brush point) fine object segmentation

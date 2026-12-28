@@ -1,0 +1,4 @@
+interface:
+  display_name: "Sakai Video Editor UX"
+  short_description: "Cải tiến luồng dựng và biên tập phụ đề Sakai Studio"
+  default_prompt: "Dùng $sakai-video-editor-ux để rà soát và cải tiến một luồng biên tập trong Sakai Studio."

@@ -1,3 +1,6 @@
+# EN: Turns the quality measurements into a decision and suggests settings for another
+# attempt.
+# VI: Chuyển các số đo chất lượng thành kết luận và gợi ý thiết lập để thử lại.
 """Quality-gate classification for batch reports.
 
 The processor already computes cheap PSNR/SSIM/ROI/VMAF metrics when the

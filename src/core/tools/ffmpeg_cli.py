@@ -1,3 +1,5 @@
+# EN: Locates the FFmpeg and FFprobe programs.
+# VI: Xác định vị trí chương trình FFmpeg và FFprobe.
 import os
 import shutil
 import stat
@@ -10,14 +12,17 @@ from src.core.config import BASE_DIR
 class FFmpegCLI:
     
     """
-    进程管理器类，用于管理子进程的生命周期
-    使用弱引用避免内存泄漏
+    EN: Finds the FFmpeg programs.
+    VI: Tìm các chương trình FFmpeg.
     """
     _instance = None
     
     @classmethod
     def instance(cls):
-        """单例模式获取实例"""
+        """
+        EN: Return the single shared instance (Singleton pattern).
+        VI: Trả về đối tượng dùng chung duy nhất (mẫu Singleton).
+        """
         if cls._instance is None:
             cls._instance = FFmpegCLI()
         return cls._instance

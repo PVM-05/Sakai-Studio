@@ -1,0 +1,31 @@
+{
+  "errors": 16,
+  "units": 27,
+  "error_rate": 0.5925925925925926,
+  "pairs": [
+    [
+      "Chào buổi sáng.",
+      "Chào buổi sáng."
+    ],
+    [
+      "Nhà ga ở đâu?",
+      "Trạm xe bus ở đâu?"
+    ],
+    [
+      "Vui lòng đóng cửa.",
+      "Vui lòng đóng cửa."
+    ],
+    [
+      "Cảm ơn bạn đã giúp đỡ.",
+      "Cảm ơn sự giúp đỡ của bạn."
+    ],
+    [
+      "Hôm nay thời tiết đẹp.",
+      "Bản weather is nice today."
+    ],
+    [
+      "Hẹn gặp bạn ngày mai.",
+      "Chúng ta gặp nhau mai."
+    ]
+  ]
+}

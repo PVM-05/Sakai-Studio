@@ -1,3 +1,5 @@
+# EN: Simple restoration with OpenCV. Fast and without AI, but blurry on complex backgrounds.
+# VI: Phục hồi nền đơn giản bằng OpenCV. Nhanh và không cần AI, nhưng dễ mờ ở nền phức tạp.
 import cv2
 import numpy as np
 

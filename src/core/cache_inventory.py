@@ -1,3 +1,5 @@
+# EN: Lists and cleans downloaded models and temporary files.
+# VI: Liệt kê và dọn các mô hình đã tải cùng tệp tạm.
 """Local cache inventory and cleanup for model weights, proxies, engines,
 and checkpoints that VSR accumulates on disk.
 

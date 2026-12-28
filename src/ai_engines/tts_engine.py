@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+# EN: Turns subtitles into speech with OmniVoice and mixes it with the original sound.
+# VI: Chuyển phụ đề thành giọng nói bằng OmniVoice và hòa với âm thanh gốc.
 """
 Mô-đun tổng hợp giọng nói tích hợp trực tiếp mã nguồn OmniVoice chạy trên GPU NVIDIA.
 Hỗ trợ đầy đủ tất cả tính năng của mã nguồn gốc OmniVoice:
@@ -39,12 +41,6 @@ _AI_ENGINES_DIR = str(Path(__file__).resolve().parent)
 if _AI_ENGINES_DIR not in sys.path:
     sys.path.insert(0, _AI_ENGINES_DIR)
 
-from omnivoice import (
-    OmniVoice,
-    OmniVoiceConfig,
-    OmniVoiceGenerationConfig,
-    VoiceClonePrompt,
-)
 from omnivoice.utils.lang_map import LANG_IDS, LANG_NAMES, lang_display_name
 from omnivoice.utils.voice_design import _INSTRUCT_ALL_VALID, _INSTRUCT_VALID_EN, _INSTRUCT_VALID_ZH
 
@@ -54,6 +50,14 @@ from src.core.tools.ffmpeg_cli import FFmpegCLI
 from src.core.config import BASE_DIR, config as app_config
 
 logger = logging.getLogger(__name__)
+
+
+def __getattr__(name):
+    """Nạp các lớp OmniVoice khi cần, vì nạp ngay lúc mở ứng dụng mất hơn mười giây."""
+    if name in ("OmniVoice", "OmniVoiceConfig", "OmniVoiceGenerationConfig", "VoiceClonePrompt"):
+        import omnivoice
+        return getattr(omnivoice, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 @dataclass
@@ -163,6 +167,7 @@ def parse_timestamp_to_seconds(time_val: Any) -> float:
     return 0.0
 
 
+# EN: Stage 1: fixes invalid times and empty lines before any model is loaded.
 def validate_and_normalize_subtitles(
     blocks: List[SubtitleBlock],
     video_duration: float = 0.0,
@@ -292,6 +297,9 @@ def _number_to_vietnamese_words(n: int) -> str:
     return " ".join(words).strip()
 
 
+# EN: Writes numbers and percentages as Vietnamese words, because the model reads words better
+# than digits.
+# VI: Viết số và phần trăm thành chữ tiếng Việt, vì mô hình đọc chữ tốt hơn chữ số.
 def normalize_vietnamese_numbers_and_text(text: str) -> str:
     """
     Chuẩn hóa số đếm, số thập phân, phần trăm sang chữ viết tiếng Việt lưu loát.
@@ -909,6 +917,10 @@ DEFAULT_SPEAKER_PRESETS: Dict[str, Dict[str, str]] = {
 
 
 
+# EN: Main class of the dubbing feature. The model is loaded only when needed and released
+# afterwards to free GPU memory.
+# VI: Lớp chính của tính năng lồng tiếng. Mô hình chỉ nạp khi cần và được giải phóng sau đó để
+# trả lại bộ nhớ đồ họa.
 class TTSEngine:
     """
     Công cụ tổng hợp giọng nói sử dụng mã nguồn OmniVoice tích hợp, chạy trực tiếp trên GPU NVIDIA.
@@ -1224,6 +1236,7 @@ class TTSEngine:
 
     def build_generation_config(self) -> OmniVoiceGenerationConfig:
         """Tạo đối tượng OmniVoiceGenerationConfig đầy đủ từ các thiết lập hiện tại."""
+        from omnivoice import OmniVoiceGenerationConfig
         return OmniVoiceGenerationConfig(
             num_step=self.num_step,
             guidance_scale=self.guidance_scale,
@@ -1248,6 +1261,7 @@ class TTSEngine:
         if self.model is not None:
             return
 
+        from omnivoice import OmniVoice
         if torch is None or OmniVoice is None:
             raise RuntimeError("Thư viện PyTorch hoặc OmniVoice chưa được cài đặt trên môi trường hiện tại.")
 
@@ -1562,6 +1576,7 @@ class TTSEngine:
             return False
 
         try:
+            from omnivoice import VoiceClonePrompt
             self.current_prompt = VoiceClonePrompt.load(path)
             self.log(f"Đã nạp mẫu giọng nói (.pt) thành công từ: {os.path.basename(path)}")
             return True
@@ -1650,6 +1665,7 @@ class TTSEngine:
         self.load_model()
         try:
             if isinstance(audio_source, str) and audio_source.lower().endswith(".pt"):
+                from omnivoice import VoiceClonePrompt
                 prompt = VoiceClonePrompt.load(audio_source)
                 if cache_key:
                     self._speaker_prompt_cache[cache_key] = prompt
@@ -1730,6 +1746,7 @@ class TTSEngine:
 
         try:
             if os.path.exists(pt_path) and os.path.exists(wav_path) and os.path.getsize(wav_path) > 1000:
+                from omnivoice import VoiceClonePrompt
                 if hasattr(VoiceClonePrompt, "load"):
                     p = VoiceClonePrompt.load(pt_path)
                     if p is not None:
@@ -2902,6 +2919,10 @@ class TTSEngine:
             self.log(f"Lỗi khi sinh âm thanh cho câu: {str(e)}")
             return False
 
+    # EN: Fits speech into the subtitle's time. The speed change is limited so the voice still
+    # sounds natural.
+    # VI: Căn giọng nói vừa thời lượng câu phụ đề. Mức đổi tốc độ có giới hạn để giọng vẫn tự
+    # nhiên.
     @staticmethod
     def _safe_time_stretch(
         audio_arr: np.ndarray,
@@ -3125,6 +3146,8 @@ class TTSEngine:
                     mtime_str = ""
         return f"character_{spk}_{path_hash}{mtime_str}" if path_hash else f"character_{spk}"
 
+    # EN: Fixes one voice for each character before speaking starts, so the voice does not
+    # change during the video.
     def _prepare_and_lock_character_prompts(self, blocks: List[SubtitleBlock]):
         """
         Khởi tạo trước và khóa vĩnh viễn prompt âm sắc hoặc preset tiếng Việt cho từng nhân vật
@@ -3244,6 +3267,8 @@ class TTSEngine:
                 )
                 self._speaker_instruct_cache[spk] = ins_cand
 
+    # EN: Generates speech for all lines: validate the times, prepare the voices, generate,
+    # then align and check the audio track.
     def synthesize_blocks(
         self,
         blocks: List[SubtitleBlock],
@@ -3962,6 +3987,8 @@ class TTSEngine:
         self.last_report = report
         return report
 
+    # EN: Compares each line with the average voice of its character and generates it again
+    # when it differs too much.
     def _verify_and_refine_voice_consistency(
         self,
         generated_blocks_audio: List[Dict[str, Any]],
@@ -4134,6 +4161,8 @@ class TTSEngine:
         except Exception:
             return False
 
+    # EN: Lowers the original sound while the new voice is speaking (audio ducking).
+    # VI: Giảm âm lượng gốc khi giọng lồng tiếng đang nói (kỹ thuật ducking).
     @staticmethod
     def mix_audio_ducking(
         video_in: str,
@@ -4615,6 +4644,10 @@ class VietnameseAccentClassifier:
         return "bac", 0.50
 
 
+# EN: Chooses voices for all characters together, so that two characters do not receive the
+# same one while others are free.
+# VI: Chọn giọng cho tất cả nhân vật cùng lúc, để hai nhân vật không bị trùng giọng khi vẫn
+# còn giọng khác.
 class GlobalVoiceAllocator:
     """
     Thuật toán phân bổ giọng nói toàn cục không trùng lặp (Non-Colliding Global Voice Allocator).

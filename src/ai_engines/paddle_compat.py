@@ -1,3 +1,5 @@
+# EN: Hides the differences between PaddleOCR versions 2 and 3.
+# VI: Che đi khác biệt giữa PaddleOCR phiên bản 2 và 3.
 """PaddleOCR 2.x/3.x compatibility helpers.
 
 PaddleOCR 3.0 removed ``use_gpu``/``show_log``/``use_angle_cls`` from the
@@ -360,9 +362,20 @@ def _extract_text_v3(model, frame: np.ndarray, threshold: float) -> List[Tuple[l
         if not isinstance(data, dict):
             continue
         data = data.get("res", data)
-        polys = data.get("rec_polys") or data.get("dt_polys") or []
-        scores = data.get("rec_scores") or []
-        texts = data.get("rec_text") or data.get("rec_texts") or []
+        polys = data.get("rec_polys")
+        if polys is None or len(polys) == 0:
+            polys = data.get("dt_polys")
+        if polys is None:
+            continue
+        scores = data.get("rec_scores")
+        scores = [] if scores is None else scores
+        texts = data.get("rec_texts")
+        if texts is None:
+            texts = data.get("rec_text")
+        if isinstance(texts, str):
+            texts = [texts]
+        elif texts is None:
+            texts = []
         
         for idx, poly in enumerate(polys):
             try:

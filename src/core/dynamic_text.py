@@ -1,3 +1,7 @@
+# EN: Tracks moving text through a video. Each piece of text becomes a Track that stores its
+# four corners at every frame.
+# VI: Bám theo chữ chuyển động trong video. Mỗi cụm chữ là một Track lưu bốn góc của chữ ở
+# từng khung hình.
 """Local OCR, independently tracked text layers and perspective-aware Vietnamese rendering."""
 from __future__ import annotations
 
@@ -33,6 +37,10 @@ def interpolate(samples, keys, i):
     return samples[a] + (samples[b] - samples[a]) * ((i-a)/(b-a))
 
 
+# EN: One piece of text: its content, position over time, translation and the action to take
+# (keep, erase or replace).
+# VI: Một cụm chữ: nội dung, vị trí theo thời gian, bản dịch và thao tác cần làm (giữ, xóa
+# hoặc thay).
 @dataclass(eq=False)
 class Track:
     text: str
@@ -50,6 +58,12 @@ class Track:
     fade_out: int = 0
     companion: bool = False  # Dòng dịch đi kèm chữ Trung: chỉ xóa, không dịch lại
     shared: bool = False  # Runtime link to the removal workspace, saved as a normal protection.
+
+    windows: list | None = None
+    segment_text: dict[int,str] = field(default_factory=dict)
+    caption_only: bool = False
+    font_scale: int = 100
+    review_reason: str = ""  # Runtime explanation for the OCR review list.
 
     def __post_init__(self):
         self.samples = {i: np.asarray(q, np.float32) for i,q in self.samples.items()}
@@ -76,10 +90,44 @@ class Track:
             self.corrections[i] = quad - interpolate(self.samples, self.keys, i)
 
 
+def join_caption_parts(readings, shape):
+    """Join two adjacent OCR fragments only when together they form a centred subtitle."""
+    if len(readings) < 2:
+        return readings
+    h, w = shape[:2]
+    lines = []
+    for i, (_, q) in enumerate(readings):
+        dx, dy = q[1] - q[0]
+        x, y, bw, bh = cv2.boundingRect(q)
+        if (dx > 0 and abs(dy) < .065*dx and .72*h < y+bh/2 < .97*h
+                and .014*h < bh < .15*h and x > .06*w and x+bw < .94*w):
+            lines.append((x, x+bw, y, bh, i))
+    merged, consumed = {}, set()
+    lines.sort()
+    for k, (x, right, y, height, i) in enumerate(lines):
+        if i in consumed or (x+right)/2 >= .47*w:
+            continue
+        for left, end, top, size, j in lines[k+1:]:
+            if left-right > 1.35*height:
+                break
+            if (j in consumed or left-right < -.16*height or (left+end)/2 <= .53*w
+                    or abs((x+end)/2 - w/2) > .037*w or abs(y+height/2-top-size/2) > .26*min(height,size)
+                    or not .73 < size/height < 1.37):
+                continue
+            upper, lower = min(y,top), max(y+height,top+size)-1
+            text = readings[i][0].rstrip() + " " + readings[j][0].lstrip()
+            merged[i] = (text, np.float32([[x,upper],[end-1,upper],[end-1,lower],[x,lower]]))
+            consumed.update((i, j))
+            break
+    return [merged.get(i, entry) for i, entry in enumerate(readings) if i not in consumed or i in merged]
+
+
 def read_ocr(max_width=None, *, dense=False, engine=None):
     """Pass the `engine` of another reader to read at a second width without loading the models twice."""
-    from src.ai_engines.text_reader import TextReader
-    engine = engine or TextReader(limit=448 if dense else None)
+    from src.ai_engines.removal_ocr import make_reader
+    from src.core.ocr_policy import Recognition
+    policy = Recognition.current()
+    engine = engine or make_reader(dense)
 
     def detect(frame):
         h, w = frame.shape[:2]
@@ -91,7 +139,8 @@ def read_ocr(max_width=None, *, dense=False, engine=None):
             return []
         return [(text.strip(), np.asarray(points, np.float32)*scale) for points, text, score
                 in zip(result.boxes, result.txts, result.scores)
-                if text.strip() and score >= 0.5 and cv2.contourArea(np.float32(points)) >= 20]
+                if policy.accepts(text, score) and np.shape(points) == (4, 2)
+                and np.isfinite(points).all() and cv2.contourArea(np.float32(points)) >= 20]
     detect.engine = engine
     return detect
 
@@ -186,6 +235,10 @@ def _linger(images, start, q, direction):
     return count
 
 
+# EN: OCR is slow, so it only runs every few frames. Between two readings the text is followed
+# forwards and backwards, and both paths are blended by distance.
+# VI: OCR chậm nên chỉ chạy cách vài khung hình. Giữa hai lần đọc, chữ được bám theo cả chiều
+# xuôi và chiều ngược, rồi hòa hai quỹ đạo theo khoảng cách.
 def scan_motion(frames, detect, step=6, stop=None, progress=None, count=None, repair=None, *, cuts=None):
     """Buffer only one interval. Track new detections backwards as well as forwards."""
     tracks, active, images = [], [], []
@@ -337,6 +390,47 @@ def settle_static(tracks, gap=12):
     return result
 
 
+def consolidate_captions(tracks, shape):
+    """Repair split readings on fresh scans only, without extending across unseen frames."""
+    h, w = shape[:2]
+    result, recent = [], []
+    for t in sorted(tracks, key=lambda track: track.start):
+        q = t.quad(t.start)
+        center = q.mean(axis=0)
+        key = "".join(c for c in t.text.casefold() if c.isalnum())
+        if (not key or t.corrections or t.action != "keep" or center[1] < .72*h
+                or abs(center[0] - w/2) > .25*w or abs(q[1,1]-q[0,1]) > .07*(q[1,0]-q[0,0])):
+            result.append(t)
+            continue
+        recent = [(p, text) for p, text in recent if p.end >= t.start-1]
+        for p, text in reversed(recent):
+            box = p.quad(min(p.end, t.start))
+            size = max(1., box[3,1]-box[0,1])
+            if abs(box[:,0].mean()-w/2) > .06*w or np.max(np.abs(box[:,1]-q[:,1])) > .27*size:
+                continue
+            # A duplicate fragment completely inside a longer, simultaneous reading.
+            if (t.end <= p.end and len(key) >= 2 and key in text and
+                    q[:,0].min() >= box[:,0].min()-.2*size and q[:,0].max() <= box[:,0].max()+.2*size):
+                break
+            if t.start != p.end+1 or np.abs(q-box).max() > .28*size:
+                continue
+            if not (key == text or (t.end-t.start <= 3 and len(key) >= 3 and text.startswith(key))):
+                continue
+            # One edge occasionally jumps inward when the OCR misses a prefix.
+            # Reject movement of both edges or a change of baseline.
+            if any(np.max(np.abs(sample[:,1]-box[:,1])) > .28*size or
+                   min(np.max(np.abs(sample[side,0]-box[side,0])) for side in ([0,3],[1,2])) > .28*size
+                   or sample[:,0].min() < box[:,0].min()-.28*size
+                   or sample[:,0].max() > box[:,0].max()+.28*size for sample in t.samples.values()):
+                continue
+            p.add(t.end, box.copy())
+            break
+        else:
+            result.append(t)
+            recent.append((t,key))
+    return result
+
+
 def _match(active, predicted, detections):
     pairs = []
     for t in active:
@@ -409,7 +503,11 @@ def _dimensions(quad):
 
 
 FACES = {"bold":"segoeuib.ttf","regular":"segoeui.ttf","serif":"timesbd.ttf",
-         "narrow":"arialnb.ttf","mono":"consolab.ttf","arial":"arialbd.ttf"}
+         "narrow":"arialnb.ttf","mono":"consolab.ttf","arial":"arialbd.ttf",
+         "italic":"segoeuii.ttf", "bold_italic":"segoeuiz.ttf", "times_italic":"timesi.ttf",
+         "georgia":"georgia.ttf", "tahoma":"tahomabd.ttf", "verdana":"verdana.ttf",
+         "calibri":"calibri.ttf", "cambria":"cambriab.ttf", "black":"seguibl.ttf",
+         "light":"segoeuil.ttf"}
 
 
 def sample_ink(frame,q):
@@ -495,6 +593,10 @@ def _lettering(text, w, h, light,face="bold",ink="",outline=True):
 
 
 def _paste(frame, q, text, light, style="plain", opacity=1.0, *, track=None):
+    # Scale only the typesetting area. The OCR removal polygon stays at source size.
+    if track is not None and track.font_scale != 100:
+        center = q.mean(0)
+        q = (q-center)*(track.font_scale/100)+center
     x, y, w, h = cv2.boundingRect(q)
     x0, y0 = max(x,0), max(y,0)
     if x+w <= x0 or y+h <= y0:
@@ -508,7 +610,7 @@ def _paste(frame, q, text, light, style="plain", opacity=1.0, *, track=None):
         options = (track.face,track.ink,track.outline)
         # Keep the glyph raster constant through minor changes in OCR dimensions.
         ref = track.quad((track.start+track.end)//2)
-        rw,rh = _dimensions(ref)
+        rw,rh = (v*track.font_scale/100 for v in _dimensions(ref))
         if style=="vertical":
             rw,rh = rh,rw
         if .8<qw/rw<1.25 and .8<qh/rh<1.25:
@@ -800,17 +902,194 @@ def _plain_ink(crop, box, mask, line):
     return tight if vivid >= 0.6 else mask
 
 
+_SIDES = [(1,1),(0,1),(1,0),(-1,1),(1,-1),(-1,0),(0,-1),(-1,-1)]
+
+
+def _shifted(mask, dx, dy):
+    h,w = mask.shape
+    out = np.zeros_like(mask)
+    out[max(0,dy):h+min(0,dy),max(0,dx):w+min(0,dx)] = mask[max(0,-dy):h+min(0,-dy),max(0,-dx):w+min(0,-dx)]
+    return out
+
+
+def _with_shadow(crop, mask, line, others=None):
+    """Grow the mask on the sides where a soft shadow darkens the backdrop all along the line.
+
+    The edge of a shadow left behind draws the letters again as faint marks. `others` holds the lettering
+    of every line, which is no backdrop to compare with.
+    """
+    ys,xs = np.nonzero(mask)
+    if not len(xs):
+        return mask
+    others = mask if others is None else others
+    reach = int(np.clip(line*0.2,4,12))
+    h,w = mask.shape
+    light = cv2.cvtColor(crop,cv2.COLOR_BGR2GRAY).astype(np.float32)
+    across = np.ptp(xs) >= np.ptp(ys)
+    low,high = (xs.min(),xs.max()) if across else (ys.min(),ys.max())
+    parts = max(3,min(12,int((high-low)/max(1,line*1.2))))
+    grown = mask > 0
+    for dx,dy in _SIDES:
+        covered,best,first = mask > 0,None,None
+        for step in range(1,reach+1):
+            moved = _shifted(mask,dx*step,dy*step) > 0
+            y,x = np.nonzero(moved & ~covered & (others == 0))
+            covered |= moved
+            # Compare each point with the backdrop just past the shadow on the same side. A slope or a dark
+            # object of the scene does not follow the letters, so it cancels out along the line.
+            ahead = reach+3-step
+            fy,fx = y+dy*ahead,x+dx*ahead
+            keep = (fy >= 0) & (fy < h) & (fx >= 0) & (fx < w)
+            y,x,fy,fx = y[keep],x[keep],fy[keep],fx[keep]
+            keep = others[fy,fx] == 0
+            y,x,fy,fx = y[keep],x[keep],fy[keep],fx[keep]
+            drop = (light[y,x]-light[fy,fx])/np.maximum(light[fy,fx],20)
+            part = np.clip(((x if across else y)-low)*parts//max(1,high-low+1),0,parts-1)
+            means = [np.median(drop[part == n]) for n in range(parts) if np.count_nonzero(part == n) >= 8]
+            depth = -np.median(means) if len(means) >= max(2,parts*0.5) else 0
+            first = depth if first is None else first
+            # A shadow is deepest at the letters and fades from there. The dark edge of a sign stays even.
+            if first < 0.08 or (step == 2 and depth > 0.9*first):
+                best = None
+                break
+            if depth < 0.04 or np.mean(np.less(means,-0.02)) < 0.7:
+                break
+            best = covered.copy()
+        else:
+            # A shadow fades out within reach. An even dark face, such as a sign, goes on to its border.
+            best = None
+        if best is not None:
+            grown |= best
+    return grown.astype(mask.dtype)*mask.max()
+
+
+def _cover_dark_outline(crop, strokes, line):
+    """Cover the thin rim outside bright subtitles with thick dark outlines."""
+    if line < 28 or not strokes.any():
+        return strokes
+    light = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    bright = cv2.inRange(light, 208, 255) & strokes
+    if cv2.countNonZero(bright) < .035 * cv2.countNonZero(strokes):
+        return strokes
+    radius = max(2, round(line*.055))
+    # Inspect the outer ring separately: a dark centre in a white outline or
+    # a thin offset shadow must not be mistaken for a thick subtitle border.
+    inner = max(1, round(line*.05))
+    outer = max(inner+1, round(line*.075))
+    fringe = cv2.subtract(cv2.dilate(bright, _disc(2*outer+1)), cv2.dilate(bright, _disc(2*inner+1)))
+    count = cv2.countNonZero(fringe)
+    if not count or cv2.countNonZero(fringe & cv2.inRange(light, 0, 74)) < .68 * count:
+        return strokes
+    # Grow only near bright cores. Leave unrelated patterns and object edges intact.
+    near = cv2.dilate(bright, _disc(2*round(line*.20)+1))
+    return strokes | (cv2.dilate(strokes, _disc(2*min(6,radius)+1)) & near)
+
+
+def _outlined_caption(frame, q):
+    """Isolate white ink with a consistent dark border, even over fine line art."""
+    x, y, w, h = cv2.boundingRect(q.astype(np.float32))
+    if (h < 32 or w < 3*h or abs(q[1,1]-q[0,1]) > .15*h
+            or x < 0 or y < 0 or x+w > frame.shape[1] or y+h > frame.shape[0]):
+        return
+    pad = round(.12*h)
+    roi = np.s_[max(0,y-pad):y+h+pad, max(0,x-pad):x+w+pad]
+    crop = frame[roi]
+    light = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    relief = cv2.morphologyEx(light, cv2.MORPH_TOPHAT, _disc(round(.26*h)|1))
+    bright = cv2.inRange(crop, (175,)*3, (255,)*3)
+    box = np.zeros_like(light)
+    cv2.fillConvexPoly(box, np.rint(q-[roi[1].start,roi[0].start]).astype(np.int32), 255)
+    ink = bright & box & cv2.inRange(relief, 75, 255)
+    # Reject isolated highlights that do not have their own dark surround.
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(ink)
+    keep = np.zeros(n, np.uint8)
+    reach = max(2, round(.052*h))
+    kernel = _disc(2*reach+1)
+    for i, (u,v,a,b,area) in enumerate(stats[1:], 1):
+        if area < max(2, .00045*h*h) or b > .88*h or a > 1.4*h:
+            continue
+        patch = np.s_[max(0,v-reach):v+b+reach, max(0,u-reach):u+a+reach]
+        part = (labels[patch] == i).astype(np.uint8)
+        rim = (cv2.dilate(part, kernel) > 0) & (ink[patch] == 0)
+        if rim.any() and (light[patch][rim] < 135).mean() >= .75:
+            keep[i] = 255
+    ink = keep[labels]
+    pixels = cv2.countNonZero(ink)
+    if not .027*w*h < pixels < .22*w*h or np.median(light[ink > 0]) < 225:
+        return
+    xs = np.flatnonzero(ink.any(axis=0))
+    if xs[-1]-xs[0] < .68*w:
+        return
+    radius = max(3, round(.098*h))
+    mask = cv2.dilate(ink, _disc(2*radius+1))
+    # Only take over from the general mask on strong evidence of a thick rim.
+    ring = cv2.subtract(cv2.dilate(ink, kernel), cv2.dilate(ink, _disc(2*max(1,reach//2)+1)))
+    if not ring.any() or (light[ring > 0] < 125).mean() < .88:
+        return
+    return roi, mask
+
+
+def _trailing_exclamation(frame, q):
+    """Recover an isolated outlined ! missed at the end of a centered subtitle."""
+    left, top = np.floor(q.min(axis=0)).astype(int)
+    right, bottom = np.ceil(q.max(axis=0)).astype(int)
+    h = bottom - top
+    offset = frame.shape[1] - left - right  # ideal extra width for a centered row
+    if (h < 25 or right-left < 3*h or top < .7*frame.shape[0]
+            or not .12*h < offset < 1.3*h or abs(q[1,1]-q[0,1]) > .12*h):
+        return
+    patch = frame[top:bottom, right:right+round(.76*h)]
+    if not patch.size:
+        return
+    white = cv2.inRange(patch, (175,)*3, (255,)*3)
+    _, labels, stats, centers = cv2.connectedComponentsWithStats(white)
+    for i, (x, y, w, length, _) in enumerate(stats[1:], 1):
+        if not (.15*h <= centers[i,0] <= .65*h and .15*h <= y <= .48*h
+                and .16*h <= length <= .42*h and w <= .12*h and length >= 2.8*w
+                and centers[i,0] < 2*offset):
+            continue
+        for j, (dx, dy, dw, dh, _) in enumerate(stats[1:], 1):
+            if not (abs(centers[j,0]-centers[i,0]) <= .045*h and 0 < dy-y-length <= .13*h
+                    and .02*h <= min(dw,dh) <= max(dw,dh) <= .13*h):
+                continue
+            mark = ((labels == i) | (labels == j)).astype(np.uint8)
+            rim = cv2.dilate(mark, _disc(2*max(1,round(.035*h))+1)) > mark
+            if rim.any() and (cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)[rim] < 100).mean() >= .65:
+                pad = round(.1*h)
+                return ((right+min(x,dx)-pad, top+y-pad),
+                        (right+max(x+w,dx+dw)+pad, top+dy+dh+pad))
+
+
 def _erase_area(mask, track, q, frame, refine=None):
     """Automatic readings lose only their strokes. A box drawn or adjusted by hand is erased whole."""
     if frame is not None and track.text and not track.corrections and not track.touchup:
+        punctuation = _trailing_exclamation(frame, q)
+        if punctuation:
+            cv2.rectangle(mask, *punctuation, 255, -1)
+        precise = _outlined_caption(frame, q)
+        if precise is not None:
+            roi, strokes = precise
+            if refine is not None:
+                strokes = refine(frame, track, q, roi, strokes) & strokes
+            mask[roi] |= strokes
+            return roi, strokes, min(_dimensions(q))
         found = lettering(frame,q)
         if found is not None:
             roi,strokes = found
-            mask[roi] |= strokes if refine is None else refine(frame,track,q,roi,strokes)
-            return
+            strokes = (_cover_dark_outline(frame[roi], strokes, min(_dimensions(q)))
+                       if refine is None else refine(frame,track,q,roi,strokes))
+            mask[roi] |= strokes
+            return roi,strokes,min(_dimensions(q))
     box = np.zeros_like(mask)
     cv2.fillConvexPoly(box,np.rint(q).astype(np.int32),255)
     mask |= cv2.dilate(box,np.ones((5,5),np.uint8))
+
+
+def _erase_shadows(mask, lines, frame):
+    """Second pass, once the letters of all lines are known."""
+    letters = mask.copy()
+    for roi,strokes,line in filter(None,lines):
+        mask[roi] |= _with_shadow(frame[roi],strokes,line,letters[roi])
 
 
 def _close_slivers(mask, size=9):
@@ -818,6 +1097,8 @@ def _close_slivers(mask, size=9):
     return cv2.morphologyEx(padded,cv2.MORPH_CLOSE,_disc(size))[size:-size,size:-size]
 
 
+# EN: Marks the pixels of the letters to erase at one frame.
+# VI: Đánh dấu các điểm ảnh thuộc nét chữ cần xóa tại một khung hình.
 def removal_mask(shape, tracks, index, frame=None, refine=None):
     """Mask of the lettering removed at this frame and mask of pixels never usable as background.
 
@@ -825,9 +1106,8 @@ def removal_mask(shape, tracks, index, frame=None, refine=None):
     """
     pending = _pending(tracks, index)
     hole = np.zeros(shape[:2], np.uint8)
-    for t,q in pending:
-        if t.action != "protect":
-            _erase_area(hole,t,q,frame,refine)
+    lines = [_erase_area(hole,t,q,frame,refine) for t,q in pending if t.action != "protect" and not t.caption_only]
+    _erase_shadows(hole,lines,frame)
     if frame is not None and hole.any():
         # Slivers left between two lines would survive as specks on the repainted face.
         hole = _close_slivers(hole)
@@ -839,7 +1119,7 @@ def removal_mask(shape, tracks, index, frame=None, refine=None):
             cv2.fillConvexPoly(blocked, np.rint(q).astype(np.int32), 255)
     # Lettering can fade in before OCR sees it and out after OCR loses it.
     for t in tracks:
-        if t.action in ("erase","replace") and not t.start <= index <= t.end:
+        if not t.caption_only and t.action in ("erase","replace") and not t.start <= index <= t.end:
             if t.start-FADE_MARGIN <= index <= t.end+FADE_MARGIN:
                 edge = np.rint(t.quad(t.start if index < t.start else t.end)).astype(np.int32)
                 cv2.fillConvexPoly(blocked, edge, 255)
@@ -866,6 +1146,8 @@ def _mask_groups(mask, lama):
         yield np.s_[max(0,y-pad):y+h+pad, max(0,x-pad):x+w+pad], (x,y)
 
 
+# EN: Draws the translations over the restored background.
+# VI: Vẽ bản dịch lên nền đã phục hồi.
 def compose(original, background, tracks, index):
     """Draw translations and protected pixels over an already restored background."""
     pending = _pending(tracks, index)
@@ -881,10 +1163,9 @@ def render(frame, tracks, index, lama=None, *, overlay_only=False, history=None,
     if overlay_only and not any(t.touchup for t,_ in pending):
         return _draw_translations(frame.copy(),pending,index,frame)
     mask = np.zeros(frame.shape[:2], np.uint8)
-    for t, q in pending:
-        if t.action=="protect" or (overlay_only and not t.touchup):
-            continue
-        _erase_area(mask,t,q,frame,refine)
+    lines = [_erase_area(mask,t,q,frame,refine) for t,q in pending
+             if t.action!="protect" and not t.caption_only and (t.touchup or not overlay_only)]
+    _erase_shadows(mask,lines,frame)
     for t,q in pending:
         if t.action=="protect":
             cv2.fillConvexPoly(mask,np.rint(q).astype(np.int32),0)

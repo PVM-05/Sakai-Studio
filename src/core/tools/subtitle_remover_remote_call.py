@@ -1,3 +1,7 @@
+# EN: Carries messages from the removal process back to the window through a queue, because
+# two processes do not share memory.
+# VI: Chuyển thông báo từ tiến trình xóa phụ đề về cửa sổ qua hàng đợi, vì hai tiến trình
+# không dùng chung bộ nhớ.
 import multiprocessing
 import queue as queue_mod
 import threading

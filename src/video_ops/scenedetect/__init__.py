@@ -1,4 +1,7 @@
 # -*- coding: utf-8 -*-
+# EN: Third-party code: the PySceneDetect library, used to find scene changes.
+# VI: Mã của bên thứ ba: thư viện PySceneDetect, dùng để tìm chỗ chuyển cảnh.
+
 #
 #            PySceneDetect: Python-Based Video Scene Detector
 #   -------------------------------------------------------------------

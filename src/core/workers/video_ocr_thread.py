@@ -1,3 +1,5 @@
+# EN: Qt thread that runs OCR on a video without freezing the window.
+# VI: Luồng Qt chạy OCR trên video mà không làm treo cửa sổ.
 import cv2
 from PySide6.QtCore import Signal, QThread
 from src.ai_engines.translator import SubtitleBlock

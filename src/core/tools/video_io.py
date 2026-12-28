@@ -1,3 +1,7 @@
+# EN: Reads frames ahead in a thread and writes video through FFmpeg, keeping the colours of
+# the source.
+# VI: Đọc trước khung hình bằng luồng riêng và ghi video qua FFmpeg, giữ đúng màu của video
+# gốc.
 from collections import deque
 import os
 import queue
@@ -148,8 +152,9 @@ def build_color_metadata_ffmpeg_args(color_meta: Optional[Dict[str, str]]) -> Li
 
 class FramePrefetcher:
     """
-    后台线程预解码视频帧，使 I/O 与模型推理重叠。
-    接口兼容 cv2.VideoCapture（read/release）。
+    EN: Decodes frames in a background thread. It has the same read and release methods as
+    cv2.VideoCapture.
+    VI: Giải mã khung hình trong luồng nền. Có các hàm read và release giống cv2.VideoCapture.
     """
 
     def __init__(self, video_cap, buffer_size=10):
@@ -186,7 +191,10 @@ class FramePrefetcher:
                 self._safe_release_cap()
 
     def read(self):
-        """读取下一帧，接口与 cv2.VideoCapture.read() 一致。"""
+        """
+        EN: Read the next frame, like cv2.VideoCapture.read().
+        VI: Đọc khung tiếp theo, giống cv2.VideoCapture.read().
+        """
         # Luồng nền chỉ báo hết video một lần. Đọc tiếp mà không ghi nhớ sẽ chờ mãi mãi.
         if self._ended:
             return False, None
@@ -199,7 +207,10 @@ class FramePrefetcher:
         return self.cap.get(propId)
 
     def stop(self):
-        """停止预读取，不释放底层 video_cap。"""
+        """
+        EN: Stop reading ahead without closing video_cap.
+        VI: Dừng đọc trước mà không đóng video_cap.
+        """
         self._stopped = True
         try:
             while not self._buffer.empty():

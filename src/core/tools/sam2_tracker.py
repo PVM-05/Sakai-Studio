@@ -1,3 +1,5 @@
+# EN: Uses SAM 2 to follow an outlined object through several frames.
+# VI: Dùng SAM 2 để bám theo vật đã tách viền qua nhiều khung hình.
 import os
 import cv2
 import numpy as np

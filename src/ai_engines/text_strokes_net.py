@@ -1,3 +1,5 @@
+# EN: Neural network used by text_strokes.py. Only the prediction part is included, not the
+# training.
 """Mạng tách nét chữ, chỉ giữ phần suy luận.
 
 Rút gọn từ Hi-SAM (https://github.com/ymy-k/Hi-SAM) và Segment Anything của Meta,

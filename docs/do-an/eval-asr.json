@@ -1,0 +1,56 @@
+{
+  "errors": 0,
+  "units": 48,
+  "error_rate": 0.0,
+  "pairs": [
+    [
+      "Good morning.",
+      "Good morning."
+    ],
+    [
+      "Where is the train station?",
+      "Where is the train station?"
+    ],
+    [
+      "Please close the door.",
+      "Please close the door."
+    ],
+    [
+      "Thank you for your help.",
+      "Thank you for your help."
+    ],
+    [
+      "The weather is nice today.",
+      "The weather is nice today."
+    ],
+    [
+      "See you tomorrow.",
+      "See you tomorrow."
+    ],
+    [
+      "Good morning.",
+      "Good morning."
+    ],
+    [
+      "Where is the train station?",
+      "Where is the train station?"
+    ],
+    [
+      "Please close the door.",
+      "Please close the door."
+    ],
+    [
+      "Thank you for your help.",
+      "Thank you for your help."
+    ],
+    [
+      "The weather is nice today.",
+      "The weather is nice today."
+    ],
+    [
+      "See you tomorrow.",
+      "See you tomorrow."
+    ]
+  ],
+  "torch_peak_allocated_mib": 181.8486328125
+}

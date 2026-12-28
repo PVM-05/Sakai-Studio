@@ -1,3 +1,5 @@
+# EN: Warns about known security problems in bundled libraries.
+# VI: Cảnh báo lỗi bảo mật đã biết trong các thư viện đi kèm.
 """Runtime security checks for bundled native dependencies."""
 
 from __future__ import annotations

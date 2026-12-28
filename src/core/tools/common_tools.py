@@ -37,7 +37,8 @@ def is_image_file(filename):
 
 def is_video_or_image(filename):
     file_extension = os.path.splitext(filename)[-1].lower()
-    # 检查扩展名是否在定义的视频或图片文件后缀集合中
+    # EN: Check the extension against the supported video and image types
+    # VI: So phần mở rộng với các loại video và ảnh được hỗ trợ
     return file_extension in video_extensions or file_extension in image_extensions
 
 def merge_big_file_if_not_exists(dir, file, man_filename = None):

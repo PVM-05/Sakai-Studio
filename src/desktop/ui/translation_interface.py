@@ -1,4 +1,7 @@
 # -*- coding: utf-8 -*-
+# EN: Subtitle translation page: opens a subtitle file, translates it and lets the user edit
+# every line in a table.
+# VI: Trang dịch phụ đề: mở tệp phụ đề, dịch và cho sửa từng câu trong bảng.
 """
 Giao diện Dịch Thuật Phụ Đề SRT / VTT / ASS Chuyên Nghiệp.
 Tích hợp nạp Video / Phụ đề, Trình phát Video Preview, Trích phụ đề OCR tự động & Đồng bộ thời gian.
@@ -6,27 +9,51 @@ Tích hợp nạp Video / Phụ đề, Trình phát Video Preview, Trích phụ 
 
 from __future__ import annotations
 
-import os
+import hashlib
 import json
+import os
+import re
 import threading
 from pathlib import Path
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QTableWidgetItem,
-    QHeaderView, QAbstractItemView
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
+    QMessageBox, QSizePolicy
 )
-from PySide6.QtCore import Qt, Signal, Slot, QSaveFile, QIODevice
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import Qt, Signal, Slot, QSaveFile, QIODevice, QTimer, QSignalBlocker
 from qfluentwidgets import (
-    CardWidget, PushButton, ComboBox, EditableComboBox, TableWidget, TitleLabel,
+    PushButton, ComboBox, EditableComboBox, TitleLabel,
     BodyLabel, InfoBar, FluentIcon, ProgressBar, PrimaryPushButton, LineEdit,
     PasswordLineEdit, CheckBox, CaptionLabel, SubtitleLabel
 )
 
 from src.ai_engines.translator import SubtitleTranslator, parse_srt, blocks_to_srt, SubtitleBlock, fetch_accessible_models
 from src.ai_engines.translator import blocks_to_bilingual_srt
-from src.desktop.ui.component.design import PAGE_MARGINS, PAGE_SPACING, ActionBar, Field, PageHeader, caption
+from PySide6.QtGui import QStandardItem
+from src.desktop.ui.component.captions import CaptionEditor
+from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ActionBar, Field, MoreButton, PageHeader,
+                                             StudioPanel, caption)
 from src.core.tools.folder_memory import FolderMemoryDialog
 
-# File cấu hình lưu API Settings người dùng
+
+# EN: Points out lines worth checking. It never changes the translation by itself.
+def review_reason(source, target):
+    """Dấu hiệu để người dùng xem lại, không tự ý đổi bản dịch."""
+    if not target or not target.strip():
+        return ""
+    original, translated = [re.sub(r"<[^>]*>", "", s).casefold() for s in (source, target)]
+    if sorted(re.findall(r"\d+", original)) != sorted(re.findall(r"\d+", translated)):
+        return "Số liệu khác câu gốc"
+    a, b = re.findall(r"\w+", original), re.findall(r"\w+", translated)
+    if a == b and len(a) >= 2:
+        return "Bản dịch trùng câu gốc"
+    if len(a) >= 3 and len(b) >= 3:
+        triples = set(zip(a, a[1:], a[2:]))
+        if any(t in triples for t in zip(b, b[1:], b[2:])):
+            return "Còn cụm từ giống câu gốc"
+    return ""
+
+
 CONFIG_API_FILE = Path(os.environ.get("SAKAI_CONFIG_DIR") or Path(__file__).parent.parent / "config") / "translation_api_config.json"
 
 _OBF_SECRET = b"SakaiStudio_LocalKeyProtection_v1"
@@ -248,6 +275,8 @@ PROVIDERS_INFO = {
 
 
 
+# EN: Page logic. Translation engines are in ai_engines/translator.py.
+# VI: Phần điều khiển của trang. Các bộ dịch nằm trong ai_engines/translator.py.
 class TranslationInterface(QWidget):
     """
     Giao diện Chuyên biệt cho Dịch phụ đề SRT & Trích xuất Video.
@@ -259,6 +288,12 @@ class TranslationInterface(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent=parent)
         self.setObjectName("TranslationInterface")
+        self._review_rows = {}
+        self._draft_path = None
+        self._draft_dirty = False
+        self._draft_timer = QTimer(self)
+        self._draft_timer.setSingleShot(True)
+        self._draft_timer.timeout.connect(self.flush_draft)
         self.current_srt_path = None
         self.current_video_path = None
         self._is_stopped = False
@@ -272,7 +307,6 @@ class TranslationInterface(QWidget):
         self.api_key_verified: bool = False
 
         self._init_ui()
-        self._edit_triggers = self.table.editTriggers()
         self._load_saved_api_config()
         self._connect_signals()
         self._sync_actions()
@@ -283,14 +317,30 @@ class TranslationInterface(QWidget):
         main_layout.setSpacing(PAGE_SPACING)
 
         header = PageHeader("Dịch phụ đề", "Chọn hoặc thả tệp SRT, VTT, ASS vào đây để bắt đầu.", self)
-        self.source_label = header.hint
-        self.source_label.setTextFormat(Qt.PlainText)
+        self.source_label = header.heading
+        self.source_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.file_button = PushButton(FluentIcon.FOLDER, "Chọn tệp phụ đề", self)
-        header.add(self.file_button)
+        self.draft_label = CaptionLabel("", self)
+        self.draft_label.hide()
+        self.restore_draft = PushButton(FluentIcon.HISTORY, "Khôi phục bản nháp", self)
+        self.restore_draft.setToolTip("Nạp bản dịch lưu trên máy cho đúng phiên bản tệp này")
+        self.restore_draft.hide()
+        self.restore_draft.clicked.connect(self._restore_draft)
+        self.review_btn = PushButton(FluentIcon.FLAG, "Cần xem lại", self)
+        self.review_btn.setToolTip("F4 • Bỏ bộ lọc và chuyển đến câu cần xem lại tiếp theo")
+        self.review_btn.clicked.connect(self._next_review)
+        self.review_btn.hide()
+        next_review = QShortcut(QKeySequence("F4"), self)
+        next_review.setContext(Qt.WidgetWithChildrenShortcut)
+        next_review.activated.connect(self._next_review)
+        header.add(self.draft_label, self.review_btn, self.restore_draft, self.file_button)
+        save = QShortcut(QKeySequence.StandardKey.Save, self)
+        save.setContext(Qt.WidgetWithChildrenShortcut)
+        save.activated.connect(self._export_srt)
         main_layout.addWidget(header)
 
         # Một hàng thiết lập: dịch từ đâu, sang đâu, bằng gì
-        control_card = CardWidget(self)
+        control_card = StudioPanel(self)
         control_layout = QHBoxLayout(control_card)
         control_layout.setContentsMargins(14, 10, 14, 12)
         control_layout.setSpacing(12)
@@ -313,7 +363,7 @@ class TranslationInterface(QWidget):
         # -------------------------------------------------------------
         # 3. Expandable AI API Key & Model Config Card
         # -------------------------------------------------------------
-        self.api_config_card = CardWidget(self)
+        self.api_config_card = StudioPanel(self)
         api_layout = QGridLayout(self.api_config_card)
         api_layout.setContentsMargins(16, 14, 16, 14)
         api_layout.setSpacing(10)
@@ -383,7 +433,7 @@ class TranslationInterface(QWidget):
         # -------------------------------------------------------------
         # 5. Subtitle Editor Table Card
         # -------------------------------------------------------------
-        self.table_card = CardWidget(self)
+        self.table_card = StudioPanel(self)
         table_layout = QVBoxLayout(self.table_card)
         table_layout.setContentsMargins(12, 12, 12, 12)
         table_layout.setSpacing(8)
@@ -391,8 +441,16 @@ class TranslationInterface(QWidget):
         # Search Bar
         filter_layout = QHBoxLayout()
         self.search_edit = LineEdit(self)
-        self.search_edit.setPlaceholderText("Tìm trong câu gốc và bản dịch")
+        self.search_edit.setPlaceholderText("Tìm câu gốc hoặc bản dịch (Ctrl+F)")
         self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.setAccessibleName("Tìm trong phụ đề")
+        self.search_edit.setToolTip("Ctrl+F để tìm • Enter hoặc F3 để đến câu tiếp theo • Shift+F3 để quay lại")
+        self.search_edit.returnPressed.connect(self._next_result)
+        for key, callback in (("Ctrl+F", self._focus_search), ("F3", self._next_result),
+                              ("Shift+F3", lambda: self._next_result(-1))):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(callback)
         filter_layout.addWidget(self.search_edit, 1)
         self.only_missing = CheckBox("Chỉ hiện câu trống", self)
         self.only_missing.setToolTip("Khi lưu, tất cả các câu đều được xuất.")
@@ -408,21 +466,22 @@ class TranslationInterface(QWidget):
         filter_layout.setContentsMargins(0, 0, 0, 0)
         table_layout.addWidget(self.filter_row)
 
-        # Table Widget
-        self.table = TableWidget(self)
-        self.table.verticalHeader().hide()
-        self.table.setColumnCount(4)
-        self.table.setHorizontalHeaderLabels([
-            "STT", "Mốc thời gian", "Câu gốc", "Bản dịch, nhấp đúp để sửa"
-        ])
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
-        table_layout.addWidget(self.table)
+        self.table = CaptionEditor(self)
+        table_layout.addWidget(self.table, 1)
         self.empty_label = caption("Chưa có phụ đề. Bấm Chọn tệp phụ đề hoặc thả tệp SRT, VTT, ASS vào đây.", self)
         self.empty_label.setAlignment(Qt.AlignCenter)
         table_layout.addWidget(self.empty_label, 1)
+        self.no_match = QWidget(self.table_card)
+        feedback = QVBoxLayout(self.no_match)
+        feedback.setAlignment(Qt.AlignCenter)
+        self.filter_hint = BodyLabel("", self.no_match)
+        feedback.addWidget(self.filter_hint)
+        reset = PushButton(FluentIcon.RETURN, "Bỏ bộ lọc", self.no_match)
+        reset.clicked.connect(self._clear_filters)
+        feedback.addWidget(reset, 0, Qt.AlignHCenter)
+        self.no_match.hide()
+        table_layout.addWidget(self.no_match, 1)
+        self._visible_count = self._missing_count = 0
 
         main_layout.addWidget(self.table_card, 1)
 
@@ -447,11 +506,12 @@ class TranslationInterface(QWidget):
         self.send_to_tts_button = PushButton(FluentIcon.MICROPHONE, "Lồng tiếng", self)
         self.send_to_tts_button.setToolTip("Chuyển bản dịch sang màn hình Lồng tiếng")
         self.send_to_tts_button.setEnabled(False)
+        self.export_menu = MoreButton("Tùy chọn xuất", (self.export_bilingual_srt_button, self.send_to_tts_button), self)
+        self.export_menu.setToolTip("Lưu song ngữ hoặc chuyển sang lồng tiếng")
         self.translate_btn = PrimaryPushButton(FluentIcon.PLAY, "Bắt đầu dịch", self)
         self.translate_btn.setEnabled(False)
         export_card.add(self.status_label, stretch=1)
-        export_card.add(self.pause_btn, self.stop_btn, self.export_srt_button, self.export_bilingual_srt_button,
-                        self.send_to_tts_button, self.translate_btn)
+        export_card.add(self.pause_btn, self.stop_btn, self.export_menu, self.export_srt_button, self.translate_btn)
         main_layout.addWidget(export_card)
 
         self.setAcceptDrops(True)
@@ -507,6 +567,7 @@ class TranslationInterface(QWidget):
         self.stop_btn.clicked.connect(self._stop_translation)
         self.search_edit.textChanged.connect(self._filter_table)
         self.table.cellChanged.connect(self._on_table_cell_changed)
+        self.table.scene.committed.connect(self._finish_caption_edit, Qt.QueuedConnection)
         self.only_missing.toggled.connect(lambda: self._filter_table(self.search_edit.text()))
         self.export_srt_button.clicked.connect(self._export_srt)
         self.export_bilingual_srt_button.clicked.connect(self._export_bilingual_srt)
@@ -774,6 +835,16 @@ class TranslationInterface(QWidget):
                 )
                 return
 
+            if not self.confirm_leave():
+                return
+            identity = json.dumps([os.path.normcase(str(Path(filepath).resolve())), content], ensure_ascii=False)
+            key = hashlib.sha256(identity.encode("utf8")).hexdigest()
+            storage = Path(os.environ["SAKAI_CONFIG_DIR"]) if os.environ.get("SAKAI_CONFIG_DIR") else (
+                Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "SakaiStudio")
+            self._draft_path = storage / "subtitle-drafts" / (key + ".json")
+            self._draft_dirty = False
+            self.draft_label.hide()
+            self.restore_draft.setVisible(self._draft_path.is_file())
             self.subtitle_blocks = blocks
             self.current_srt_path = filepath
             self.current_video_path = video_path if video_path and os.path.isfile(video_path) else None
@@ -788,12 +859,6 @@ class TranslationInterface(QWidget):
             self._populate_table(self.subtitle_blocks)
             self.progress_bar.setValue(0)
             self.status_label.setText("Sẵn sàng.")
-            InfoBar.success(
-                "Đã nạp tệp phụ đề",
-                f"Tệp {os.path.basename(filepath)} ({len(self.subtitle_blocks)} câu)",
-                parent=self,
-                duration=3500,
-            )
         except Exception as e:
             InfoBar.error("Lỗi nạp phụ đề", str(e), parent=self, duration=3500)
 
@@ -806,66 +871,217 @@ class TranslationInterface(QWidget):
         for widget in (self.file_button, self.keep_existing, self.engine_combo, self.src_lang_combo,
                        self.tgt_lang_combo, self.btn_toggle_api, self.api_config_card):
             widget.setEnabled(idle)
+        self.restore_draft.setEnabled(idle)
+        self.review_btn.setEnabled(idle)
         self.setAcceptDrops(idle)
-        self.table.setEditTriggers(self._edit_triggers if idle else QAbstractItemView.NoEditTriggers)
+        self.table.scene.setProperty("writable", idle)
+        loaded = bool(self.subtitle_blocks)
+        ready = idle and loaded
         for button in (self.translate_btn, self.export_srt_button, self.export_bilingual_srt_button,
                        self.send_to_tts_button):
-            button.setEnabled(idle and bool(self.subtitle_blocks))
-            if button is not self.translate_btn:
-                button.setVisible(idle and bool(self.subtitle_blocks))
-        loaded = bool(self.subtitle_blocks)
+            button.setEnabled(ready)
+        self.export_srt_button.setVisible(ready)
+        self.export_menu.setVisible(ready)
         self.filter_row.setVisible(loaded)
-        self.table.setVisible(loaded)
+        self.table.setVisible(loaded and self.no_match.isHidden())
         self.empty_label.setVisible(not loaded)
 
     @staticmethod
     def _has_translation(block):
         return isinstance(block.translated_text, str) and bool(block.translated_text.strip())
 
+    def _mark_review(self, row, block):
+        reason = review_reason(block.text, block.translated_text)
+        previous = self._review_rows.get(row, "")
+        if previous == reason:
+            return
+        self._review_rows.pop(row, None)
+        if reason:
+            self._review_rows[row] = reason
+        with QSignalBlocker(self.table):
+            item = self.table.item(row, 3)
+            item.setToolTip(reason)
+            item.setData(reason, Qt.AccessibleDescriptionRole)
+
+    def _next_review(self):
+        if not self._review_rows or self._is_translating:
+            return
+        current = self.table.currentRow()
+        row = min((r for r in self._review_rows if r > current), default=min(self._review_rows))
+        self._clear_filters()
+        self.table.setFocus()
+        self.table.select(row)
+        self.status_label.setText(f"Câu {self.subtitle_blocks[row].index} · {self._review_rows[row]}")
+
     def _populate_table(self, blocks: list[SubtitleBlock]):
+        self._review_rows.clear()
         self.table.blockSignals(True)
         self.table.setRowCount(len(blocks))
         for row, block in enumerate(blocks):
-            item_idx = QTableWidgetItem(str(block.index))
+            item_idx = QStandardItem(str(block.index))
             item_idx.setFlags(item_idx.flags() ^ Qt.ItemIsEditable)
 
-            item_time = QTableWidgetItem(f"{block.start_time} --> {block.end_time}")
+            item_time = QStandardItem(f"{block.start_time} --> {block.end_time}")
             item_time.setFlags(item_time.flags() ^ Qt.ItemIsEditable)
 
-            item_orig = QTableWidgetItem(block.text)
+            item_orig = QStandardItem(block.text)
             item_orig.setFlags(item_orig.flags() ^ Qt.ItemIsEditable)
 
-            item_trans = QTableWidgetItem(block.translated_text if block.translated_text else "")
+            item_trans = QStandardItem(block.translated_text if block.translated_text else "")
 
             self.table.setItem(row, 0, item_idx)
             self.table.setItem(row, 1, item_time)
             self.table.setItem(row, 2, item_orig)
             self.table.setItem(row, 3, item_trans)
+            self._mark_review(row, block)
         self.table.blockSignals(False)
         
         self._sync_actions()
         self._filter_table(self.search_edit.text())
 
+    def _focus_search(self):
+        if self.subtitle_blocks:
+            self.search_edit.setFocus()
+            self.search_edit.selectAll()
+
+    def _next_result(self, step=1):
+        count = len(self.subtitle_blocks)
+        if not self._visible_count or not count:
+            return
+        start = self.table.currentRow()
+        if start < 0 and step < 0:
+            start = 0
+        for offset in range(1, count + 1):
+            row = (start + step * offset) % count
+            if not self.table.isRowHidden(row):
+                self.table.select(row)
+                return
+
+    def _clear_filters(self):
+        self.only_missing.setChecked(False)
+        self.search_edit.clear()
+        self._focus_search()
+
+    def _apply_filter_row(self, row, block, query, only_missing):
+        blank = not self._has_translation(block)
+        match = not query or query in block.text.casefold() or (
+            not blank and query in block.translated_text.casefold())
+        show = match and (blank or not only_missing)
+        if self.table.isRowHidden(row) == show:
+            self.table.setRowHidden(row, not show)
+        return show, blank
+
     def _filter_table(self, query: str):
         query = query.casefold().strip()
         only_missing = self.only_missing.isChecked()
-        visible = missing = 0
+        self._visible_count = self._missing_count = 0
         for row, block in enumerate(self.subtitle_blocks):
-            blank = not self._has_translation(block)
-            missing += blank
-            match = not query or query in block.text.casefold() or (
-                not blank and query in block.translated_text.casefold())
-            show = match and (blank or not only_missing)
-            if self.table.isRowHidden(row) == show:
-                self.table.setRowHidden(row, not show)
-            visible += show
-        self.result_count.setText(f"Hiện {visible}/{len(self.subtitle_blocks)} · Còn {missing} câu trống")
+            show, blank = self._apply_filter_row(row, block, query, only_missing)
+            self._visible_count += show
+            self._missing_count += blank
+        self._show_filter_summary()
+
+    def _finish_caption_edit(self):
+        if self.only_missing.isChecked() or self.search_edit.text().strip():
+            self._filter_table(self.search_edit.text())
+
+    def _show_filter_summary(self):
+        total = len(self.subtitle_blocks)
+        self.review_btn.setVisible(bool(self._review_rows))
+        self.review_btn.setText(f"Cần xem lại ({len(self._review_rows)})")
+        self.result_count.setText(f"Hiện {self._visible_count}/{total} · Còn {self._missing_count} câu trống")
+        empty = bool(total and not self._visible_count)
+        if empty:
+            complete = self.only_missing.isChecked() and not self._missing_count
+            self.filter_hint.setText("Đã dịch hết các câu." if complete else "Không có câu nào khớp với bộ lọc.")
+        self.no_match.setVisible(empty)
+        if not self.table.editing:
+            self.table.apply_filter()
+        self.table.setVisible(bool(self._visible_count))
 
     def _on_table_cell_changed(self, row: int, column: int):
         if column == 3 and 0 <= row < len(self.subtitle_blocks):
+            block = self.subtitle_blocks[row]
+            was_blank = not self._has_translation(block)
+            was_visible = not self.table.isRowHidden(row)
             new_text = self.table.item(row, 3).text()
-            self.subtitle_blocks[row].translated_text = new_text if new_text.strip() else ""
-            self._filter_table(self.search_edit.text())
+            block.translated_text = new_text if new_text.strip() else ""
+            if self.table.editing:
+                # Keep the current delegate alive until the user leaves the field.
+                show, blank = was_visible, not self._has_translation(block)
+            else:
+                show, blank = self._apply_filter_row(row, block, self.search_edit.text().casefold().strip(),
+                                                     self.only_missing.isChecked())
+            self._visible_count += show - was_visible
+            self._missing_count += blank - was_blank
+            self._mark_review(row, block)
+            if self.status_label.text().startswith("Câu "):
+                self.status_label.setText("Đã cập nhật bản dịch.")
+            self._schedule_draft()
+            self._show_filter_summary()
+
+    def _schedule_draft(self):
+        if self._draft_path is None:
+            return
+        self._draft_dirty = True
+        self.restore_draft.hide()
+        self.draft_label.setText("Đang lưu nháp…")
+        self.draft_label.setToolTip(f"Bản nháp lưu trên máy trong {self._draft_path.parent}. Ctrl+S để xuất SRT.")
+        self.draft_label.show()
+        if not self._draft_timer.isActive():
+            self._draft_timer.start(900)
+
+    def flush_draft(self):
+        if not self._draft_dirty:
+            return True
+        self._draft_timer.stop()
+        try:
+            self._draft_path.parent.mkdir(parents=True, exist_ok=True)
+            values = [b.translated_text or "" for b in self.subtitle_blocks]
+            data = json.dumps(values, ensure_ascii=False).encode("utf8")
+            output = QSaveFile(str(self._draft_path))
+            if not output.open(QIODevice.WriteOnly) or output.write(data) != len(data) or not output.commit():
+                raise OSError(output.errorString())
+        except OSError as exc:
+            self.draft_label.setText("Lỗi lưu nháp")
+            InfoBar.error("Không lưu được bản nháp", f"{exc}. Hãy lưu bản dịch trước khi rời tệp.", parent=self)
+            return False
+        self._draft_dirty = False
+        self.draft_label.setText("Đã lưu nháp")
+        return True
+
+    def confirm_leave(self):
+        if self._is_translating:
+            self._update_table_live()
+        if self.flush_draft():
+            return True
+        discard = QMessageBox.question(
+            self, "Bản nháp chưa lưu", "Bỏ các thay đổi chưa lưu và rời tệp này?",
+            QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Cancel)
+        if discard != QMessageBox.Discard:
+            return False
+        self._draft_dirty = False
+        return True
+
+    def _restore_draft(self):
+        if not self._draft_path or self._is_translating or self._draft_dirty or self.restore_draft.isHidden():
+            return
+        try:
+            values = json.loads(self._draft_path.read_text(encoding="utf8"))
+            if (not isinstance(values, list) or len(values) != len(self.subtitle_blocks)
+                    or any(not isinstance(value, str) for value in values)):
+                raise ValueError("Bản nháp không khớp với phụ đề.")
+        except (OSError, ValueError) as exc:
+            InfoBar.warning("Không thể đọc bản nháp", str(exc), parent=self)
+            return
+        for block, value in zip(self.subtitle_blocks, values):
+            block.translated_text = value
+        self._update_table_live(restoring=True)
+        self.restore_draft.hide()
+        self.draft_label.setToolTip(f"Đã đọc bản nháp tại {self._draft_path.parent}. Ctrl+S để xuất SRT.")
+        self.draft_label.setText("Đã khôi phục")
+        self.draft_label.show()
+        self.keep_existing.setChecked(True)
 
     def _start_translation(self):
         if self._is_translating:
@@ -982,7 +1198,7 @@ class TranslationInterface(QWidget):
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _update_table_live(self):
+    def _update_table_live(self, restoring=False):
         """Cập nhật trực tiếp nội dung văn bản dịch lên bảng phụ đề trong khi đang dịch."""
         if not self.subtitle_blocks:
             return
@@ -992,13 +1208,19 @@ class TranslationInterface(QWidget):
             return
 
         self.table.blockSignals(True)
+        changed = False
         for row, b in enumerate(self.subtitle_blocks):
             text = b.translated_text if self._has_translation(b) else ""
             item = self.table.item(row, 3)
             if item and item.text() != text:
                 item.setText(text)
+                self._mark_review(row, b)
+                changed = True
         self.table.blockSignals(False)
-        self._filter_table(self.search_edit.text())
+        if changed:
+            self._filter_table(self.search_edit.text())
+            if not restoring:
+                self._schedule_draft()
 
     def _toggle_pause_translation(self):
         if not self._is_translating or self._is_stopped:
@@ -1108,6 +1330,9 @@ class TranslationInterface(QWidget):
         self._save_cfg_timer.start(500)
 
     def closeEvent(self, event):
+        if not self.confirm_leave():
+            event.ignore()
+            return
         self._is_stopped = True
         self._is_paused = False
         super().closeEvent(event)

@@ -1,4 +1,8 @@
 # -*- coding: utf-8 -*-
+# EN: Wrapper of the ProPainter video model. The network itself is third-party code in
+# inpaint/video.
+# VI: Lớp bọc mô hình video ProPainter. Phần mạng nơ-ron là mã của bên thứ ba trong
+# inpaint/video.
 import os
 import gc
 import cv2
@@ -60,7 +64,8 @@ def read_mask(mpath, length, size, flow_mask_dilates=8, mask_dilates=5):
     masks_img = []
     masks_dilated = []
     flow_masks = []
-    # 如果传入的直接为numpy array
+    # EN: The input is already a NumPy array
+    # VI: Đầu vào đã là mảng NumPy
     if isinstance(mpath, np.ndarray):
         masks_img = [Image.fromarray(_to_uint8_gray_mask(mpath))]
     elif isinstance(mpath, (list, tuple)):
@@ -182,11 +187,8 @@ class PropainterInpaint:
         self.ref_stride = 10
         # Iterations for RAFT inference
         self.raft_iter = 20
-        # 设置raft模型
         self.fix_raft = self.init_raft_model()
-        # 设置fix_flow模型
         self.fix_flow_complete = self.init_fix_flow_model()
-        # 设置inpaint模型
         self.model = self.init_inpaint_model()
 
     def init_raft_model(self):
@@ -431,7 +433,7 @@ class PropainterInpaint:
 
     def __call__(self, input_frames: List[np.ndarray], input_mask):
         """
-        :param input_frames: 原视频帧
+        :param input_frames: input video frames / các khung hình đầu vào
         :param input_mask: Mặt nạ đơn hoặc danh sách mặt nạ theo từng khung hình
         """
         is_mask_list = isinstance(input_mask, (list, tuple))
@@ -519,20 +521,3 @@ def read_frames(v_path):
         video_frames.append(frame)
     video_frames = [Image.fromarray(f) for f in video_frames]
     return video_frames
-
-
-if __name__ == '__main__':
-    # PropainterInpaint
-    propainter_inpaint = PropainterInpaint(get_device(), ModelConfig().PROPAINTER_MODEL_DIR, sub_video_length=80)
-    frames = read_frames('/home/yao/Documents/Project/video-subtitle-remover/local_test/test1.mp4')
-    mask = cv2.imread('/home/yao/Documents/Project/video-subtitle-remover/local_test/test1_mask.png')
-    inpainted_frames = propainter_inpaint.inpaint(frames, mask)
-    save_root = '/home/yao/Documents/Project/video-subtitle-remover/local_test/'
-    video_out_path = os.path.join(save_root, 'inpaint_out.mp4')
-    print("size: ", inpainted_frames[0].shape)
-    video_writer = cv2.VideoWriter(video_out_path, cv2.VideoWriter_fourcc(*'mp4v'), 24, (640, 360))
-    for comp_frame in inpainted_frames:
-        video_writer.write(comp_frame)
-    video_writer.release()
-    print(f'\nAll results are saved in {save_root}')
-

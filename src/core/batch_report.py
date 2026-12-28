@@ -1,3 +1,5 @@
+# EN: Checks before a batch job and the summary written after it.
+# VI: Kiểm tra trước khi xử lý hàng loạt và báo cáo tổng hợp sau khi xong.
 """Batch preflight and summary report helpers.
 
 The GUI and CLI both need durable per-file evidence for long runs:

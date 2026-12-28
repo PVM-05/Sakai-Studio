@@ -1,3 +1,5 @@
+# EN: Uses Whisper speech recognition to help when OCR cannot read the subtitles.
+# VI: Dùng nhận diện giọng nói Whisper để hỗ trợ khi OCR không đọc được phụ đề.
 """Whisper fallback for low-OCR-confidence frames.
 
 RM-27: when OCR confidence drops below a threshold (anti-aliased

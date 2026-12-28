@@ -234,3 +234,44 @@ def test_removed_download_clears_actions(monkeypatch, tmp_path):
         dl.InfoBar.warning.assert_called_once()
     finally:
         panel.close()
+
+
+def test_reimport_preserves_extraction_task(editor, video):
+    editor._add_videos([video])
+    task = editor.task_list_component.tasks[0]
+    task.progress = 46
+    editor._add_videos([video])
+    assert len(editor.task_list_component.tasks) == 1
+    assert editor.task_list_component.tasks[0] is task and task.progress == 46
+
+
+def test_voice_keeps_previous_ocr_cues(editor, video, tmp_path):
+    ocr, voice = tmp_path/"test.srt", tmp_path/"test.voice.srt"
+    for file, text in [(ocr, "Chữ"), (voice, "Lời")]:
+        file.write_text(f"1\n00:00:00,000 --> 00:00:01,000\n{text}", encoding="utf8")
+    editor.task_list_component.add_task(video)
+    editor._load_video(video)
+    editor._current_extract_task_index = 0
+    editor._before_extraction = str(ocr)
+    editor._extract_thread = SimpleNamespace(voice_only=True, speech=[(0, 1, "Lời")], peaks=[.2,.8])
+    editor._on_extraction_finished(str(voice), True, "OK")
+    assert editor.timeline.ruler.speech[0][-1] == "Lời"
+    assert editor.timeline.ruler.cues[0][-1] == "Chữ"
+    assert editor.last_exported_srt_path == str(ocr)
+
+
+def test_ocr_starts_on_first_decoded_frame_and_keeps_custom_regions(video, monkeypatch):
+    engine = ext.VideoOcrEngine(use_typo_map=False)
+    monkeypatch.setattr(engine, "_ocr_single_frame", lambda *_: "A")
+    cap = cv2.VideoCapture(video)
+    try:
+        items = engine._ocr_frame_loop(cap, object(), 30, 1, 96, 64, 0, 64, 0, 96, 1, None)
+    finally:
+        cap.release()
+    assert [(item["start_frame"], item["end_frame"]) for item in items] == [(0, 1)]
+    boxes = [[[870, 10], [990, 10], [990, 40], [870, 40]],
+             [[220, 20], [780, 20], [780, 60], [220, 60]]]
+    engine._automatic_band = True
+    assert engine._caption_text(["LOGO", "Hello"], boxes, 1000) == "Hello"
+    engine._automatic_band = False
+    assert engine._caption_text(["LOGO", "Hello"], boxes, 1000) == "LOGO Hello"

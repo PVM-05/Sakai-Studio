@@ -13,13 +13,15 @@ def root(*parts):
 
 # Không kèm trọng số AI và thư mục config. Ứng dụng tự tải trọng số, còn config chứa khóa riêng của máy dựng.
 datas = [
+    (root('src', 'desktop', 'ui', 'qml'), 'src/desktop/ui/qml'),
     (root('src', 'core', 'interface'), 'src/core/interface'),
     (root('src', 'desktop', 'ui', 'icon'), 'src/desktop/ui/icon'),
     (root('design', 'vsr.ico'), 'design'),
     (root('LICENSE'), '.'),
 ]
 binaries = []
-hiddenimports = ['src.desktop.main', 'src.core.dynamic_text_auto', 'PySide6.QtMultimedia']
+hiddenimports = ['src.desktop.main', 'src.core.dynamic_text_auto', 'PySide6.QtMultimedia',
+                 'PySide6.QtQml', 'PySide6.QtQuick', 'PySide6.QtQuickWidgets']
 for name in ('rapidocr', 'rapidocr_onnxruntime', 'qfluentwidgets', 'sam2', 'llama_cpp', 'imageio_ffmpeg', 'kernels'):
     d, b, h = collect_all(name)
     datas += d

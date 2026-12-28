@@ -1,3 +1,4 @@
+# EN: Downloads missing model weights and verifies their size and checksum.
 """Tự tải trọng số xóa chữ khi máy chưa có, kèm kiểm tra kích thước và mã băm."""
 from __future__ import annotations
 

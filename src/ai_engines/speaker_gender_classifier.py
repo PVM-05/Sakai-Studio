@@ -1,4 +1,7 @@
 # -*- coding: utf-8 -*-
+# EN: Estimates the gender and age group of a speaker, which helps to suggest a suitable
+# voice.
+# VI: Ước lượng giới tính và nhóm tuổi của người nói để gợi ý giọng phù hợp.
 """
 Bộ phân loại giới tính người nói lai hai tầng (Giai đoạn 3).
 

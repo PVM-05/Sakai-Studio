@@ -1,3 +1,7 @@
+# EN: Register of restoration models by name, so a new model can be added without editing the
+# main engine.
+# VI: Danh bạ mô hình phục hồi nền theo tên, nhờ đó thêm mô hình mới mà không phải sửa bộ xử
+# lý chính.
 """Plugin registry for inpainter backends.
 
 RFP-L-2: every inpainter (STTN / LAMA / ProPainter / AUTO) used to be

@@ -30,17 +30,17 @@ class VersionService:
             "https": proxy
         }
 
-        # 依次尝试不同的API端点
+        # EN: Try each API address in turn
+        # VI: Thử lần lượt từng địa chỉ API
         for url in self.api_endpoints:
             try:
                 response = requests.get(url, headers=headers, timeout=5, allow_redirects=True, proxies=proxies)
                 response.raise_for_status()
                 
-                # 解析版本
                 version = response.json()['tag_name']  # type:str
                 match = self.version_pattern.search(version)
                 if not match:
-                    continue  # 如果版本格式不匹配，尝试下一个API
+                    continue
 
                 self.lastest_version = match.group(1)
                 print(tr['VersionService']['VersionInfo'].format(VERSION, self.lastest_version))
@@ -55,9 +55,10 @@ class VersionService:
                 # Chỉ in lỗi ra console nếu không phải lỗi chưa tạo release
                 if not is_release_not_found:
                     print(tr['VersionService']['RequestError'].format(url, str(e)))
-                continue  # 出错时尝试下一个API
+                continue
         
-        # 所有API都失败时返回当前版本
+        # EN: Return the current version when every address fails
+        # VI: Trả về phiên bản hiện tại nếu mọi địa chỉ đều lỗi
         return VERSION
 
     def has_new_version(self) -> bool:

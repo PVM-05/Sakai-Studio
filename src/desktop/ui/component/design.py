@@ -1,23 +1,34 @@
 # -*- coding: utf-8 -*-
+# EN: Shared design elements: colours, page header, action bar and collapsible options. Using
+# them keeps every page consistent.
+# VI: Các thành phần giao diện dùng chung: màu sắc, đầu trang, thanh tác vụ và mục thu gọn.
+# Nhờ đó các trang đồng nhất với nhau.
 """Bộ thành phần dùng chung cho mọi màn hình: màu, đầu trang, thanh tác vụ, ô chọn và thẻ cài đặt."""
+import logging
+from pathlib import Path
+
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer, QTranslator, Slot
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
-from qfluentwidgets import (Action, BodyLabel, CaptionLabel, CardWidget, CheckableMenu, DropDownPushButton, FlowLayout,
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
+from qfluentwidgets import (Action, BodyLabel, CaptionLabel, CheckableMenu, CustomStyleSheet, DropDownPushButton, FlowLayout,
                             FluentIcon, SettingCard, SettingCardGroup, SubtitleLabel, ThemeColor,
                             TransparentDropDownPushButton, TransparentPushButton, isDarkTheme, setCustomStyleSheet,
-                            setFont)
+                            setFont, setStyleSheet)
 
-ACCENT = "#0E7C86"          # Màu nhấn của nút chính, thẻ đang chọn và tiến trình
-SUBTITLE_YELLOW = "#FFD84D"  # Vàng phụ đề, chỉ dùng trên khung video
-PAGE_MARGINS = (24, 14, 24, 16)
-PAGE_SPACING = 12
+ACCENT = "#6647BD"
+ACCENT_DARK = "#B9A6FA"
+CHROME = ("#EBEDF3", "#16171E")
+WORKSPACE = ("#F6F7FB", "#1D1F29")
+PANEL = ("#FFFFFF", "#252733")
+DIVIDER = ("#DCE0EB", "#363949")
+PAGE_MARGINS = (16, 10, 16, 12)
+PAGE_SPACING = 10
 
 # Mỗi sắc thái gồm màu cho nền sáng và nền tối, đủ tương phản để đọc chữ nhỏ
 TONES = {
-    "normal": ("#1A1D1F", "#F2F4F5"),
-    "muted": ("#5B6468", "#A9B2B6"),
-    "accent": ("#0B636B", "#62CBD4"),
+    "normal": ("#1F2130", "#F0F0F7"),
+    "muted": ("#555B70", "#B8BED1"),
+    "accent": (ACCENT, ACCENT_DARK),
     "success": ("#0F6B39", "#6CCB8F"),
     "warning": ("#8A5300", "#F2B84B"),
     "error": ("#B3261E", "#FF9A92"),
@@ -28,22 +39,22 @@ ROW_REVIEW = QColor(242, 184, 75, 48)
 ROW_UNASSIGNED = QColor(255, 110, 100, 34)
 
 
-class _FluentVietnamese(QTranslator):
-    """Việt hóa chữ có sẵn trong thư viện giao diện, ví dụ On và Off cạnh công tắc."""
-
-    WORDS = {"On": "Bật", "Off": "Tắt", "OK": "Đồng ý", "Cancel": "Hủy", "Cut": "Cắt", "Copy": "Sao chép",
-             "Paste": "Dán", "Select all": "Chọn tất cả", "Undo": "Hoàn tác", "Redo": "Làm lại",
-             "Open Navigation": "Mở thanh bên", "Close Navigation": "Thu gọn thanh bên", "Back": "Quay lại"}
-
-    def translate(self, _context, text, _note=None, _count=-1):
-        return self.WORDS.get(text, "")
+# Chữ có sẵn của thư viện giao diện, ví dụ On và Off cạnh công tắc. Sửa vi.ts rồi tạo lại vi.qm bằng lệnh:
+# pyside6-lrelease src/desktop/ui/qml/i18n/vi.ts
+# Tên ngữ cảnh trong vi.ts là tên lớp của thư viện có gọi tr().
+_VIETNAMESE = Path(__file__).resolve().parents[1] / "qml" / "i18n" / "vi.qm"
 
 
 def install_vietnamese():
     app = QCoreApplication.instance()
     if app is not None and not hasattr(app, "_fluent_vietnamese"):
-        app._fluent_vietnamese = _FluentVietnamese(app)
-        app.installTranslator(app._fluent_vietnamese)
+        # Không viết lớp con QTranslator bằng Python: luồng nạp QML gọi translate() sẽ chờ khóa Python
+        # trong khi luồng chính giữ khóa đó để chờ QML, làm ứng dụng treo khi mở.
+        translator = QTranslator(app)
+        if not translator.load(str(_VIETNAMESE)):
+            logging.getLogger(__name__).warning("Không nạp được bản dịch %s", _VIETNAMESE)
+        app._fluent_vietnamese = translator
+        app.installTranslator(translator)
 
 
 def tone_color(tone):
@@ -58,23 +69,11 @@ def set_tone(label, tone="normal"):
     return label
 
 
-def style_step(button, state):
-    """Vẽ nút của một quy trình nhiều bước: đang mở, đã xong hoặc đang chờ."""
-    rules = []
-    for dark, base in enumerate((ACCENT, "#4FBAC3")):
-        color = {"current": ("#FFFFFF", "#0B1F21")[dark], "done": TONES["success"][dark],
-                 "waiting": TONES["normal"][dark]}[state]
-        fill = f"background-color: {base};" if state == "current" else ""
-        rules.append(f"TransparentPushButton, TransparentPushButton:hover {{ color: {color}; {fill} border-radius: 5px; }}"
-                     f"TransparentPushButton:disabled {{ color: {'#6B7377' if dark else '#9AA2A6'}; }}")
-    setCustomStyleSheet(button, *rules)
-
-
 def _accent_shade(self):
     """Thư viện đẩy màu nhấn lên độ sáng tối đa ở nền tối, làm màu xanh này thành chói mắt. Giữ nó dịu hơn."""
     if not isDarkTheme():
         return _library_shade(self)
-    hue = QColor("#4FBAC3")
+    hue = QColor(ACCENT_DARK)
     return {"DARK_1": hue.darker(112), "DARK_2": hue.darker(125), "DARK_3": hue.darker(145),
             "LIGHT_1": hue.lighter(108), "LIGHT_2": hue.lighter(116), "LIGHT_3": hue.lighter(124)}.get(
                 self._name_, hue)
@@ -90,39 +89,54 @@ def caption(text="", parent=None, tone="muted"):
     return set_tone(label, tone)
 
 
+def style_studio_widget(widget, light, dark):
+    """Đăng ký QSS theo chủ đề cho các widget Qt dùng cùng thành phần Fluent."""
+    setStyleSheet(widget, CustomStyleSheet(widget).setCustomStyleSheet(light, dark))
+
+
 class PageHeader(QWidget):
     """Đầu trang: tên việc, một dòng hướng dẫn và các nút chọn nguồn ở bên phải."""
 
     def __init__(self, title, hint="", parent=None):
         super().__init__(parent)
         row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
+        row.setContentsMargins(0, 0, 0, 9)
         row.setSpacing(8)
-        text = QVBoxLayout()
-        text.setSpacing(2)
-        self.title = SubtitleLabel(title, self)
-        self.hint = caption(hint, self)
-        self.hint.setVisible(bool(hint))
-        text.addWidget(self.title)
-        text.addWidget(self.hint)
-        row.addLayout(text, 1)
+        from src.desktop.ui.component.quick import Heading
+        self.heading = Heading(title, hint, self)
+        row.addWidget(self.heading, 1)
         self.actions = QHBoxLayout()
         self.actions.setSpacing(8)
         row.addLayout(self.actions)
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        self.setObjectName("studioPageHeader")
+        style_studio_widget(self, *(f"#studioPageHeader {{ border-bottom: 1px solid {line}; }}"
+                                     for line in DIVIDER))
+        self.setAttribute(Qt.WA_StyledBackground)
 
     def add(self, *widgets):
         for widget in widgets:
             self.actions.addWidget(widget, 0, Qt.AlignVCenter)
 
 
-class ActionBar(CardWidget):
+class StudioPanel(QFrame):
+    """Nền đặc và đường viền dùng cho các vùng thao tác chính."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("studioPanel")
+        style_studio_widget(self, *(f"QFrame#studioPanel {{ background: {fill}; "
+                                     f"border: 1px solid {line}; border-radius: 7px; }}"
+                                     for fill, line in zip(PANEL, DIVIDER)))
+
+
+class ActionBar(StudioPanel):
     """Thanh tác vụ cuối trang. Trạng thái ở bên trái, nút chính luôn ở ngoài cùng bên phải."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.body = QVBoxLayout(self)
-        self.body.setContentsMargins(14, 10, 14, 10)
+        self.body.setContentsMargins(12, 8, 12, 8)
         self.body.setSpacing(8)
         self.row = QHBoxLayout()
         self.row.setSpacing(8)
@@ -207,6 +221,8 @@ class _MoreActions:
     def build_menu(self):
         menu = CheckableMenu(parent=self)
         for source in self.sources:
+            if source.property("hideWhenUnavailable") and not source.isEnabled():
+                continue
             action = Action(source.icon(), source.text())
             action.setToolTip(source.toolTip())
             action.setEnabled(source.isEnabled())
@@ -272,7 +288,7 @@ class _RowWatcher(QObject):
 
 def show_with_rows(widget, table, minimum=1):
     """Chỉ hiện khối danh sách khi bảng có đủ số dòng."""
-    _RowWatcher(widget, table.model(), minimum)
+    _RowWatcher(widget, table.model() if hasattr(table, "model") else table, minimum)
 
 
 class _CardFitter(QObject):

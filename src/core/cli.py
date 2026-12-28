@@ -1,3 +1,5 @@
+# EN: Command-line interface of the subtitle remover.
+# VI: Giao diện dòng lệnh của bộ xóa phụ đề.
 """CLI entrypoint, checkpointing, and JSON config overlay loader.
 
 Extracted from processor.py as part of RFP-L-1. Provides:

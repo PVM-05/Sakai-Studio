@@ -1,3 +1,8 @@
+# EN: Subtitle removal engine used by the graphical interface. It finds the text, fills the
+# background behind it and writes a new video. The command-line version is a separate engine
+# in core/processor.py.
+# VI: Bộ xóa phụ đề dùng cho giao diện. Bộ này tìm chữ, phục hồi nền phía sau và ghi video
+# mới. Bản dòng lệnh là một bộ riêng nằm trong core/processor.py.
 import gc
 try:
     import torch
@@ -66,6 +71,10 @@ except ImportError:
         return iterable
 import numpy as np
 
+# EN: Keeps loaded AI models for reuse, because loading is slow. A model is released when its
+# parameters change, to save GPU memory.
+# VI: Giữ các mô hình AI đã nạp để dùng lại vì việc nạp khá chậm. Mô hình được giải phóng khi
+# tham số thay đổi để tiết kiệm bộ nhớ đồ họa.
 class ModelCacheManager:
     _cache = {}
 
@@ -152,6 +161,10 @@ def has_audio_stream(video_path: str) -> bool:
     return False
 
 
+# EN: Checks that the exported file can be decoded and has the expected frames and audio. A
+# job is only successful after this check.
+# VI: Kiểm tra tệp xuất ra đọc được, đủ khung hình và âm thanh. Chỉ khi qua bước này công việc
+# mới được coi là thành công.
 def verify_media_output(
     output_path: str,
     is_picture: bool = False,
@@ -227,13 +240,17 @@ def verify_media_output(
     return True
 
 
+# EN: Processes one image or video. Main steps: detect text, build masks, restore the
+# background, merge the original audio, verify.
+# VI: Xử lý một ảnh hoặc video. Các bước chính: tìm chữ, tạo mặt nạ, phục hồi nền, ghép âm
+# thanh gốc, kiểm tra.
 class GUISubtitleRemover:
     def __init__(self, vd_path, gui_mode=False, callback=None, cached_sub_list=None):
         self.callback = callback
         self._static_noise_map = None
-        # 线程锁
         self.lock = threading.RLock()
-        # 用户指定的字幕区域位置
+        # EN: Subtitle regions selected by the user
+        # VI: Các vùng phụ đề người dùng đã chọn
         self.sub_areas = []
         self.protected_areas = []
         self.strokes = []
@@ -243,15 +260,13 @@ class GUISubtitleRemover:
         self.tracking_report = None
         self.audio_merge_failed = False
         self.vram_fallback_used = False
-        # 是否为gui运行，gui运行需要显示预览
+        # EN: True when started from the interface, which needs a preview
+        # VI: True khi chạy từ giao diện, vì cần gửi ảnh xem trước
         self.gui_mode = gui_mode
         self.hardware_accelerator = HardwareAccelerator.instance()
-        # 是否使用硬件加速
         self.hardware_accelerator.set_enabled(config.hardwareAcceleration.value)
         self.model_config = ModelConfig()
-        # 判断是否为图片
         self.is_picture = is_image_file(str(vd_path))
-        # 视频路径
         self.video_path = vd_path
         self.source_has_audio = False if self.is_picture else has_audio_stream(self.video_path)
         self.video_cap = None
@@ -269,11 +284,8 @@ class GUISubtitleRemover:
             self.video_writer = None
         else:
             self.video_cap = cv2.VideoCapture(get_readable_path(vd_path))
-            # 视频帧总数
             self.frame_count = int(self.video_cap.get(cv2.CAP_PROP_FRAME_COUNT) + 0.5)
-            # 视频帧率
             self.fps = self.video_cap.get(cv2.CAP_PROP_FPS)
-            # 视频尺寸
             self.size = (int(self.video_cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(self.video_cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
             self.mask_size = (int(self.video_cap.get(cv2.CAP_PROP_FRAME_HEIGHT)), int(self.video_cap.get(cv2.CAP_PROP_FRAME_WIDTH)))
             self.frame_height = int(self.video_cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -282,10 +294,13 @@ class GUISubtitleRemover:
             self.color_metadata = {}
             if getattr(config, 'preserveColorMetadata', None) and config.preserveColorMetadata.value:
                 self.color_metadata = probe_video_color_metadata(get_readable_path(vd_path))
-            # 初始化临时文件，windows下delete=True会引起permission denied报错
+            # EN: Temporary file. delete=True causes "permission denied" on Windows
+            # VI: Tệp tạm. Trên Windows, delete=True gây lỗi "permission denied"
             self.video_temp_file = tempfile.NamedTemporaryFile(suffix='.mp4', delete=False)
             self.video_temp_file.close() # Đóng ngay để giải phóng lock trên Windows, cho phép FFmpeg ghi vào
-            # 创建视频写对象（使用 FFmpeg libx264 编码，比 mp4v 质量更好、文件更小）
+            # EN: Video writer. FFmpeg libx264 gives better quality and smaller files than
+            # mp4v
+            # VI: Bộ ghi video. FFmpeg libx264 cho chất lượng tốt hơn và tệp nhỏ hơn mp4v
             try:
                 self.video_writer = FFmpegVideoWriter(
                     get_readable_path(self.video_temp_file.name),
@@ -295,7 +310,6 @@ class GUISubtitleRemover:
                 )
             except Exception:
                 self.video_writer = cv2.VideoWriter(get_readable_path(self.video_temp_file.name), cv2.VideoWriter_fourcc(*'mp4v'), self.fps, self.size)
-        # 通过视频路径获取视频名称
         self.vd_name = Path(self.video_path).stem
         self.video_out_path = os.path.abspath(os.path.join(os.path.dirname(self.video_path), f'{self.vd_name}_no_sub.mp4'))
         self.ext = os.path.splitext(vd_path)[-1]
@@ -305,13 +319,12 @@ class GUISubtitleRemover:
                 os.makedirs(pic_dir)
             self.video_out_path = os.path.join(pic_dir, f'{self.vd_name}{self.ext}')
 
-        # 总处理进度
         self.progress_total = 0
         self.progress_remover = 0
         self.isFinished = False
-        # 是否将原音频嵌入到去除字幕后的视频
+        # EN: True once the original audio is in the cleaned video
+        # VI: True khi âm thanh gốc đã được ghép vào video đã xóa chữ
         self.is_successful_merged = False
-        # 进度监听器列表
         self.progress_listeners = []
         # Điều tiết tần suất cập nhật giao diện để tránh tràn hàng đợi và nghẽn luồng chính
         self._last_preview_emit_ts = 0.0
@@ -320,7 +333,6 @@ class GUISubtitleRemover:
         self._last_progress_emit_ts = 0.0
         self._last_progress_value = -1
         self._progress_min_interval = 0.25
-        # inpaint的frame_no区域列表, 默认为inpaint所有帧
         self.ab_sections = None
         self.cached_sub_list = cached_sub_list
         self.last_sub_list = None
@@ -372,6 +384,8 @@ class GUISubtitleRemover:
                 str(d_mode),
                 str(m_type),
                 str(o_mode),
+                language=config.ocrLanguage.value,
+                filtering=config.ocrFilter.value,
                 ab_sections=getattr(self, 'ab_sections', None),
                 tolerance=(
                     config.subtitleAreaPixelToleranceXPixel.value,
@@ -483,7 +497,9 @@ class GUISubtitleRemover:
     @staticmethod
     def is_current_frame_no_start(frame_no, continuous_frame_no_list):
         """
-        判断给定的帧号是否为开头，是的话返回结束帧号，不是的话返回-1
+        EN: If the frame starts a section, return the last frame of that section, otherwise
+        -1.
+        VI: Nếu khung là đầu đoạn thì trả về khung cuối của đoạn, ngược lại trả về -1.
         """
         for start_no, end_no in continuous_frame_no_list:
             if start_no == frame_no:
@@ -493,7 +509,9 @@ class GUISubtitleRemover:
     @staticmethod
     def find_frame_no_end(frame_no, continuous_frame_no_list):
         """
-        判断给定的帧号是否为开头，是的话返回结束帧号，不是的话返回-1
+        EN: If the frame starts a section, return the last frame of that section, otherwise
+        -1.
+        VI: Nếu khung là đầu đoạn thì trả về khung cuối của đoạn, ngược lại trả về -1.
         """
         for start_no, end_no in continuous_frame_no_list:
             if start_no <= frame_no <= end_no:
@@ -552,27 +570,24 @@ class GUISubtitleRemover:
     
     def add_progress_listener(self, listener):
         """
-        添加进度监听器
-        
-        Args:
-            listener: 一个回调函数，接收参数 (progress_total, isFinished)
+        EN: Add a listener called with (progress_total, isFinished).
+        VI: Thêm hàm nhận tiến độ, được gọi với (progress_total, isFinished).
         """
         if listener not in self.progress_listeners:
             self.progress_listeners.append(listener)
     
     def remove_progress_listener(self, listener):
         """
-        移除进度监听器
-        
-        Args:
-            listener: 要移除的监听器函数
+        EN: Remove a progress listener.
+        VI: Gỡ hàm nhận tiến độ.
         """
         if listener in self.progress_listeners:
             self.progress_listeners.remove(listener)
             
     def notify_progress_listeners(self):
         """
-        通知所有进度监听器当前进度
+        EN: Send the current progress to every listener.
+        VI: Gửi tiến độ hiện tại đến mọi hàm đã đăng ký.
         """
         frame_no = getattr(self, 'current_frame_no', 0)
         for listener in self.progress_listeners:
@@ -626,6 +641,10 @@ class GUISubtitleRemover:
         finally:
             reader.stop()
 
+    # EN: Restores the background with ProPainter, which follows motion between frames
+    # (optical flow).
+    # VI: Phục hồi nền bằng ProPainter, mô hình dựa vào chuyển động giữa các khung hình (luồng
+    # quang học).
     def propainter_mode(self, tbar):
         is_moving_tracking = self._is_moving_tracking_enabled()
         if is_moving_tracking:
@@ -850,6 +869,8 @@ class GUISubtitleRemover:
                 last_mask = m
         return masks_out
 
+    # EN: Splits the video by scene and text, then chooses the most suitable model for each
+    # segment.
     def smart_auto_mode(self, tbar):
         """Chế độ Tự động thông minh: phân tích từng phân đoạn cảnh để chọn mô hình sạch và tối ưu nhất trong giới hạn 6 GB VRAM."""
         from src.ai_engines.inpaint.smart_router import analyze_segment, select_optimal_inpaint_mode
@@ -1016,6 +1037,7 @@ class GUISubtitleRemover:
                 preserve_recovered_pixels(output, work_batch[index], initial, remaining)
         return self._restore_protected_regions(batch[index], output)
 
+    # EN: Copies the original pixels back into the areas that the user asked to keep.
     def _restore_protected_regions(self, orig_frame, inpainted_frame):
         """Khôi phục nguyên vẹn pixel gốc bên trong các vùng bảo vệ (protected_areas)."""
         prot_areas = getattr(self, 'protected_areas', None)
@@ -1053,6 +1075,8 @@ class GUISubtitleRemover:
             protected_areas=prot_areas,
         )
 
+    # EN: Uses the real background seen just before and after a caption. Real pixels are
+    # better than pixels invented by a model.
     def _fill_from_clean_plates(self, batch, batch_mask, start_frame_no):
         """Điền nền thật từ khung sạch trước và sau câu chữ. Trả về đầu vào nếu không điền được điểm nào."""
         source = getattr(self, 'clean_plates', None)
@@ -1165,6 +1189,7 @@ class GUISubtitleRemover:
                 out.setdefault(f_no, [])
         return out
 
+    # EN: Second pass: looks for text that is still visible and repairs those frames again.
     def refine_until_clean(
         self,
         orig_batch,
@@ -1469,6 +1494,9 @@ class GUISubtitleRemover:
         out_frame[y1:y2, x1:x2] = blended_roi
         return out_frame
 
+    # EN: Restores the background with STTN, a transformer that borrows content from
+    # neighbouring frames.
+    # VI: Phục hồi nền bằng STTN, mô hình transformer lấy nội dung từ các khung hình lân cận.
     def sttn_auto_mode(self, tbar):
         """
         Sử dụng STTN để xóa phụ đề/logo. Hỗ trợ cả chế độ tĩnh và di chuyển.
@@ -1573,6 +1601,10 @@ class GUISubtitleRemover:
         for original, output in background.flush():
             yield self._restore_protected_regions(original, output)
 
+    # EN: General frame loop. The model is a parameter, so LaMa, STTN and OpenCV share the
+    # same steps. Moving text is tracked frame by frame first.
+    # VI: Vòng lặp xử lý khung hình tổng quát. Mô hình là tham số truyền vào, nên LaMa, STTN
+    # và OpenCV dùng chung các bước. Chữ chuyển động được bám theo từng khung trước.
     def video_inpaint(self, tbar, model):
         is_moving_tracking = self._is_moving_tracking_enabled()
         if getattr(self, 'tracked_sub_list', None):
@@ -1645,32 +1677,32 @@ class GUISubtitleRemover:
         self.append_output(tr['Main']['ProcessingStartRemovingSubtitles'])
         # Đặt lại bộ đếm thời gian tqdm để đo lường chính xác tốc độ xoá phụ đề
         tbar.reset(total=int(self.frame_count))
-        # 使用帧预读取，I/O 与推理重叠
+        # EN: Frames are read ahead, so reading and prediction overlap
+        # VI: Đọc trước khung hình để việc đọc và dự đoán chạy gối nhau
         reader = FramePrefetcher(self.video_cap)
         sorted_sub_keys = sorted(sub_list.keys()) if is_moving_tracking and sub_list else []
         max_hold_pad = max(5, config.subtitleTimelineBackwardFrameCount.value, config.subtitleTimelineForwardFrameCount.value)
         try:
             while True:
                 ret, frame = reader.read()
-                # 如果读取到为，则结束
                 if not ret:
                     break
                 current_frame_index += 1
-                # 判断当前帧号是不是字幕区间开始, 如果不是，则直接写
+                # EN: Outside a subtitle section the frame is written unchanged
+                # VI: Khung nằm ngoài đoạn có phụ đề được ghi nguyên vẹn
                 if current_frame_index not in start_end_map.keys():
                     self.video_writer.write(frame)
                     self.update_progress(tbar, increment=1)
                     self.update_preview_with_comp(None, frame)
-                # 如果是区间开始，则找到尾巴
                 else:
                     start_frame_index = current_frame_index
                     end_frame_index = start_end_map[current_frame_index]
                     tbar.write(f'processing frame {start_frame_index} to {end_frame_index}')
-                    # 用于存储需要去字幕的视频帧
                     frames_need_inpaint = list()
                     frames_need_inpaint.append(frame)
                     inner_index = 0
-                    # 接着往下读，直到读取到尾巴
+                    # EN: Keep reading until the end of the section
+                    # VI: Đọc tiếp đến hết đoạn
                     for j in range(end_frame_index - start_frame_index):
                         ret, frame = reader.read()
                         if not ret:
@@ -1755,6 +1787,10 @@ class GUISubtitleRemover:
             del sub_detector
             gc.collect()
 
+    # EN: Main entry: images are processed directly, videos go to the selected mode. Then the
+    # audio is merged and the result is verified.
+    # VI: Hàm chính: ảnh được xử lý trực tiếp, video chuyển đến chế độ đã chọn. Sau đó ghép âm
+    # thanh và kiểm tra kết quả.
     def run(self):
         # Kích hoạt Tensor Cores và tối ưu hóa toán tử CUDA nếu có GPU NVIDIA
         if self.hardware_accelerator.has_cuda():
@@ -1764,20 +1800,17 @@ class GUISubtitleRemover:
             if hasattr(torch.backends.cuda.matmul, 'allow_fp16_reduced_precision_reduction'):
                 torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = True
 
-        # 记录开始时间
         start_time = time.time()
         if len(self.sub_areas) == 0 and not self._has_positive_strokes():
             self.append_output(tr['Main']['FullScreenProcessingNote'])
             self.sub_areas.append((0, self.frame_height, 0, self.frame_width))
         self.append_output(tr['Main']['SubtitleArea'].format(self.sub_areas))
         self.append_output(tr['Main']['ABSection'].format(str(self.ab_sections).replace("range", "") if self.ab_sections is not None and len(self.ab_sections) > 0 else tr['Main']['ABSectionAll']))
-        # 如果使用GPU加速，则打印GPU加速提示
         if self.hardware_accelerator.has_accelerator():
             accelerator_name = self.hardware_accelerator.accelerator_name
             if accelerator_name == 'DirectML' and config.inpaintMode.value not in [InpaintMode.STTN_AUTO, InpaintMode.STTN_DET]:
                 self.append_output(tr['Main']['DirectMLWarning'])
         os.makedirs(os.path.dirname(self.video_out_path), exist_ok=True)
-        # 重置进度条
         self.progress_total = 0
         tbar = tqdm(total=int(self.frame_count), unit='frame', position=0, file=sys.__stdout__,
                     desc='Subtitle Removing')
@@ -1816,7 +1849,8 @@ class GUISubtitleRemover:
                 tbar.update(1)
                 self.progress_total = 100
             else:
-                # 精准模式下，获取场景分割的帧号，进一步切割
+                # EN: Choose the processing function for the selected mode
+                # VI: Chọn hàm xử lý theo chế độ đã chọn
                 active_mode = getattr(self, 'inpaint_mode', None)
                 if not isinstance(active_mode, InpaintMode):
                     active_mode = config.inpaintMode.value
@@ -1852,7 +1886,8 @@ class GUISubtitleRemover:
                 pass
 
         if not self.is_picture:
-            # 将原音频合并到新生成的视频文件中
+            # EN: Put the original audio into the new video
+            # VI: Ghép âm thanh gốc vào video mới
             self.merge_audio_to_video()
             
             # Apply MMO effects only when bypass feature is explicitly enabled
@@ -1954,6 +1989,10 @@ class GUISubtitleRemover:
                 frames = max(1, int(round(frames / speed)))
         return frames
 
+    # EN: Adds the original audio to the cleaned video. Copying the stream is tried first
+    # because it is fast and lossless.
+    # VI: Ghép âm thanh gốc vào video đã xóa chữ. Ưu tiên sao chép nguyên luồng âm thanh vì
+    # nhanh và không giảm chất lượng.
     def merge_audio_to_video(self):
         if not os.path.exists(self.video_temp_file.name):
             self.run_status = "failed"
@@ -2236,6 +2275,8 @@ class GUISubtitleRemover:
         except Exception:
             return min(user_fixed, 20)
 
+    # EN: When the GPU runs out of memory, the batch is halved and retried. As a last resort
+    # LaMa handles the frames one by one.
     def _execute_propainter_with_oom_recovery(self, propainter_model, batch, mask):
         """
         Thực thi ProPainter với cơ chế tự động thử lại khi tràn bộ nhớ đồ họa:

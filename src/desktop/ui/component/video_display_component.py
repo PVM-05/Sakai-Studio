@@ -1,3 +1,6 @@
+# EN: Video preview with playback controls and tools for drawing the regions to erase or
+# protect.
+# VI: Khung xem video có điều khiển phát và công cụ khoanh vùng cần xóa hoặc cần giữ.
 import os
 import cv2
 from PySide6.QtWidgets import QWidget, QVBoxLayout
@@ -8,7 +11,8 @@ from PySide6 import QtCore, QtWidgets, QtGui
 from qfluentwidgets import qconfig, CardWidget, TransparentToolButton, FluentIcon, RoundMenu, Action
 
 from src.core.config import config, tr
-from src.desktop.ui.component.design import SUBTITLE_YELLOW
+from src.desktop.ui.component.stage import VideoStage
+from src.desktop.ui.component.quick import QuickSurface
 
 
 def format_seconds_to_hms(seconds: float) -> str:
@@ -21,43 +25,35 @@ def format_seconds_to_hms(seconds: float) -> str:
     return f"{hrs:02d}:{mins:02d}:{secs:02d}"
 
 
-def make_white_icon(fluent_icon):
-    if hasattr(fluent_icon, 'icon'):
-        return fluent_icon.icon(color=QtGui.QColor(255, 255, 255))
-    return fluent_icon
-
-
-def make_stop_icon():
-    pix = QtGui.QPixmap(16, 16)
-    pix.fill(Qt.transparent)
-    p = QtGui.QPainter(pix)
-    p.setRenderHint(QtGui.QPainter.Antialiasing)
-    p.setBrush(QtGui.QColor(255, 255, 255))
-    p.setPen(Qt.NoPen)
-    p.drawRoundedRect(3, 3, 10, 10, 2, 2)
-    p.end()
-    return QtGui.QIcon(pix)
-
-
 class ClickableSlider(QtWidgets.QSlider):
     """Thanh tua video: Nhấp hoặc kéo chuột để nhảy ngay đến vị trí, cuộn chuột để tua mượt."""
 
-    def _value_from_x(self, x_pos: float) -> int:
-        w = max(1, self.width())
-        x = max(0, min(w, int(x_pos)))
-        return QtWidgets.QStyle.sliderValueFromPosition(self.minimum(), self.maximum(), x, w)
+    wheel_seek = Signal(int)
+
+    def seek_at(self, x_pos: float):
+        option = QtWidgets.QStyleOptionSlider()
+        self.initStyleOption(option)
+        style = self.style()
+        slider_control = QtWidgets.QStyle.ComplexControl.CC_Slider
+        sub_control = QtWidgets.QStyle.SubControl
+        groove = style.subControlRect(slider_control, option, sub_control.SC_SliderGroove, self)
+        handle = style.subControlRect(slider_control, option, sub_control.SC_SliderHandle, self)
+        span = max(1, groove.width() - handle.width())
+        position = round(x_pos - groove.left() - handle.width() / 2)
+        value = style.sliderValueFromPosition(self.minimum(), self.maximum(), position, span, option.upsideDown)
+        self.setValue(value)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and self.isEnabled():
             self.setSliderDown(True)
-            self.setValue(self._value_from_x(event.position().x()))
+            self.seek_at(event.position().x())
             event.accept()
             return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
         if (event.buttons() & Qt.LeftButton) and self.isSliderDown() and self.isEnabled():
-            self.setValue(self._value_from_x(event.position().x()))
+            self.seek_at(event.position().x())
             event.accept()
             return
         super().mouseMoveEvent(event)
@@ -77,20 +73,23 @@ class ClickableSlider(QtWidgets.QSlider):
         step = 5 if delta > 0 else -5
         new_val = max(self.minimum(), min(self.maximum(), self.value() + step))
         self.setValue(new_val)
-        p = self.parentWidget()
-        while p is not None and not hasattr(p, 'sync_audio_position'):
-            p = p.parentWidget()
-        if p is not None and hasattr(p, 'sync_audio_position'):
-            p.sync_audio_position(new_val)
+        self.wheel_seek.emit(new_val)
         event.accept()
 
+# EN: Region coordinates are converted between the scaled preview and the real video size.
+# VI: Tọa độ vùng chọn được quy đổi giữa ảnh xem trước đã thu nhỏ và kích thước thật của
+# video.
 class VideoDisplayComponent(QWidget):
-    """视频显示组件，包含视频预览和选择框功能"""
+    """
+    EN: Video preview with selectable regions.
+    VI: Khung xem video có thể khoanh vùng.
+    """
     
     # Định nghĩa tín hiệu
     selections_changed = Signal(list)  # Tín hiệu thay đổi vùng chọn
     protected_areas_changed = Signal(list)  # Tín hiệu thay đổi vùng bảo vệ không xóa
     freehand_strokes_changed = Signal(list)  # Tín hiệu thay đổi nét cọ vẽ
+    ab_loaded = Signal()
     ab_state_changed = Signal()  # Điểm đầu, điểm cuối hoặc danh sách đoạn A-B vừa đổi
     ab_sections_changed = Signal(list)  # Tín hiệu thay đổi AB section
     auto_detect_clicked = Signal()  # Tín hiệu tự động nhận diện chữ AI
@@ -106,12 +105,15 @@ class VideoDisplayComponent(QWidget):
         self.current_pixmap = None
         self._owner_parent = parent
         
-        # 初始化变量
         self.is_drawing = False
-        self.selection_rect = (0, 0, 0, 0)  # 当前正在绘制或调整的选区 (ymin, ymax, xmin, xmax)
-        self.selection_rects = []  # 存储多个选区，每个元素为 (ymin, ymax, xmin, xmax)
+        # EN: Region being drawn or resized (ymin, ymax, xmin, xmax)
+        # VI: Vùng đang vẽ hoặc đổi cỡ (ymin, ymax, xmin, xmax)
+        self.selection_rect = (0, 0, 0, 0)
+        # EN: All regions, each as (ymin, ymax, xmin, xmax)
+        # VI: Mọi vùng chọn, mỗi vùng là (ymin, ymax, xmin, xmax)
+        self.selection_rects = []
         self.protected_rects = []  # Vùng bảo vệ không xóa (tỷ lệ chuẩn hóa 0..1)
-        self.active_selection_index = -1  # 当前活动选区的索引
+        self.active_selection_index = -1
         self.selected_indices = set()  # Tập hợp các chỉ mục ô được chọn (Multi-Select)
         self.active_protected_index = -1
         self.selected_protected_indices = set()
@@ -123,14 +125,14 @@ class VideoDisplayComponent(QWidget):
         self.drag_start_pos = None
         self.tracked_dict = {}  # Lưu trữ kết quả AI tracking {frame_no: [(xmin, xmax, ymin, ymax)]}
         self.resize_edge = None
-        self.edge_size = 10  # 调整大小的边缘区域
-        self.enable_mouse_events = True  # 控制是否启用鼠标事件
+        self.edge_size = 10
+        self.enable_mouse_events = True
         
-        # AB分区标记相关变量
-        self.ab_sections = []  # 存储AB分区标记 [range(start, end), ...]
-        self.current_ab_start = -1  # 当前AB分区的起点
+        # EN: A-B sections as [range(start, end), ...]
+        # VI: Các đoạn A-B dạng [range(start, end), ...]
+        self.ab_sections = []
+        self.current_ab_start = -1
         
-        # 创建右键菜单
         self.__init_context_menu()
         self._undo_shortcut = QShortcut(QKeySequence("Ctrl+Z"), self)
         self._undo_shortcut.setContext(Qt.WidgetWithChildrenShortcut)
@@ -139,19 +141,16 @@ class VideoDisplayComponent(QWidget):
         self._redo_shortcut.setContext(Qt.WidgetWithChildrenShortcut)
         self._redo_shortcut.activated.connect(lambda: self.redo_selection() if self._can_handle_shortcut() else None)
         
-        # 获取屏幕大小
         screen = QtWidgets.QApplication.primaryScreen().size()
         self.screen_width = screen.width()
         self.screen_height = screen.height()
         
-        # 设置视频预览区域大小（根据屏幕宽度动态调整）
         self.video_preview_width = 960
         self.video_preview_height = self.video_preview_width * 9 // 16
         if self.screen_width // 2 < 960:
             self.video_preview_width = 640
             self.video_preview_height = self.video_preview_width * 9 // 16
             
-        # 视频相关参数
         self.frame_width = None
         self.frame_height = None
         self.scaled_width = None
@@ -165,6 +164,11 @@ class VideoDisplayComponent(QWidget):
         self.playback_timer.timeout.connect(self._on_playback_tick)
 
         # QMediaPlayer & QAudioOutput phát âm thanh đồng bộ + QVideoSink Hardware Decode
+        self.audio_plan = None
+        self.bed_player = None
+        self.stem_mix = None
+        self.edit_player = None
+        self.audio_offset = None
         self.media_player = QMediaPlayer(self)
         self.audio_output = QAudioOutput(self)
         self.media_player.setAudioOutput(self.audio_output)
@@ -196,14 +200,16 @@ class VideoDisplayComponent(QWidget):
         self.__init_shotcuts()
         
     def __init_widgets(self):
-        """初始化组件"""
+        """
+        EN: Create the child widgets.
+        VI: Tạo các thành phần con.
+        """
         self.regions_locked = False
         self.overlay = None  # Khung hình khác tạm thay khung xem, dùng khi bám chữ
         main_layout = QVBoxLayout(self)
         main_layout.setSpacing(0)
         main_layout.setContentsMargins(0, 0, 0, 0)
         
-        # 视频预览区域和进度条容器
         self.video_container = CardWidget(self)
         self.video_container.setObjectName('videoContainer')
         video_layout = QVBoxLayout()
@@ -211,7 +217,6 @@ class VideoDisplayComponent(QWidget):
         video_layout.setContentsMargins(2, 2, 2, 2)
         video_layout.setAlignment(Qt.AlignCenter)
         
-        # 创建内部黑色背景容器
         self.black_container = QWidget(self)
         self.black_container.setObjectName('blackContainer')
         self.black_container.setStyleSheet("""
@@ -226,36 +231,26 @@ class VideoDisplayComponent(QWidget):
         black_layout.setSpacing(0)
         black_layout.setAlignment(Qt.AlignCenter)
         
-        # 视频显示标签
-        self.video_display = QtWidgets.QLabel()
-        self.video_display.setStyleSheet("""
-            background-color: black;
-            color: %s;
-            font-size: 17px;
-            font-weight: 600;
-            font-family: 'Segoe UI', Arial, sans-serif;
-            border-top-left-radius: 10px;
-            border-top-right-radius: 10px;
-            border: 0px solid transparent;
-        """ % SUBTITLE_YELLOW)
-        self.video_display.setWordWrap(True)
+        self.video_display = VideoStage(self)
         self.video_display.setMinimumSize(480, 270)
         
         self.video_display.setMouseTracking(True)
-        self.video_display.setScaledContents(False)
         self.empty_text = "Thả video vào đây hoặc bấm để chọn"
         self._show_empty_stage()
         self.video_display.mousePressEvent = self.selection_mouse_press
         self.video_display.mouseMoveEvent = self.selection_mouse_move
         self.video_display.mouseReleaseEvent = self.selection_mouse_release
         
-        # 视频滑块 - Thanh trượt Đỏ chuẩn YouTube
+        # EN: Seek slider
+        # VI: Thanh tua video
         self.video_slider = ClickableSlider(Qt.Horizontal)
         self.video_slider.setMinimum(1)
         self.video_slider.setFixedHeight(16)
         self.video_slider.setMaximum(100)
         self.video_slider.setValue(1)
         self.video_slider.setCursor(Qt.PointingHandCursor)
+        self.video_slider.setAccessibleName("Vị trí phát video")
+        self.video_slider.wheel_seek.connect(self.sync_audio_position)
         self.video_slider.setStyleSheet("""
             QSlider::groove:horizontal {
                 height: 4px;
@@ -263,7 +258,7 @@ class VideoDisplayComponent(QWidget):
                 border-radius: 2px;
             }
             QSlider::sub-page:horizontal {
-                background: #FFD84D;
+                background: #B9A6FA;
                 border-radius: 2px;
             }
             QSlider::sub-page:horizontal:disabled {
@@ -274,7 +269,7 @@ class VideoDisplayComponent(QWidget):
                 border-radius: 2px;
             }
             QSlider::handle:horizontal {
-                background: #FFD84D;
+                background: #B9A6FA;
                 width: 12px;
                 height: 12px;
                 margin-top: -4px;
@@ -285,7 +280,7 @@ class VideoDisplayComponent(QWidget):
                 background: #555555;
             }
             QSlider::handle:horizontal:hover {
-                background: #FFD84D;
+                background: #B9A6FA;
                 width: 14px;
                 height: 14px;
                 margin-top: -5px;
@@ -327,7 +322,8 @@ class VideoDisplayComponent(QWidget):
         self._ratio_filter = RatioEventFilter(self.ratio_container)
         self.ratio_container.installEventFilter(self._ratio_filter)
 
-        # 进度条和滑块容器 (Bảng điều khiển dạng YouTube Player)
+        # EN: Playback controls
+        # VI: Bảng điều khiển phát video
         control_container = QWidget(self)
         self.control_container = control_container
         control_layout = QVBoxLayout()
@@ -335,125 +331,17 @@ class VideoDisplayComponent(QWidget):
         control_layout.setSpacing(4)
         control_layout.addWidget(self.video_slider)
         
-        # Thanh nút bấm & Thời gian chuẩn YouTube
-        player_bar_layout = QtWidgets.QHBoxLayout()
-        player_bar_layout.setContentsMargins(4, 2, 4, 2)
-        player_bar_layout.setSpacing(6)
-
-        btn_qss = """
-            QToolButton {
-                background-color: transparent;
-                border: none;
-                border-radius: 4px;
-                padding: 4px;
-                min-width: 26px;
-                min-height: 26px;
-            }
-            QToolButton:hover {
-                background-color: rgba(255, 255, 255, 0.2);
-            }
-            QToolButton:disabled {
-                background-color: rgba(255, 255, 255, 0.04);
-                color: #555555;
-            }
-        """
-
-        # 1. Nút Phát / Tạm dừng
-        self.play_btn = TransparentToolButton(make_white_icon(FluentIcon.PLAY_SOLID if hasattr(FluentIcon, 'PLAY_SOLID') else FluentIcon.PLAY), self)
-        self.play_btn.setToolTip("Phát hoặc tạm dừng - Phím Cách")
-        self.play_btn.setCursor(Qt.PointingHandCursor)
-        self.play_btn.setStyleSheet(btn_qss)
-        self.play_btn.clicked.connect(self.toggle_play_pause)
-
-        # 2. Nút Tua lùi 5 giây
-        self.rewind_btn = TransparentToolButton(make_white_icon(FluentIcon.LEFT_ARROW), self)
-        self.rewind_btn.setToolTip("Tua lùi 5 giây - Ctrl + Mũi tên trái")
-        self.rewind_btn.setCursor(Qt.PointingHandCursor)
-        self.rewind_btn.setStyleSheet(btn_qss)
-        self.rewind_btn.clicked.connect(self.seek_rewind)
-
-        # 3. Nút Tua tới 5 giây
-        self.forward_btn = TransparentToolButton(make_white_icon(FluentIcon.RIGHT_ARROW), self)
-        self.forward_btn.setToolTip("Tua tới 5 giây - Ctrl + Mũi tên phải")
-        self.forward_btn.setCursor(Qt.PointingHandCursor)
-        self.forward_btn.setStyleSheet(btn_qss)
-        self.forward_btn.clicked.connect(self.seek_forward)
-
-        # 4. Nút Dừng và về đầu
-        self.stop_btn = TransparentToolButton(make_stop_icon(), self)
-        self.stop_btn.setToolTip("Dừng và quay về đầu video")
-        self.stop_btn.setCursor(Qt.PointingHandCursor)
-        self.stop_btn.setStyleSheet(btn_qss)
-        self.stop_btn.clicked.connect(self.stop_playback)
-
-        # 5. Đồng hồ Thời gian chuẩn YouTube: 00:00 / 01:30
-        self.time_display_label = QtWidgets.QLabel("00:00 / 00:00")
-        self.time_display_label.setStyleSheet("color: #EEEEEE; font-weight: 500; font-size: 13px; font-family: 'Consolas', 'Segoe UI', monospace; padding-left: 6px;")
-
-        # 6. Nút Tắt/Mở Loa âm lượng chuẩn YouTube
-        vol_icon = FluentIcon.VOLUME if hasattr(FluentIcon, 'VOLUME') else FluentIcon.MUSIC
-        self.volume_btn = TransparentToolButton(make_white_icon(vol_icon), self)
-        self.volume_btn.setToolTip("Tắt hoặc bật tiếng")
-        self.volume_btn.setCursor(Qt.PointingHandCursor)
-        self.volume_btn.setStyleSheet(btn_qss)
-        self.volume_btn.clicked.connect(self.toggle_mute)
-
-        # 7. Thanh cuộn âm lượng 0-100%
-        self.volume_slider = QtWidgets.QSlider(Qt.Horizontal, self)
-        self.volume_slider.setRange(0, 100)
-        self.volume_slider.setValue(100)
-        self.volume_slider.setFixedWidth(75)
-        self.volume_slider.setCursor(Qt.PointingHandCursor)
-        self.volume_slider.setToolTip("Âm lượng: 100%")
-        self.volume_slider.setStyleSheet("""
-            QSlider::groove:horizontal {
-                height: 4px;
-                background: rgba(255, 255, 255, 0.3);
-                border-radius: 2px;
-            }
-            QSlider::sub-page:horizontal {
-                background: #FFFFFF;
-                border-radius: 2px;
-            }
-            QSlider::sub-page:horizontal:disabled {
-                background: rgba(255, 255, 255, 0.14);
-            }
-            QSlider::handle:horizontal {
-                background: #FFFFFF;
-                width: 10px;
-                height: 10px;
-                margin: -3px 0;
-                border-radius: 5px;
-            }
-            QSlider::handle:horizontal:disabled {
-                background: #555555;
-            }
-            QSlider::handle:horizontal:hover {
-                background: #FFD84D;
-            }
-        """)
-        self.volume_slider.valueChanged.connect(self.on_volume_changed)
-
-        # Badge số Frame ở góc phải
-        self.frame_badge_label = QtWidgets.QLabel("-- / --")
-        self.frame_badge_label.setToolTip("Chỉ số khung hình hiện tại trên tổng số khung hình")
-        self.frame_badge_label.setStyleSheet("color: #CCCCCC; background-color: rgba(255, 255, 255, 0.12); border-radius: 4px; padding: 2px 6px; font-size: 11px; font-weight: bold; font-family: Consolas, monospace;")
-
-        # Xếp thứ tự chuẩn: Phát -> Tua lùi -> Tua tới -> Dừng -> Đồng hồ -> Loa -> Thanh trượt -> Thẻ số khung hình
-        player_bar_layout.addWidget(self.play_btn)
-        player_bar_layout.addWidget(self.rewind_btn)
-        player_bar_layout.addWidget(self.forward_btn)
-        player_bar_layout.addWidget(self.stop_btn)
-        player_bar_layout.addWidget(self.time_display_label)
-        player_bar_layout.addSpacing(10)
-        player_bar_layout.addWidget(self.volume_btn)
-        player_bar_layout.addWidget(self.volume_slider)
-        player_bar_layout.addSpacing(10)
-
-        player_bar_layout.addStretch(1)
-        player_bar_layout.addWidget(self.frame_badge_label)
-
-        control_layout.addLayout(player_bar_layout)
+        self.transport = QuickSurface("player/Transport.qml", control_container)
+        self.transport.setFixedHeight(34)
+        bar = self.transport.scene
+        bar.play.connect(self.toggle_play_pause)
+        bar.stop.connect(self.stop_playback)
+        bar.back.connect(self.seek_rewind)
+        bar.forward.connect(self.seek_forward)
+        bar.seek.connect(self.go_to_frame)
+        bar.mute.connect(self.toggle_mute)
+        bar.adjust.connect(self.on_volume_changed)
+        control_layout.addWidget(self.transport)
 
         control_container.setLayout(control_layout)
         control_container.setStyleSheet("""
@@ -472,10 +360,8 @@ class VideoDisplayComponent(QWidget):
         self.set_controls_enabled(False)
 
     def _show_empty_stage(self):
-        """Lời mời nằm đúng chỗ của một dòng phụ đề ở chân khung hình."""
-        self.video_display.setAlignment(Qt.AlignHCenter | Qt.AlignBottom)
+        """Hiện thao tác thêm tệp giữa khung xem trống."""
         self.video_display.setCursor(Qt.PointingHandCursor)
-        self.video_display.setMargin(20)
         self.video_display.setText(self.empty_text)
 
     def set_empty_text(self, text):
@@ -514,7 +400,8 @@ class VideoDisplayComponent(QWidget):
         if aspect <= 0:
             return
         room_w = max(160, self.width() - 4)
-        room_h = max(90, self.height() - self.control_container.sizeHint().height() - 4)
+        controls_height = 0 if self.control_container.isHidden() else self.control_container.sizeHint().height()
+        room_h = max(90, self.height() - controls_height - 4)
         width = min(room_w, int(room_h / aspect))
         height = max(1, int(round(width * aspect)))
         self.ratio_container.setFixedSize(width, height)
@@ -537,12 +424,12 @@ class VideoDisplayComponent(QWidget):
 
     def set_controls_enabled(self, enabled: bool):
         """Bật / Tắt bộ điều khiển video khi có / chưa có video"""
-        self.play_btn.setEnabled(enabled)
-        self.stop_btn.setEnabled(enabled)
-        self.rewind_btn.setEnabled(enabled)
-        self.forward_btn.setEnabled(enabled)
-        self.volume_btn.setEnabled(enabled)
-        self.volume_slider.setEnabled(enabled)
+        show_controls = enabled or self.current_pixmap is not None
+        if self.control_container.isHidden() == show_controls:
+            self.control_container.setVisible(show_controls)
+            if self._fit_to_space:
+                self._fit_preview_to_space()
+        self.transport.setEnabled(enabled)
         self.video_slider.setEnabled(enabled)
         self.ab_state_changed.emit()
         if hasattr(self, 'red_mask_btn') and self.red_mask_btn:
@@ -600,12 +487,10 @@ class VideoDisplayComponent(QWidget):
 
     def toggle_mute(self):
         """Bật / Tắt tiếng preview video"""
-        if self.volume_slider.value() > 0:
-            self._last_volume = self.volume_slider.value()
-            self.volume_slider.setValue(0)
-        else:
-            restore_val = getattr(self, '_last_volume', 80)
-            self.volume_slider.setValue(restore_val if restore_val > 0 else 80)
+        volume = self.transport.scene.property("volume")
+        if volume:
+            self._last_volume = volume
+        self.on_volume_changed(0 if volume else getattr(self, "_last_volume", 80))
 
     def on_volume_changed(self, value: int):
         """Thay đổi âm lượng âm thanh từ 0 đến 100"""
@@ -613,17 +498,11 @@ class VideoDisplayComponent(QWidget):
         if hasattr(self, 'audio_output'):
             try:
                 self.audio_output.setVolume(vol_float)
+                if self.bed_player:
+                    self.bed_output.setVolume(vol_float)
             except Exception:
                 pass
-        self.volume_slider.setToolTip(f"Âm lượng: {value}%")
-        if value == 0:
-            mute_icon = FluentIcon.MUTE if hasattr(FluentIcon, 'MUTE') else FluentIcon.CANCEL
-            self.volume_btn.setIcon(make_white_icon(mute_icon))
-            self.volume_btn.setToolTip("Bật tiếng")
-        else:
-            vol_icon = FluentIcon.VOLUME if hasattr(FluentIcon, 'VOLUME') else FluentIcon.MUSIC
-            self.volume_btn.setIcon(make_white_icon(vol_icon))
-            self.volume_btn.setToolTip("Tắt tiếng")
+        self.transport.scene.setProperty("volume", value)
 
     def set_tracked_dict(self, tracked_dict):
         """Nhận dữ liệu theo dõi từ AI và cập nhật hiển thị"""
@@ -692,6 +571,80 @@ class VideoDisplayComponent(QWidget):
             except Exception:
                 pass
 
+    def set_audio_edits(self, plan):
+        from src.core.audio_stems import StemMix
+        if self.stem_mix is None and self.audio_plan is plan:
+            return
+        if self.stem_mix is not None and self.stem_mix == plan:
+            return
+        if self.is_playing:
+            self.toggle_play_pause()
+        if self.edit_player:
+            self.edit_player.stop()
+            self.edit_player.setSource(QUrl())
+        if self.bed_player:
+            self.bed_player.stop()
+            self.bed_player.setSource(QUrl())
+        self.stem_mix = plan if isinstance(plan,StemMix) else None
+        if self.stem_mix:
+            if not self.bed_player:
+                self.bed_player = QMediaPlayer(self)
+                self.bed_output = QAudioOutput(self)
+                self.bed_player.setAudioOutput(self.bed_output)
+            self.bed_player.setSource(QUrl.fromLocalFile(plan.bed))
+            self.bed_output.setVolume(self.audio_output.volume())
+            self.bed_output.setMuted(plan.mute_bed)
+            plan = [] if plan.mute_voice else plan.parts
+        self.audio_plan = plan
+        self.audio_offset = None
+        if plan is None:
+            if self.edit_player:
+                self.edit_player.setAudioOutput(None)
+            self.media_player.setAudioOutput(self.audio_output)
+            return
+        if self.edit_player is None:
+            self.edit_player = QMediaPlayer(self)
+            self.media_player.playbackStateChanged.connect(self._follow_edit_state)
+            self.video_slider.valueChanged.connect(self._follow_edit_audio)
+        self.media_player.setAudioOutput(None)
+        self.edit_player.setAudioOutput(self.audio_output)
+        self.edit_player.setSource(QUrl.fromLocalFile(self.stem_mix.voice) if self.stem_mix
+                                   else self.media_player.source())
+
+    def _follow_edit_state(self, state):
+        if self.audio_plan is None:
+            return
+        self.audio_offset = None
+        if state == QMediaPlayer.PlayingState:
+            self._follow_edit_audio(self.video_slider.value())
+        else:
+            self.edit_player.pause()
+            if self.stem_mix:
+                self.bed_player.pause()
+
+    def _follow_edit_audio(self, value):
+        if self.audio_plan is None or self.media_player.playbackState() != QMediaPlayer.PlayingState:
+            return
+        frame = value-1
+        if self.stem_mix:
+            target = round(frame*1000/(self.fps or 30))
+            if (self.bed_player.playbackState()!=QMediaPlayer.PlayingState
+                    or abs(self.bed_player.position()-target)>160):
+                self.bed_player.setPosition(target)
+                self.bed_player.play()
+        clip = next((c for c in self.audio_plan if c.start<=frame<c.stop),None)
+        if clip is None:
+            self.audio_offset = None
+            self.edit_player.pause()
+            return
+        offset = clip.source-clip.start
+        target = round((frame+offset)*1000/(self.fps or 30))
+        if offset != self.audio_offset or abs(self.edit_player.position()-target)>160:
+            self.edit_player.setPosition(target)
+            self.audio_offset = offset
+        if self.edit_player.playbackState() != QMediaPlayer.PlayingState:
+            self.edit_player.play()
+
     def sync_audio_position(self, frame_no=None):
         """Đồng bộ vị trí phát âm thanh theo khung hình hiện tại"""
         if frame_no is None:
@@ -706,17 +659,16 @@ class VideoDisplayComponent(QWidget):
 
     def toggle_play_pause(self):
         """Phát hoặc Tạm dừng video kèm âm thanh"""
-        if not self.play_btn.isEnabled() or self.video_slider.maximum() <= 1:
+        if not self.transport.isEnabled() or self.video_slider.maximum() <= 1:
             return
         if hasattr(self, 'playback_timer') and self.playback_timer.isActive():
             self.is_playing = False
+            self.transport.scene.setProperty("playing", self.is_playing)
             self.playback_timer.stop()
             try:
                 self.media_player.pause()
             except Exception:
                 pass
-            self.play_btn.setIcon(make_white_icon(FluentIcon.PLAY_SOLID if hasattr(FluentIcon, 'PLAY_SOLID') else FluentIcon.PLAY))
-            self.play_btn.setToolTip("Phát hoặc tạm dừng - Phím Cách")
             self.video_slider.valueChanged.emit(self.video_slider.value())
         else:
             self.set_compare_mode(False)
@@ -737,14 +689,14 @@ class VideoDisplayComponent(QWidget):
             self._last_tick_time = time.time()
             self._last_frame = current_frame
             self.is_playing = True
+            self.transport.scene.setProperty("playing", self.is_playing)
 
             self.playback_timer.start(interval_ms)
-            self.play_btn.setIcon(make_white_icon(FluentIcon.PAUSE_BOLD if hasattr(FluentIcon, 'PAUSE_BOLD') else FluentIcon.PAUSE))
-            self.play_btn.setToolTip("Tạm dừng - phím cách")
 
     def stop_playback(self):
         """Dừng video và quay về khung hình đầu tiên"""
         self.is_playing = False
+        self.transport.scene.setProperty("playing", self.is_playing)
         if hasattr(self, 'playback_timer') and self.playback_timer.isActive():
             self.playback_timer.stop()
         try:
@@ -752,13 +704,11 @@ class VideoDisplayComponent(QWidget):
             self.media_player.setPosition(0)
         except Exception:
             pass
-        self.play_btn.setIcon(make_white_icon(FluentIcon.PLAY_SOLID if hasattr(FluentIcon, 'PLAY_SOLID') else FluentIcon.PLAY))
-        self.play_btn.setToolTip("Phát hoặc tạm dừng - Phím Cách")
         self.video_slider.setValue(1)
 
     def seek_rewind(self):
         """Tua lùi 5 giây"""
-        if not self.rewind_btn.isEnabled() or self.video_slider.maximum() <= 1:
+        if not self.transport.isEnabled() or self.video_slider.maximum() <= 1:
             return
         fps_val = self.fps if hasattr(self, 'fps') and self.fps and self.fps > 0 else 30
         step = max(1, int(5 * fps_val))
@@ -769,7 +719,7 @@ class VideoDisplayComponent(QWidget):
 
     def seek_forward(self):
         """Tua tới 5 giây"""
-        if not self.forward_btn.isEnabled() or self.video_slider.maximum() <= 1:
+        if not self.transport.isEnabled() or self.video_slider.maximum() <= 1:
             return
         fps_val = self.fps if hasattr(self, 'fps') and self.fps and self.fps > 0 else 30
         step = max(1, int(5 * fps_val))
@@ -858,6 +808,30 @@ class VideoDisplayComponent(QWidget):
                 self._last_frame = max_val
                 self.stop_playback()
 
+    def go_to_frame(self):
+        slider = self.video_slider
+        if not self.isVisible() or not slider.isEnabled() or slider.maximum() <= 1:
+            return
+        from qfluentwidgets import MessageBoxBase, SpinBox, SubtitleLabel
+        if self.playback_timer.isActive():
+            self.toggle_play_pause()
+        dialog = MessageBoxBase(self.window())
+        dialog.widget.setMinimumWidth(340)
+        dialog.viewLayout.addWidget(SubtitleLabel("Đi đến khung hình", dialog))
+        number = SpinBox(dialog)
+        number.setRange(1, slider.maximum())
+        number.setValue(slider.value())
+        number.setAccessibleName("Số khung hình")
+        dialog.viewLayout.addWidget(number)
+        dialog.yesButton.setText("Đi đến")
+        dialog.cancelButton.setText("Hủy")
+        number.lineEdit().returnPressed.connect(dialog.yesButton.click)
+        number.setFocus()
+        number.selectAll()
+        if dialog.exec() and slider.isEnabled():
+            slider.setValue(number.value())
+        dialog.deleteLater()
+
     def update_time_display(self):
         """Cập nhật đồng hồ thời gian chuẩn YouTube (MM:SS / MM:SS) và Badge Khung hình"""
         current_frame = self.video_slider.value()
@@ -876,12 +850,11 @@ class VideoDisplayComponent(QWidget):
         if total_str.startswith("00:"):
             total_str = total_str[3:]
 
-        self.time_display_label.setText(f"{curr_str} / {total_str}")
-        if hasattr(self, 'frame_badge_label'):
-            if self.frame_width is None or self.frame_height is None:
-                self.frame_badge_label.setText("-- / --")
-            else:
-                self.frame_badge_label.setText(f"{current_frame} / {total_frames}")
+        bar = self.transport.scene
+        bar.setProperty("clock", f"{curr_str} / {total_str}")
+        bar.setProperty("canSeek", total_frames > 1 and self.frame_width is not None)
+        bar.setProperty("frames", "-- / --" if self.frame_width is None or self.frame_height is None
+                        else f"{current_frame} / {total_frames}")
 
     def _can_handle_shortcut(self) -> bool:
         """Kiểm tra phím tắt chỉ chạy khi trình phát đang hiển thị và không gõ trong ô nhập."""
@@ -1011,8 +984,6 @@ class VideoDisplayComponent(QWidget):
         # Lưu trữ pixmap hiện tại và thực hiện vẽ phủ khung chọn trong duy nhất một lượt
         if self.video_display.text():
             self.video_display.setText("")
-            self.video_display.setMargin(0)
-            self.video_display.setAlignment(Qt.AlignCenter)
             self.video_display.setCursor(Qt.ArrowCursor)
         self.current_pixmap = pix
         self.update_preview_with_rect(draw_selection=draw_selection)
@@ -1366,53 +1337,43 @@ class VideoDisplayComponent(QWidget):
 
         # Đã gỡ bỏ tính năng vẽ đường ranh giới chia đôi màn hình
             
-        # 绘制AB分区标记
+        # EN: Draw the A-B sections
+        # VI: Vẽ các đoạn A-B
         total_frames = self.video_slider.maximum()
         if total_frames > 0 and self.ab_sections:
-            # 在视频显示区域下方5像素处绘制AB分区标记
             ab_rect_height = 5
             ab_rect_y = pixmap_copy.height() - ab_rect_height
             
-            # 设置半透明白色画刷
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QtGui.QColor(255, 255, 255, 128))  # 半透明白色
+            painter.setBrush(QtGui.QColor(255, 255, 255, 128))
             
-            # 计算可用宽度（考虑左右边距）
             left_margin = 15
             right_margin = 15
             available_width = pixmap_copy.width() - left_margin - right_margin
             
             for section_range in self.ab_sections:
-                # 计算相对位置
                 start_x = left_margin + int((section_range.start / total_frames) * available_width)
                 end_x = left_margin + int((section_range.stop / total_frames) * available_width)
                 
-                # 绘制AB分区矩形
                 painter.drawRect(start_x, ab_rect_y, end_x - start_x, ab_rect_height)
         
-        # 绘制current_ab_start的高亮竖线
         if self.current_ab_start >= 0 and total_frames > 0:
-            # 计算可用宽度（考虑左右边距）
             left_margin = 15
             right_margin = 15
             available_width = pixmap_copy.width() - left_margin - right_margin
             
-            # 计算current_ab_start的相对位置
             start_x = left_margin + int((self.current_ab_start / total_frames) * available_width)
             
-            # 设置高亮白色画笔
-            pen = QtGui.QPen(QtGui.QColor(255, 255, 255))  # 纯白色
+            pen = QtGui.QPen(QtGui.QColor(255, 255, 255))
             pen.setWidth(2)
             painter.setPen(pen)
             
-            # 绘制高亮竖线，高度为5像素
             ab_line_height = 5
             ab_line_y = pixmap_copy.height() - ab_line_height
             painter.drawLine(start_x, ab_line_y, start_x, pixmap_copy.height())
         
         painter.end()
         
-        # 更新显示
         self.video_display.setPixmap(pixmap_copy)
     
     def selection_mouse_press(self, event):
@@ -1599,59 +1560,47 @@ class VideoDisplayComponent(QWidget):
             self.update_preview_with_rect()
 
     def is_on_rect_edge(self, pos, pixel_rect):
-        """检查点是否在矩形边缘
-        注意：这里的pixel_rect是已经转换为像素坐标的QRect对象
         """
-        # 右下角
+        EN: True when the point is on the edge of the rectangle, in pixels.
+        VI: Trả về True nếu điểm nằm trên cạnh hình chữ nhật, tính theo điểm ảnh.
+        """
         if abs(pos.x() - pixel_rect.right()) <= self.edge_size and abs(pos.y() - pixel_rect.bottom()) <= self.edge_size:
             return True
-        # 右上角
         elif abs(pos.x() - pixel_rect.right()) <= self.edge_size and abs(pos.y() - pixel_rect.top()) <= self.edge_size:
             return True
-        # 左下角
         elif abs(pos.x() - pixel_rect.left()) <= self.edge_size and abs(pos.y() - pixel_rect.bottom()) <= self.edge_size:
             return True
-        # 左上角
         elif abs(pos.x() - pixel_rect.left()) <= self.edge_size and abs(pos.y() - pixel_rect.top()) <= self.edge_size:
             return True
-        # 左边缘
         elif abs(pos.x() - pixel_rect.left()) <= self.edge_size and pixel_rect.top() <= pos.y() <= pixel_rect.bottom():
             return True
-        # 右边缘
         elif abs(pos.x() - pixel_rect.right()) <= self.edge_size and pixel_rect.top() <= pos.y() <= pixel_rect.bottom():
             return True
-        # 上边缘
         elif abs(pos.y() - pixel_rect.top()) <= self.edge_size and pixel_rect.left() <= pos.x() <= pixel_rect.right():
             return True
-        # 下边缘
         elif abs(pos.y() - pixel_rect.bottom()) <= self.edge_size and pixel_rect.left() <= pos.x() <= pixel_rect.right():
             return True
         return False
 
     def get_resize_edge(self, pos, rect):
-        """获取调整大小的边缘类型"""
-        # 右下角
+        """
+        EN: Return which edge or corner is being dragged.
+        VI: Trả về cạnh hoặc góc đang được kéo.
+        """
         if abs(pos.x() - rect.right()) <= self.edge_size and abs(pos.y() - rect.bottom()) <= self.edge_size:
             return "bottomright"
-        # 右上角
         elif abs(pos.x() - rect.right()) <= self.edge_size and abs(pos.y() - rect.top()) <= self.edge_size:
             return "topright"
-        # 左下角
         elif abs(pos.x() - rect.left()) <= self.edge_size and abs(pos.y() - rect.bottom()) <= self.edge_size:
             return "bottomleft"
-        # 左上角
         elif abs(pos.x() - rect.left()) <= self.edge_size and abs(pos.y() - rect.top()) <= self.edge_size:
             return "topleft"
-        # 左边缘
         elif abs(pos.x() - rect.left()) <= self.edge_size and rect.top() <= pos.y() <= rect.bottom():
             return "left"
-        # 右边缘
         elif abs(pos.x() - rect.right()) <= self.edge_size and rect.top() <= pos.y() <= rect.bottom():
             return "right"
-        # 上边缘
         elif abs(pos.y() - rect.top()) <= self.edge_size and rect.left() <= pos.x() <= rect.right():
             return "top"
-        # 下边缘
         elif abs(pos.y() - rect.bottom()) <= self.edge_size and rect.left() <= pos.x() <= rect.right():
             return "bottom"
         return None
@@ -1980,7 +1929,10 @@ class VideoDisplayComponent(QWidget):
 
 
     def set_selection_rects(self, rects):
-        """设置选择框"""
+        """
+        EN: Set the selected regions.
+        VI: Gán các vùng chọn.
+        """
         self.selection_rects = rects
         self.selected_indices.clear()
         self.selection_rect = rects[-1] if rects else (0, 0, 0, 0)
@@ -1999,19 +1951,20 @@ class VideoDisplayComponent(QWidget):
         return True
     
     def load_selections_from_config(self):
-        """从配置中加载选择框的相对位置和大小"""
-        # 从配置中读取选择框的相对位置和大小
+        """
+        EN: Load the regions from the settings.
+        VI: Nạp các vùng chọn từ cấu hình.
+        """
+        # EN: Regions are stored as ratios, so they fit videos of any size
+        # VI: Vùng chọn lưu theo tỷ lệ nên dùng được cho mọi kích thước video
         areas_str = config.subtitleSelectionAreas.value
         
-        # 检查配置值是否有效
         if not areas_str:
             return False
 
-        # 清空现有选区
         self.selection_rects = []
         self.selected_indices.clear()
         
-        # 解析配置字符串
         areas = areas_str.split(";")
         for area in areas:
             try:
@@ -2021,14 +1974,12 @@ class VideoDisplayComponent(QWidget):
             except ValueError:
                 continue
         
-        # 如果有选区，设置最后一个为活动选区
         if self.selection_rects:
             self.active_selection_index = len(self.selection_rects) - 1
         else:
             self.active_selection_index = -1
         self.selections_changed.emit(self.selection_rects)
 
-        # 更新预览
         self.update_preview_with_rect()
         
         return len(self.selection_rects) > 0
@@ -2130,18 +2081,25 @@ class VideoDisplayComponent(QWidget):
         return preview_rects
 
     def set_dragger_enabled(self, enabled):
-        """设置拖动器是否可用"""
+        """
+        EN: Enable or disable dragging.
+        VI: Bật hoặc tắt thao tác kéo.
+        """
         self.enable_mouse_events = enabled
         self.video_display.setMouseTracking(enabled)
         self.video_display.setCursor(Qt.ArrowCursor)
 
     def save_selections_to_config(self):
-        """保存所有选择框的相对位置和大小"""
+        """
+        EN: Save all regions to the settings.
+        VI: Lưu mọi vùng chọn vào cấu hình.
+        """
         areas_str_parts = []
         
         for rect in self.selection_rects:
             ymin, ymax, xmin, xmax = rect
-            # 直接使用比例值，四舍五入到4位小数
+            # EN: Ratios rounded to 4 decimals
+            # VI: Tỷ lệ làm tròn đến 4 chữ số
             areas_str_parts.append(f"{round(ymin,4)},{round(ymax,4)},{round(xmin,4)},{round(xmax,4)}")
         
         # Cập nhật cấu hình qua config.set để phát tín hiệu và kiểm tra hợp lệ
@@ -2152,7 +2110,10 @@ class VideoDisplayComponent(QWidget):
         qconfig.save()
     
     def get_selection_rects(self):
-        """获取所有选区"""
+        """
+        EN: Return all regions.
+        VI: Trả về mọi vùng chọn.
+        """
         return self.selection_rects
 
     def set_protected_rects(self, rects):
@@ -2380,13 +2341,16 @@ class VideoDisplayComponent(QWidget):
             self.sync_audio_position(target)
 
     def eventFilter(self, obj, event):
-        """事件过滤器，处理键盘事件"""
+        """
+        EN: Handle keyboard events.
+        VI: Xử lý sự kiện bàn phím.
+        """
         if event.type() == QEvent.KeyPress:
-            # 处理退格键和删除键
+            # EN: Backspace and Delete remove the selected region
+            # VI: Phím Backspace và Delete xóa vùng đang chọn
             if event.key() == Qt.Key_Backspace or event.key() == Qt.Key_Delete:
                 if self.__handle_delete_selection():
                     return True
-        # 对于其他事件，继续传递给父类处理
         return super().eventFilter(obj, event)
 
     def __init_context_menu(self):
@@ -2443,18 +2407,38 @@ class VideoDisplayComponent(QWidget):
 
     def set_ab_sections(self, sections):
         """Thiết lập danh sách phân đoạn A-B."""
-        self.ab_sections = sections
+        self.ab_sections = list(sections)
         self.current_ab_start = -1
+        self.ab_loaded.emit()
+        self.update_preview_with_rect()
+        self.ab_state_changed.emit()
+
+    def add_ab_range(self, first, last):
+        """Gộp phần chồng lấn để mỗi khung chỉ được xử lý một lần."""
+        if not self.video_slider.isEnabled() or first == last:
+            return
+        start, end = sorted((first, last))
+        if start < 0 or end >= self.video_slider.maximum():
+            return
+        sections = [*self.ab_sections, range(start, end + 1)]
+        merged = []
+        for section in sorted(sections, key=lambda item: item.start):
+            if merged and section.start < merged[-1].stop:
+                previous = merged.pop()
+                section = range(previous.start, max(previous.stop, section.stop))
+            merged.append(section)
+        self.restore_ab_state(merged, -1)
+
+    def restore_ab_state(self, sections, start):
+        self.ab_sections = list(sections)
+        self.current_ab_start = start
+        self.ab_sections_changed.emit(self.ab_sections)
         self.update_preview_with_rect()
         self.ab_state_changed.emit()
 
     def clear_ab_sections(self):
         """Xóa toàn bộ phân đoạn A-B."""
-        self.ab_sections = []
-        self.current_ab_start = -1
-        self.ab_sections_changed.emit(self.ab_sections)
-        self.update_preview_with_rect()
-        self.ab_state_changed.emit()
+        self.restore_ab_state([], -1)
 
     def retranslateUi(self):
         """Cập nhật ngôn ngữ cho menu chuột phải và các nhãn điều khiển."""
@@ -2468,6 +2452,7 @@ class VideoDisplayComponent(QWidget):
         """Dừng trình phát và giải phóng tín hiệu khi đóng."""
         try:
             self.is_playing = False
+            self.transport.scene.setProperty("playing", self.is_playing)
             if hasattr(self, 'playback_timer') and self.playback_timer.isActive():
                 self.playback_timer.stop()
             if hasattr(self, 'media_player'):
@@ -2488,6 +2473,3 @@ class VideoDisplayComponent(QWidget):
         except Exception:
             pass
         super().closeEvent(event)
-
-
-

@@ -1,4 +1,7 @@
 # -*- coding: utf-8 -*-
+# EN: Automatic page: processes a queue of videos from text recognition to the finished dubbed
+# file.
+# VI: Trang Tự động: xử lý lần lượt nhiều video, từ nhận diện chữ đến tệp đã lồng tiếng.
 """
 Tab Trang Chủ - Tự Động (Luồng Tự Động Hóa Toàn Diện).
 Luồng xử lý: Video Đầu Vào -> Nhận Diện Phụ Đề OCR -> (Dịch Phụ Đề AI || Xóa Phụ Đề Gốc) -> Ghép Phụ Đề & Lồng Tiếng -> Video Đầu Ra.
@@ -27,7 +30,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, Signal, Slot, QThread
 from PySide6.QtGui import QShowEvent
 from qfluentwidgets import (
-    ScrollArea, CardWidget, PushButton, PrimaryPushButton, ComboBox, StrongBodyLabel,
+    ScrollArea, PushButton, PrimaryPushButton, ComboBox, StrongBodyLabel,
     BodyLabel, TransparentPushButton, CaptionLabel, InfoBar, FluentIcon, ProgressBar, TextEdit,
     SubtitleLabel, CheckBox
 )
@@ -35,8 +38,8 @@ from qfluentwidgets import (
 from src.core.config import config, tr
 from src.ai_engines.translator import SubtitleTranslator, SubtitleBlock
 from src.core.tools.subtitle_exporter import SubtitleExporter
-from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ActionBar, Field, MoreButton, PageHeader,
-                                             caption, show_when_enabled)
+from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ActionBar, Field, Fold, MoreButton, PageHeader,
+                                             StudioPanel, caption, show_when_enabled)
 from src.desktop.ui.component.stepper import StepperWidget
 from src.core.tools.folder_memory import FolderMemoryDialog
 from src.core.tools.common_tools import is_video_file
@@ -486,6 +489,8 @@ class VideoQueueDialog(QDialog):
             self._refresh_table()
 
 
+# EN: Background thread of the pipeline, so the window stays responsive during long jobs.
+# VI: Luồng nền của quy trình, giúp cửa sổ không bị treo khi xử lý lâu.
 class AutoPipelineWorker(QThread):
     """Luồng thực thi quy trình tự động hóa (Chạy song song Dịch phụ đề và Xóa phụ đề gốc)."""
     progress_signal = Signal(int, str)
@@ -581,6 +586,13 @@ class AutoPipelineWorker(QThread):
         """Bí danh đồng nhất với cơ chế hủy luồng toàn cục của main.py."""
         self.stop()
 
+    # EN: Three steps for one video: (1) read the subtitles by OCR, (2) translate them and
+    # remove the original text, (3) draw the new subtitles and optionally add the dubbed
+    # voice. Step 2 runs in parallel with online translation, but in sequence with a local
+    # model because both would compete for GPU memory.
+    # VI: Ba bước cho một video: (1) đọc phụ đề bằng OCR, (2) dịch và xóa chữ gốc, (3) chèn
+    # phụ đề mới và lồng tiếng nếu được bật. Bước 2 chạy song song khi dịch trực tuyến, chạy
+    # lần lượt khi dùng mô hình trên máy vì cả hai cùng cần bộ nhớ đồ họa.
     def _process_single_video(self, current_video_path: str, current_output_path: str, batch_idx: int, batch_total: int) -> tuple[str, str]:
         """
         Thực thi quy trình cho 1 video với thư mục tạm cô lập theo UUID.
@@ -707,6 +719,10 @@ class AutoPipelineWorker(QThread):
             if self._is_stopped_requested():
                 return PIPELINE_CANCELLED, "Đã hủy tác vụ theo yêu cầu người dùng."
 
+            # EN: A failed branch stops the job. The original video is never exported as if
+            # its text had been removed.
+            # VI: Nhánh bị lỗi sẽ dừng công việc. Không bao giờ xuất video gốc như thể đã xóa
+            # chữ.
             # Kiểm định chặt chẽ kết quả nhánh Xóa phụ đề (không âm thầm lấy video gốc chưa xóa sub)
             if remover_error[0] is not None:
                 raise RuntimeError(f"Nhánh xóa phụ đề thất bại: {remover_error[0]}")
@@ -1047,6 +1063,8 @@ class AutoPipelineWorker(QThread):
                 stage_warnings.append(warn_msg)
             self.log_signal.emit(f"  └─► [Nhánh Xóa Phụ Đề] Cảnh báo chất lượng: {warn_msg}")
 
+    # EN: Draws the translated subtitles onto the cleaned video with FFmpeg.
+    # VI: Chèn phụ đề đã dịch lên video đã xóa chữ bằng FFmpeg.
     def _overlay_subtitle_ffmpeg(self, video_in: str, ass_in: str, video_out: str):
         from src.core.tools.ffmpeg_cli import FFmpegCLI
         ffmpeg_bin = FFmpegCLI.instance().ffmpeg_path
@@ -1143,6 +1161,8 @@ class AutoPipelineWorker(QThread):
             )
 
 
+# EN: The visible page: video queue, options, progress and the start button.
+# VI: Phần giao diện của trang: hàng đợi video, tùy chọn, tiến độ và nút chạy.
 class AutoPipelineInterface(QWidget):
     """
     Tab Trang Chủ - Tự Động (Giao diện tối giản chuẩn MMO).
@@ -1187,7 +1207,7 @@ class AutoPipelineInterface(QWidget):
         if mime and mime.hasUrls():
             for url in mime.urls():
                 path = url.toLocalFile()
-                if path and is_video_file(path):
+                if path and os.path.isfile(path) and is_video_file(path):
                     yield os.path.abspath(path)
 
     def dragEnterEvent(self, event):
@@ -1202,7 +1222,7 @@ class AutoPipelineInterface(QWidget):
     def dropEvent(self, event):
         files = list(self._dropped_videos(event))
         if self.acceptDrops() and files:
-            self._set_video_queue(files)
+            self.append_videos(files)
             event.acceptProposedAction()
         else:
             event.ignore()
@@ -1257,6 +1277,10 @@ class AutoPipelineInterface(QWidget):
         setup = QVBoxLayout(self.setup_page)
         setup.setContentsMargins(0, 0, 0, 0)
         setup.setSpacing(PAGE_SPACING)
+        processing_setup = QWidget(self.setup_page)
+        processing_layout = QVBoxLayout(processing_setup)
+        processing_layout.setContentsMargins(0, 0, 0, 0)
+        processing_layout.setSpacing(PAGE_SPACING)
         for name, summary, edit in (("Nhận diện và dịch", self.lbl_summary_translate, self.btn_nav_translate),
                                     ("Xóa phụ đề gốc", self.lbl_summary_remover, self.btn_nav_remover)):
             row = QHBoxLayout()
@@ -1266,10 +1290,11 @@ class AutoPipelineInterface(QWidget):
             text.addWidget(summary)
             row.addLayout(text, 1)
             row.addWidget(edit)
-            setup.addLayout(row)
+            processing_layout.addLayout(row)
         setup.addWidget(Field("Kiểu phụ đề mới", self.style_combo, parent=self))
-        setup.addWidget(Field("Khi tệp kết quả đã có", self.conflict_mode_combo, parent=self))
         setup.addWidget(self.pause_review_checkbox)
+        processing_layout.addWidget(Field("Khi tệp kết quả đã có", self.conflict_mode_combo, parent=processing_setup))
+        setup.addWidget(Fold("Tùy chọn xử lý", processing_setup, self.setup_page))
         setup.addStretch(1)
 
         # Các hộp chọn đồng bộ trực tiếp với danh sách ngôn ngữ của Tab Dịch Phụ Đề
@@ -1303,7 +1328,7 @@ class AutoPipelineInterface(QWidget):
         self.lbl_video_status.setTextFormat(Qt.PlainText)
         workspace_layout.addWidget(self.video_display, 3)
 
-        monitor_card = CardWidget(self)
+        monitor_card = StudioPanel(self)
         monitor_layout = QVBoxLayout(monitor_card)
         monitor_layout.setContentsMargins(14, 12, 14, 12)
         monitor_layout.setSpacing(6)
@@ -1362,6 +1387,7 @@ class AutoPipelineInterface(QWidget):
         outer.addLayout(footer)
 
     def _connect_signals(self):
+        self.btn_select_video.setToolTip("Chọn nguồn mới để thay hàng đợi. Kéo thả để thêm vào hàng đợi hiện tại.")
         self.btn_select_video.clicked.connect(self._select_video_file)
         self.btn_select_folder.clicked.connect(self._select_video_folder)
         self.btn_view_queue.clicked.connect(self._open_video_queue_dialog)
@@ -1544,6 +1570,16 @@ class AutoPipelineInterface(QWidget):
         self._set_video_queue(files)
         if not files:
             InfoBar.warning("Thư mục trống", "Không tìm thấy video trong thư mục đã chọn.", parent=self, duration=3000)
+
+    def append_videos(self, files):
+        """Thêm nguồn kéo thả mà không làm mất hàng đợi đang chuẩn bị."""
+        if not self.acceptDrops():
+            return
+        paths = {os.path.normcase(os.path.abspath(path)): path for path in self.video_queue}
+        for path in files:
+            paths.setdefault(os.path.normcase(os.path.abspath(path)), path)
+        if len(paths) != len(self.video_queue):
+            self._set_video_queue(list(paths.values()))
 
     def _set_video_queue(self, files):
         self.video_queue = list(dict.fromkeys(files))

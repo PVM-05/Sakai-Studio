@@ -1,3 +1,6 @@
+# EN: Wrapper of the STTN model. Large areas are split into tiles so the text keeps enough
+# detail.
+# VI: Lớp bọc mô hình STTN. Vùng lớn được chia thành nhiều ô để giữ đủ chi tiết.
 import os
 import time
 import sys
@@ -27,10 +30,11 @@ from src.core.tools.video_io import FramePrefetcher
 from src.ai_engines.inpaint.clean_plate import CleanPlateSource
 from src.core.tools.hardware_accelerator import HardwareAccelerator
 
-# 定义图像预处理方式
+# EN: Preparation of images for the network
+# VI: Bước chuẩn bị ảnh cho mạng nơ-ron
 _to_tensors = transforms.Compose([
-    Stack(),  # 将图像堆叠为序列
-    ToTorchFormatTensor()  # 将堆叠的图像转化为PyTorch张量
+    Stack(),
+    ToTorchFormatTensor()
 ])
 
 def plan_tiles(
@@ -313,11 +317,10 @@ def _split_h_for_mask(mask, gap_threshold=240):
 class STTNInpaint:
     def __init__(self, device, model_path):
         self.device = device
-        # 1. 创建InpaintGenerator模型实例并装载到选择的设备上
+        # EN: Create the network, load its trained weights and switch to prediction mode
+        # VI: Tạo mạng, nạp trọng số đã huấn luyện và chuyển sang chế độ dự đoán
         model = InpaintGenerator().to(self.device)
-        # 2. 载入预训练模型的权重，转载模型的状态字典
         model.load_state_dict(torch.load(ensure_weight(model_path), map_location='cpu')['netG'])
-        # 3. # 将模型设置为评估模式
         model.eval()
         
         # Gỡ bỏ torch.compile trên Windows để tránh bị treo/biên dịch quá lâu lúc khởi động
@@ -325,7 +328,8 @@ class STTNInpaint:
 
         # Không còn hardcode size (xóa resize 640x120)
         
-        # 2. 设置相连帧数
+        # EN: How many neighbouring and reference frames are used
+        # VI: Số khung lân cận và khung tham chiếu được dùng
         self.neighbor_stride = config.sttnNeighborStride.value
         self.ref_length = config.sttnReferenceLength.value
 
@@ -348,12 +352,12 @@ class STTNInpaint:
         H_ori, W_ori = calc_mask.shape[:2]
         H_ori = int(H_ori + 0.5)
         W_ori = int(W_ori + 0.5)
-        # 确定去字幕的垂直高度部分
+        # EN: Height of the strip that contains the subtitle
+        # VI: Chiều cao của dải chứa phụ đề
         split_h = _split_h_for_mask(calc_mask)
         inpaint_area = get_inpaint_area_by_mask(W_ori, H_ori, split_h, calc_mask, multiple=16, padding=48)
-        # 初始化帧存储变量
         frames_hr = [f.copy() for f in input_frames]
-        comps = {}  # 存放补全后帧的字典
+        comps = {}
         inpainted_frames = []
 
         for k in range(len(inpaint_area)):
@@ -361,7 +365,6 @@ class STTNInpaint:
             area_mask = calc_mask[y1_a:y2_a, x1_a:x2_a]
             comps[k] = _run_sttn_region_adaptive(self.inpaint, frames_hr, area_mask, y1_a, y2_a, x1_a, x2_a)
 
-        # 如果存在去除部分
         if inpaint_area:
             feather_px = getattr(config.maskFeather, 'value', 4) if hasattr(config, 'maskFeather') else 4
             for j in range(len(frames_hr)):
@@ -392,39 +395,40 @@ class STTNInpaint:
     @staticmethod
     def read_mask(path):
         img = cv2.imread(path, 0)
-        # 转为binary mask
         ret, img = cv2.threshold(img, 127, 1, cv2.THRESH_BINARY)
         img = img[:, :, None]
         return img
 
     def get_ref_index(self, neighbor_ids, length):
         """
-        采样整个视频的参考帧
+        EN: Choose reference frames spread over the whole video.
+        VI: Chọn các khung tham chiếu trải đều trên video.
         """
-        # 初始化参考帧的索引列表
         ref_index = []
-        # 在视频长度范围内根据ref_length逐步迭代
         for i in range(0, length, self.ref_length):
-            # 如果当前帧不在近邻帧中
+            # EN: Skip frames that are already used as neighbours
+            # VI: Bỏ qua khung đã được dùng làm khung lân cận
             if i not in neighbor_ids:
-                # 将它添加到参考帧列表
                 ref_index.append(i)
-        # 返回参考帧索引列表
         return ref_index
 
     def inpaint(self, frames: List[np.ndarray]):
         """
-        使用STTN完成空洞填充（空洞即被遮罩的区域）
+        EN: Fill the masked area with STTN.
+        VI: Dùng STTN để lấp vùng bị che bởi mặt nạ.
         """
         frame_length = len(frames)
-        # 对帧进行预处理转换为张量，并进行归一化
+        # EN: Convert the frames to tensors and scale them to [-1, 1]
+        # VI: Đổi khung hình thành tensor và đưa về khoảng [-1, 1]
         feats = _to_tensors(frames).unsqueeze(0) * 2 - 1
-        # 把特征张量转移到指定的设备（CPU或GPU）
         feats = feats.to(self.device)
         # Tích lũy trung bình có trọng số chuẩn hóa để tránh lệch trọng số ở đầu/cuối cửa sổ trượt
         accum_frames = [None] * frame_length
         accum_weights = [0.0] * frame_length
-        # 统一关闭梯度计算，trên CUDA CC >= 7.0 bật bán chính xác để tăng tốc 2-3 lần
+        # EN: No gradients are needed for prediction. Half precision is 2 to 3 times faster on
+        # CUDA CC >= 7.0
+        # VI: Khi dự đoán không cần tính gradient. Trên CUDA CC >= 7.0 bật bán chính xác để
+        # tăng tốc 2-3 lần
         is_cuda = (getattr(self.device, 'type', '') == 'cuda') or ('cuda' in str(self.device).lower())
         amp_dtype = None
         if is_cuda and torch.cuda.is_available():
@@ -439,27 +443,26 @@ class STTNInpaint:
                 amp_dtype = None
         ctx_amp = torch.amp.autocast('cuda', dtype=amp_dtype) if amp_dtype is not None else torch.inference_mode()
         with torch.no_grad(), ctx_amp:
-            # 获取特征的形状
             b, t, c, h, w = feats.size()
-            # 将处理好的帧通过编码器，产生特征表示
+            # EN: The encoder turns frames into features
+            # VI: Bộ mã hóa chuyển khung hình thành đặc trưng
             feats = self.model.encoder(feats.view(t, c, h, w))
-            # 获取特征维度信息
             _, c_feat, feat_h, feat_w = feats.size()
-            # 调整特征形状以匹配模型的期望输入
             feats = feats.view(1, t, c_feat, feat_h, feat_w)
-            # 在设定的邻居帧步幅内循环处理视频
+            # EN: Move through the video in steps of neighbor_stride
+            # VI: Duyệt video theo bước neighbor_stride
             for f in range(0, frame_length, self.neighbor_stride):
-                # 计算邻近帧的ID
                 neighbor_ids = [i for i in range(max(0, f - self.neighbor_stride), min(frame_length, f + self.neighbor_stride + 1))]
-                # 获取参考帧 the index
                 ref_ids = self.get_ref_index(neighbor_ids, frame_length)
-                # 通过模型推断特征并传递给解码器以生成完成的帧
+                # EN: The transformer fills the features, then the decoder turns them back
+                # into images
+                # VI: Transformer điền đặc trưng còn thiếu, sau đó bộ giải mã chuyển lại thành
+                # ảnh
                 pred_feat = self.model.infer(feats[0, neighbor_ids + ref_ids, :, :, :])
-                # 将预测的特征通过解码器生成图片，并应用激活函数tanh
                 pred_img = torch.tanh(self.model.decoder(pred_feat[:len(neighbor_ids), :, :, :]))
-                # 将结果张量重新缩放到0到255的范围内
+                # EN: Back to pixel values from 0 to 255
+                # VI: Đưa về giá trị điểm ảnh từ 0 đến 255
                 pred_img = (pred_img + 1) / 2
-                # 将张量移动回CPU并转为NumPy数组
                 pred_img = pred_img.float().cpu().permute(0, 2, 3, 1).numpy() * 255
                 # Cộng dồn theo trọng số tam giác theo khoảng cách tới tâm f
                 stride_denom = max(1, self.neighbor_stride)
@@ -647,28 +650,24 @@ class STTNAutoInpaint:
         # Sử dụng hàm đọc luồng thuần phần mềm để tránh lỗi bộ đệm HWAccel
         from src.core.tools.common_tools import open_capture_no_hwaccel
         reader = open_capture_no_hwaccel(self.video_path)
-        # 获取视频的宽度, 高度, 帧率和帧数信息并存储在frame_info字典中
         frame_info = {
-            'W_ori': int(reader.get(cv2.CAP_PROP_FRAME_WIDTH) + 0.5),  # 视频的原始宽度
-            'H_ori': int(reader.get(cv2.CAP_PROP_FRAME_HEIGHT) + 0.5),  # 视频的原始高度
-            'fps': reader.get(cv2.CAP_PROP_FPS),  # 视频的帧率
-            'len': int(reader.get(cv2.CAP_PROP_FRAME_COUNT) + 0.5)  # 视频的总帧数
+            'W_ori': int(reader.get(cv2.CAP_PROP_FRAME_WIDTH) + 0.5),
+            'H_ori': int(reader.get(cv2.CAP_PROP_FRAME_HEIGHT) + 0.5),
+            'fps': reader.get(cv2.CAP_PROP_FPS),
+            'len': int(reader.get(cv2.CAP_PROP_FRAME_COUNT) + 0.5)
         }
-        # 返回视频读取对象、帧信息和视频写入对象
         return reader, frame_info
 
     def __init__(self, device, model_path, video_path, mask_path=None, clip_gap=None):
-        # STTNInpaint视频修复实例初始化
         self.sttn_inpaint = STTNInpaint(device, model_path)
-        # 视频和掩码路径
         self.video_path = video_path
         self.mask_path = mask_path
-        # 设置输出视频文件的路径
         self.video_out_path = os.path.join(
             os.path.dirname(os.path.abspath(self.video_path)),
             f"{os.path.basename(self.video_path).rsplit('.', 1)[0]}_no_sub.mp4"
         )
-        # 配置可在一次处理中加载的最大帧数
+        # EN: Maximum number of frames loaded at once
+        # VI: Số khung hình tối đa nạp trong một lần
         if clip_gap is None:
             self.clip_gap = config.getSttnMaxLoadNum()
         else:
@@ -679,9 +678,9 @@ class STTNAutoInpaint:
         prefetcher = None
         writer = None
         try:
-            # 读取视频帧信息
             reader, frame_info = self.read_frame_info_from_video()
-            # 使用帧预读取，I/O 与推理重叠
+            # EN: Frames are read ahead, so reading and prediction overlap
+            # VI: Đọc trước khung hình để việc đọc và dự đoán chạy gối nhau
             prefetcher = FramePrefetcher(reader)
             if input_sub_remover is not None:
                 ab_sections = input_sub_remover.ab_sections
@@ -689,10 +688,8 @@ class STTNAutoInpaint:
                 writer = input_sub_remover.video_writer
             else:
                 ab_sections = None
-                # 创建视频写入对象，用于输出修复后的视频
                 writer = cv2.VideoWriter(self.video_out_path, cv2.VideoWriter_fourcc(*"mp4v"), frame_info['fps'], (frame_info['W_ori'], frame_info['H_ori']))
             
-            # 分割高度将在后面根据掩码动态计算
 
             # ===== Xử lý mask: Hỗ trợ cả mask tĩnh (ndarray), mask động per-frame (dict np.ndarray), và toạ độ động (dict list) =====
             is_per_frame_mask = isinstance(input_mask, dict)
@@ -769,7 +766,6 @@ class STTNAutoInpaint:
                 # Tạo zero mask để dùng cho các frame không có tracked object
                 zero_mask = np.zeros_like(mask)
             elif input_mask is None:
-                # 读取掩码
                 mask = self.sttn_inpaint.read_mask(self.mask_path)
             else:
                 mask = input_mask
@@ -780,7 +776,10 @@ class STTNAutoInpaint:
             # Tránh việc cắt vùng quá lớn (cố định 360px) gây quá tải VRAM và làm chậm STTN Transformer
             split_h = _split_h_for_mask(mask)
 
-            # 得到修复区域位置 (Yêu cầu STTN: khung bao là bội số của 16, mở rộng lề ngữ cảnh 48px)
+            # EN: Regions to repair. STTN needs sizes divisible by 16, with a 48 px margin for
+            # context
+            # VI: Các vùng cần sửa. STTN yêu cầu kích thước là bội số của 16, mở rộng lề ngữ
+            # cảnh 48px
             inpaint_area = get_inpaint_area_by_mask(frame_info['W_ori'], frame_info['H_ori'], split_h, mask, multiple=16, padding=48)
             # Điều chỉnh clip_gap theo VRAM GPU và RAM hệ thống để tránh tràn bộ nhớ
             effective_clip_gap = self.clip_gap
@@ -803,19 +802,18 @@ class STTNAutoInpaint:
                     effective_clip_gap = max_frames_by_ram
             except Exception:
                 pass
-            # 计算需要迭代修复视频的次数
+            # EN: Number of batches needed for the whole video
+            # VI: Số lượt cần để xử lý hết video
             rec_time = frame_info['len'] // effective_clip_gap if frame_info['len'] % effective_clip_gap == 0 else frame_info['len'] // effective_clip_gap + 1
-            # 遍历每一次的迭代次数
             for i in range(rec_time):
-                start_f = i * effective_clip_gap  # 起始帧位置
-                end_f = min((i + 1) * effective_clip_gap, frame_info['len'])  # 结束帧位置
+                start_f = i * effective_clip_gap
+                end_f = min((i + 1) * effective_clip_gap, frame_info['len'])
                 tqdm.write(f'Processing: {start_f + 1} - {end_f} / Total: {frame_info["len"]}')
                 
-                frames_hr = []  # 高分辨率帧列表
-                comps = {}  # 组合字典，用于存储修复后的图像
+                frames_hr = []
+                comps = {}
                 frame_indices = []  # Lưu lại chỉ số frame thực tế bắt đầu từ 1 cho mỗi frame đọc được
 
-                # 读取高分辨率帧
                 valid_frames_count = 0
                 for j in range(start_f, end_f):
                     success, image = prefetcher.read()
@@ -1156,7 +1154,8 @@ class STTNAutoInpaint:
                                 input_sub_remover.update_preview_with_comp(None, frame)
                     del orig_crops_by_k, frame_masks
                 elif valid_frames_count > 0:
-                    # 如果没有要修复的区域，直接写入原帧并更新进度
+                    # EN: No region to repair: write the original frame
+                    # VI: Không có vùng cần sửa: ghi thẳng khung gốc
                     for j in range(valid_frames_count):
                         frame = frames_hr[j]
                         writer.write(frame)
@@ -1186,7 +1185,6 @@ class STTNAutoInpaint:
 if __name__ == '__main__':
     mask_path = '../../test/test.png'
     video_path = '../../test/test.mp4'
-    # 记录开始时间
     start = time.time()
     sttn_video_inpaint = STTNAutoInpaint(video_path, mask_path, clip_gap=config.getSttnMaxLoadNum())
     sttn_video_inpaint()

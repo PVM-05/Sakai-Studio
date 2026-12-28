@@ -1,3 +1,5 @@
+# EN: Checks GitHub for a newer release without blocking the start-up.
+# VI: Kiểm tra bản mới trên GitHub mà không làm chậm lúc khởi động.
 """Optional startup update check against GitHub Releases API.
 
 Off by default. When enabled via settings, makes a single bounded HTTPS

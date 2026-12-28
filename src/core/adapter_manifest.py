@@ -1,3 +1,5 @@
+# EN: List of the optional AI models that may be loaded, used to verify files before they run.
+# VI: Danh mục các mô hình AI tùy chọn được phép nạp, dùng để kiểm tra tệp trước khi chạy.
 """Supply-chain manifest for optional model adapters.
 
 The entries here describe opt-in model paths that are controlled by

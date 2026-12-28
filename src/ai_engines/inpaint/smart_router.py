@@ -1,3 +1,5 @@
+# EN: Chooses the restoration model for a segment.
+# VI: Chọn mô hình phục hồi nền cho một phân đoạn.
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -21,6 +23,8 @@ class SegmentProfile:
     is_picture: bool = False
 
 
+# EN: Measures background motion, mask size and mask change.
+# VI: Đo chuyển động của nền, kích thước mặt nạ và mức thay đổi của mặt nạ.
 def analyze_segment(
     frames: List[np.ndarray],
     masks: Union[np.ndarray, List[np.ndarray], Tuple[np.ndarray, ...], None],
@@ -128,6 +132,10 @@ def analyze_segment(
     )
 
 
+# EN: Rules in order: single image or changing mask uses LaMa; strong motion with enough GPU
+# memory uses ProPainter; light motion with a small mask uses STTN; everything else uses LaMa.
+# VI: Quy tắc theo thứ tự: ảnh đơn hoặc mặt nạ thay đổi dùng LaMa; chuyển động mạnh và đủ bộ
+# nhớ đồ họa dùng ProPainter; chuyển động nhẹ với mặt nạ nhỏ dùng STTN; còn lại dùng LaMa.
 def select_optimal_inpaint_mode(profile: SegmentProfile) -> Tuple[str, str]:
     """
     Chọn mô hình phục hồi nền tối ưu nhất cho phân đoạn hiện tại dựa trên độ chuyển động,

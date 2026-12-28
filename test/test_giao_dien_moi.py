@@ -13,7 +13,7 @@ import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
-from qfluentwidgets import SettingCard, Theme, setTheme
+from qfluentwidgets import SettingCard, Theme, isDarkTheme, qconfig, setTheme
 
 from src.desktop.main import MainWindow
 from src.desktop.ui.home_interface import HomeInterface
@@ -42,16 +42,67 @@ def window():
     patch.undo()
 
 
-def test_each_tool_opens_from_sidebar_and_stays_marked(window):
-    nav = window.navigationInterface
+def test_editor_first_and_configuration_is_in_the_settings_menu(window):
+    assert window.stackedWidget.currentWidget() is window.toolsInterface
+    assert window.toolsInterface.current_tool() == "HomeSubInterface"
+    assert window.workspace_bar.scene.property("activeRoute") == "HomeSubInterface"
+    window.advanced_settings_action.trigger()
+    assert window.stackedWidget.currentWidget() is window.advancedSettingInterface
+    assert window.workspace_bar.scene.property("activeRoute") == window.advancedSettingInterface.objectName()
+
+
+def test_tools_share_a_single_editor_return_button(window):
+    bar = window.workspace_bar
+    assert set(window.tool_actions) == set(window.workspace_routes) - {"HomeSubInterface"}
     for index, (key, _name, _icon) in enumerate(TOOLS):
-        nav.widget(key).clicked.emit(True)
+        if key == "HomeSubInterface":
+            continue
+        window.tool_actions[key].trigger()
         assert window.stackedWidget.currentWidget() is window.toolsInterface
         assert window.toolsInterface.stacked_widget.currentIndex() == index
-        assert nav.panel.currentItem() is nav.widget(key)
-    window.switchTo(window.omnivoiceInterface)
-    window.open_tool(1)
-    assert nav.panel.currentItem() is nav.widget("ExtractorSubInterface")
+        assert bar.scene.property("activeRoute") == key
+        assert not bar.scene.property("editing")
+        QTest.mouseClick(bar, Qt.LeftButton)
+        assert bar.scene.property("editing")
+        assert window.toolsInterface.current_tool() == "HomeSubInterface"
+
+
+def test_workspace_shortcuts_select_the_corresponding_tool(window):
+    bar = window.workspace_bar
+    window.activateWindow()
+    QTest.qWait(80)
+    for number, route in enumerate(window.workspace_routes, 1):
+        QTest.keyClick(window, getattr(Qt, f"Key_{number}"), Qt.ControlModifier)
+        QTest.qWait(230)
+        assert bar.scene.property("activeRoute") == route
+        assert bar.scene.property("editing") == (route == "HomeSubInterface")
+
+
+@pytest.mark.parametrize("width", [960, 1080, 1600])
+def test_toolbar_fits_between_brand_and_window_controls(window, width):
+    window.resize(width, 600)
+    QTest.qWait(120)
+    bar = window.workspace_bar
+    assert bar.isVisible() and bar.visibleRegion().boundingRect() == bar.rect()
+    assert bar.mapTo(window, QPoint(bar.width(), 0)).x() <= window.command_button.mapTo(window, QPoint()).x()
+    button = window.tool_button
+    assert button.isVisible() and button.visibleRegion().boundingRect() == button.rect()
+    assert button.mapTo(window, QPoint(button.width(), 0)).x() <= window.command_button.mapTo(window, QPoint()).x()
+
+
+def test_download_settings_follow_link_analysis(window):
+    window.open_tool(0)
+    page = window.ytdlpInterface
+    page.url_input.setText("https://example.test/source")
+    assert page.download_settings.isHidden() and page.download_btn.isHidden()
+    page.on_analysis_success({
+        "title": "Mẫu kiểm thử", "duration": 60,
+        "formats": [{"format_id": "test", "ext": "mp4", "width": 1280, "height": 720,
+                     "vcodec": "avc1", "acodec": "aac"}],
+    })
+    assert page.download_settings.isVisible() and page.download_btn.isVisible()
+    page.url_input.setText("https://example.test/another")
+    assert page.download_settings.isHidden() and page.download_btn.isHidden()
 
 
 @pytest.mark.parametrize("name", ["mmoSettingInterface", "advancedSettingInterface"])
@@ -98,6 +149,18 @@ def test_every_page_is_dark_in_dark_theme(window):
         QTest.qWait(400)
         corner = page.mapTo(window, QPoint(8, page.height() - 8))
         assert window.grab().toImage().pixelColor(corner * window.devicePixelRatioF()).lightness() < 90, page.objectName()
+
+
+def test_appearance_menu_changes_active_theme(window):
+    original = qconfig.themeMode.value
+    try:
+        for mode in (Theme.LIGHT, Theme.DARK):
+            window.theme_actions[mode].trigger()
+            assert window.theme_actions[mode].isChecked()
+            assert qconfig.themeMode.value == mode
+            assert isDarkTheme() == (mode == Theme.DARK)
+    finally:
+        setTheme(original, save=True)
 
 
 def test_clicking_empty_stage_asks_for_a_video(window):
@@ -163,3 +226,88 @@ def test_dubbing_options_appear_only_when_usable(window):
     assert not page.advancedTTSGroup.isHidden()
     page.advancedCard.button.click()
     page.enableTTSCard.setChecked(False)
+
+
+@pytest.mark.parametrize("width,height", [(960, 600), (1600, 900)])
+def test_return_from_settings_and_search_unaccented(window, width, height):
+    window.resize(width, height)
+    window.open_tool(2)
+    window.advanced_settings_action.trigger()
+    page = window.advancedSettingInterface
+    QTest.qWait(220)
+    page.search_edit.setText("ngon ngu")
+    assert not page.no_results.isVisible()
+    assert any("Ngôn ngữ" in card.titleLabel.text() and card.isVisible()
+               for card in page.findChildren(SettingCard))
+    page.search_edit.setText("zzzxyznomatch")
+    assert page.no_results.isVisible() and not page.stackedWidget.isVisible()
+    page.search_edit.clear()
+    assert page.stackedWidget.isVisible()
+    window.switchTo(window.mmoSettingInterface)
+    QTest.qWait(220)
+    window.mmoSettingInterface.title.actions.itemAt(0).widget().click()
+    assert window.workspace_bar.scene.property("activeRoute") == "TranslationSubInterface"
+
+
+def test_shortcuts_use_only_the_active_workspace(window, monkeypatch):
+    calls = []
+    window.open_tool(2)
+    page = window.translationInterface
+    # Chặn hộp chọn tệp thật khi nhấn phím tắt.
+    from src.core.tools.folder_memory import FolderMemoryDialog
+    monkeypatch.setattr(FolderMemoryDialog, "getOpenFileName", lambda *a, **kw: (calls.append("sub") or "", ""))
+    QTest.qWait(280)
+    window.activateWindow()
+    page.file_button.setFocus()
+    QTest.keyClick(page.file_button, Qt.Key_O, Qt.ControlModifier)
+    assert calls == ["sub"]
+
+
+@pytest.mark.parametrize("size", [(960, 600), (1600, 900)])
+def test_commands_scoped_search_and_keyboard(window, size):
+    window.resize(*size)
+    window.open_tool(3)
+    QTest.qWait(260)
+    window.command_button.click()
+    QTest.qWait(80)
+    palette = window.command_palette
+    assert palette.isVisible() and palette.width() < window.width()
+    palette.search.setText("khongkhop123")
+    assert not palette.matches
+    palette.search.setText("dich phu de")
+    assert palette.matches
+    QTest.keyClick(palette.search, Qt.Key_Return)
+    QTest.qWait(280)
+    assert window.workspace_bar.scene.property("activeRoute") == "TranslationSubInterface"
+    window.command_button.click()
+    palette = window.command_palette
+    palette.search.setText("mo phu de")
+    assert len(palette.matches) == 1
+    QTest.keyClick(palette.search, Qt.Key_Escape)
+    assert not palette.isVisible()
+
+
+def test_dubbing_invalid_or_busy_import_keeps_edits(window, tmp_path, monkeypatch):
+    from src.desktop.ui import omnivoice_interface as voice_module
+    voice = window.omnivoiceInterface
+    window.switchTo(voice)
+    monkeypatch.setattr(voice_module.InfoBar, "error", lambda *args, **kwargs: None)
+    monkeypatch.setattr(voice_module.InfoBar, "warning", lambda *args, **kwargs: None)
+    valid = tmp_path / "correct.srt"
+    valid.write_text("1\n00:00:01,000 --> 00:00:02,000\nTrời nắng", encoding="utf16")
+    bad = tmp_path / "bad.srt"
+    bad.write_text("missing time", encoding="utf8")
+    assert voice._load_subtitle_file_internal(str(valid))
+    assert voice.subtitle_blocks[0].text == "Trời nắng"
+    voice.subtitle_blocks[0].translated_text = "Sunny"
+    voice.load_subtitle_and_video(srt_path=str(bad))
+    assert voice.current_subtitle_path == str(valid)
+    assert voice.subtitle_blocks[0].translated_text == "Sunny"
+    voice._set_task_running_state(True)
+    try:
+        assert not voice.acceptDrops()
+        window.open_in_omnivoice(blocks=[])
+        assert voice.subtitle_blocks[0].translated_text == "Sunny"
+    finally:
+        voice._set_task_running_state(False)
+    assert voice.acceptDrops()

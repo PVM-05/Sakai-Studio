@@ -1,5 +1,8 @@
 import sys
-import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 def check_voice_separator():
     print("[1] Kiểm tra VoiceSeparator Backend...")
@@ -14,9 +17,10 @@ def check_subtitle_exporter():
     print("[2] Kiểm tra SubtitleExporter với styles mới...")
     try:
         from src.core.tools.subtitle_exporter import SubtitleExporter
-        SubtitleExporter.export_ass("test.ass", [{"start_frame":0, "end_frame":30, "text":"Hello"}], 30.0, "tiktok_yellow")
-        with open("test.ass", "r", encoding="utf-8") as f:
-            content = f.read()
+        with TemporaryDirectory() as folder:
+            output = Path(folder) / "test.ass"
+            SubtitleExporter.export_ass(str(output), [{"start_frame":0, "end_frame":30, "text":"Hello"}], 30.0, "tiktok_yellow")
+            content = output.read_text(encoding="utf-8")
         if "0000FFFF" in content:
             print(" => TikTok Yellow (Màu Hex 0000FFFF): Thành công")
         else:

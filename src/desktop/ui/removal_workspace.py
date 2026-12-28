@@ -1,28 +1,29 @@
+# EN: Common screen for every way of removing text: by region, automatic, and moving text.
+# VI: Màn hình chung cho mọi cách xóa chữ: theo vùng, tự động và chữ chuyển động.
 """Màn hình Xóa phụ đề: một video, một hàng đợi và một nút Chạy cho mọi mục tiêu."""
 import time
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QVBoxLayout, QWidget
-from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, ComboBox, InfoBar, MessageBox, ScrollArea)
+from qfluentwidgets import CaptionLabel, InfoBar, MessageBox, ScrollArea, TogglePushButton, PushButton
 
 from src.core.config import config
 from src.core.dynamic_text import Track
 from src.core.tools.common_tools import is_image_file
-from src.desktop.ui.component.design import caption
+from src.desktop.ui.component.inspector import RemovalInspector
+from src.desktop.ui.component.design import StudioPanel, caption
 from src.desktop.ui.component.task_list_component import TaskStatus
 from src.desktop.ui.dynamic_text_interface import DynamicTextInterface
 from src.desktop.ui.home_interface import HomeInterface
 from src.desktop.ui.translation_interface import load_translation_api_config
 
 REGION, ERASE, TRANSLATE = range(3)
-GOALS = (
-    ("Xóa phụ đề theo vùng", "Khoanh vùng chứa phụ đề. Hợp với phụ đề nằm yên một chỗ, xử lý được cả ảnh."),
-    ("Xóa chữ trên cả khung hình", "Tự tìm và bám theo chữ, kể cả chữ di chuyển, rồi phục hồi nền phía sau."),
-    ("Xóa chữ và chèn tiếng Việt", "Xóa chữ như trên, dịch rồi chèn tiếng Việt vào đúng vị trí và chuyển động cũ."),
-)
 
 
+# EN: Combines one video, one queue and one Run button, whichever removal method is selected.
+# VI: Gộp một video, một hàng đợi và một nút Chạy cho mọi cách xóa.
 class RemovalWorkspace(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -33,21 +34,22 @@ class RemovalWorkspace(QWidget):
         self.editor = editor = DynamicTextInterface(self)
         editor.hide()  # Chỉ giữ dữ liệu. Các phần hiển thị nằm trong bố cục chung.
         layout.addWidget(home)
+        self.extractions = {}
+        self._audio_source = None
         self.queue = []       # Các video còn lại của lượt chạy
         self.running = None   # Video đang được chạy, khác với quét hoặc xem trước
         self.results = []
         self.api = None
 
-        card = CardWidget(home)
+        self.goal_card = card = StudioPanel(home)
         body = QVBoxLayout(card)
-        body.setContentsMargins(16, 12, 16, 12)
-        body.setSpacing(6)
-        body.addWidget(BodyLabel("Việc cần làm", card))
-        self.goal = ComboBox(card)
-        self.goal.addItems([name for name, _ in GOALS])
+        body.setContentsMargins(10, 8, 10, 8)
+        body.setSpacing(4)
+        self.goal = RemovalInspector(card)
         body.addWidget(self.goal)
-        self.about = caption(parent=card)
-        body.addWidget(self.about)
+        settings = home.setting_interface
+        settings.ai_form.setRowVisible(settings.subtitle_detect_model_combo, False)
+        settings.basic_form.setRowVisible(settings.ocr_language_combo, False)
         self.hint = caption(parent=card, tone="accent")
         body.addWidget(self.hint)
         home.right_layout.insertWidget(0, card)
@@ -55,14 +57,35 @@ class RemovalWorkspace(QWidget):
         self.text_scroll = ScrollArea(home)
         self.text_scroll.setWidget(editor.panel)
         self.text_scroll.setWidgetResizable(True)
-        self.text_scroll.setMinimumHeight(130)
+        self.text_scroll.setMinimumHeight(112)
         self.text_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.text_scroll.enableTransparentBackground()
         home.right_layout.insertWidget(2, self.text_scroll, 2)
 
+        self.type_button = TogglePushButton("Văn bản",home)
+        self.type_button.setEnabled(False)
+        self.type_button.setToolTip("Sửa chữ, phông, màu và hiệu ứng của câu đang chọn")
+        home.header.actions.insertWidget(0,self.type_button)
+        self.type_scroll = ScrollArea(home)
+        self.type_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.type_scroll.setWidgetResizable(True)
+        self.type_scroll.enableTransparentBackground()
+        self.type_panel = StudioPanel(home)
+        self.type_layout = QVBoxLayout(self.type_panel)
+        self.type_layout.setContentsMargins(10,8,10,8)
+        self.new_text = PushButton("Thêm chữ tại đầu phát",self.type_panel)
+        self.new_text.clicked.connect(self._insert_title)
+        self.type_layout.addWidget(self.new_text)
+        self.type_layout.addStretch()
+        self.type_scroll.setWidget(self.type_panel)
+        self.type_scroll.hide()
+        home.right_layout.insertWidget(2,self.type_scroll,2)
+        self.type_button.toggled.connect(self._toggle_type)
+        home.toggle_buttons_signal.connect(lambda enabled: self.type_button.setEnabled(enabled and bool(self.home.current_video_path)))
+
         view = home.video_display_component
         view.set_overlay(editor.canvas)
-        home.left_layout.insertWidget(2, editor.tools)
+        home.left_layout.insertWidget(1, editor.tools)
         home.summary_row.insertWidget(1, editor.status, 1)
         home.status_card_layout.insertWidget(1, editor.bar)
         self.remaining = CaptionLabel(home)
@@ -70,10 +93,8 @@ class RemovalWorkspace(QWidget):
         home.summary_row.insertWidget(2, self.remaining)
         # Nút của phần bám chữ đứng cạnh nút cùng vai trò, mỗi lúc chỉ một nút hiện
         home.summary_row.insertWidget(home.summary_row.indexOf(home.mask_preview_button)+1, editor.preview)
+        home.summary_row.insertWidget(home.summary_row.indexOf(editor.preview), editor.motion)
         editor.slider.hide()
-        self.region_parts = (home.settings_scroll, home.setting_interface.tools_card, home.status_summary_label,
-                             home.mask_preview_button)
-        self.text_parts = (self.text_scroll, editor.tools, editor.status, editor.preview)
         # Bảng chữ không có thanh cuộn ngang nên cột phải phải đủ rộng cho cả hai bảng
         column = home.right_layout.parentWidget()
         column.setMinimumWidth(max(column.minimumWidth(), editor.panel.minimumSizeHint().width() + 8))
@@ -88,10 +109,20 @@ class RemovalWorkspace(QWidget):
         view.protected_areas_changed.connect(lambda *_: self._inherit_protection())
         view.video_slider.valueChanged.connect(self._follow_player)
         editor.slider.valueChanged.connect(self._follow_editor)
+        editor.tracksChanged.connect(self._sync_timeline_cues)
+        editor.reviewFilterChanged.connect(self._sync_timeline_cues)
+        editor.translationRequested.connect(lambda: self.goal.setCurrentIndex(TRANSLATE))
+        editor.table.itemSelectionChanged.connect(self._sync_timeline_cues)
+        home.timeline.cue_clicked.connect(self._pick_cue)
+        home.timeline.lane_toggle.toggled.connect(self._sync_timeline_cues)
         editor.progress.connect(self._show_remaining)
         editor.busyChanged.connect(self._busy)
+        config.subtitleDetectMode.valueChanged.connect(editor._sync)
         home.toggle_buttons_signal.connect(self.goal.setEnabled)
+        home.preview_focus_changed.connect(self._sync_clip_tools)
         editor.taskEnded.connect(self._task_ended)
+        from src.desktop.ui.component.timeline_project import TimelineProject
+        self.project = TimelineProject(self)
         self._goal_changed()
 
     # Mục tiêu và phần hiển thị
@@ -100,23 +131,100 @@ class RemovalWorkspace(QWidget):
     def text_goal(self):
         return self.goal.currentIndex() != REGION
 
+    def _insert_title(self):
+        e = self.editor
+        if not e.path or e.stop is not None:
+            return
+        import numpy as np
+        h,w = e.raw.shape[:2]
+        start = e.index
+        end = min(e.total-1, start+max(1,round(3*e.fps))-1)
+        q = np.float32([[.26*w,.43*h],[.74*w,.43*h],[.74*w,.57*h],[.26*w,.57*h]])
+        title = Track("",{start:q,end:q.copy()},"Văn bản mới","replace",caption_only=True)
+        e._show_tracks([*e.tracks,title])
+        row = len(e.tracks)-1
+        e._select(row)
+        e._jump(start)
+        e.translation_box.show()
+        e._modified()
+        self.project.focus = ("translation",row)
+        e.status.setText("Kéo chữ để đặt vị trí · Kéo mép đoạn trên timeline để rút ngắn.")
+        self.type_scroll.verticalScrollBar().setValue(0)
+        e.vi.setFocus()
+        e.vi.selectAll()
+
+    def _toggle_type(self, show):
+        e = self.editor
+        if show:
+            self.goal.setCurrentIndex(TRANSLATE)
+            if not e.path:
+                self.type_button.setChecked(False)
+                e.status.setText("Quét chữ hoặc khoanh thêm vùng chữ trước khi chọn kiểu.")
+                return
+            if e.tracks and not e._current():
+                current = next((i for i,t in enumerate(e.tracks) if t.start <= e.index <= t.end and t.action == "replace"),None)
+                if current is None:
+                    current = next((i for i,t in enumerate(e.tracks) if t.action == "replace"),0)
+                e._select(current)
+            self.type_layout.insertWidget(0,e.translation_box)
+            e.translation_box.setVisible(bool(e.tracks))
+            e.style_fold.set_open(True)
+            e._render_type()
+        else:
+            e.edit_layout.addWidget(e.translation_box)
+        e.translate.setVisible(not show or e.translate.isEnabled())
+        e.canvas.preview_type = show
+        e.canvas.clean_layer = e._model() == "overlay"
+        e.canvas.refresh()
+        e.style_fold.button.setVisible(not show)
+        e.translation_box.setVisible(self.goal.currentIndex()==TRANSLATE and (not show or bool(e.tracks)))
+        self.goal_card.setVisible(not show)
+        self.text_scroll.setVisible(not show and self.text_goal)
+        self.type_scroll.setVisible(show)
+        if show:
+            e.status.setText("Xem nhanh kiểu chữ · Bấm Xem kết quả để kiểm tra nền và toàn bộ phụ đề.")
+            self.type_scroll.verticalScrollBar().setValue(0)
+            if e.tracks:
+                e.vi.setFocus()
+            else:
+                e.status.setText("Thêm chữ ở vị trí hiện tại hoặc quét phụ đề từ video.")
+
     def _goal_changed(self, *_):
         goal = self.goal.currentIndex()
         text = goal != REGION
         home = self.home
         view = home.video_display_component
-        self.about.setText(GOALS[goal][1])
-        for part in self.region_parts:
-            part.setVisible(not text)
-        for part in self.text_parts:
-            part.setVisible(text)
-        home.btn_compare_preview.setVisible(not text and home.btn_compare_preview.isEnabled())
+        home.settings_scroll.setVisible(not text)
+        if goal != TRANSLATE:
+            self.type_button.setChecked(False)
+        self.text_scroll.setVisible(text and not self.type_button.isChecked())
+        home.timeline.show_region_tools(not text)
         home.more_button.set_sources((home.btn_toggle_log,) if text else (home.btn_toggle_log, home.btn_save_config))
         view.set_regions_enabled(not text)
         if text:
             view.set_compare_mode(False)
             self.editor.set_translating(goal == TRANSLATE)
         self._sync_video()
+
+    def _sync_clip_tools(self):
+        home, editor = self.home, self.editor
+        source = home.current_video_path if home.current_frame is not None else None
+        self.type_button.setEnabled(bool(source and not is_image_file(source) and editor.stop is None and not home._is_processing))
+        region = not self.text_goal
+        home.set_preview_available(bool(source))
+        editing = not home.btn_preview_focus.isChecked()
+        home.setting_interface.tools_card.setVisible(editing and region and bool(source))
+        home.mask_preview_button.setVisible(region and bool(source))
+        home.btn_compare_preview.setVisible(region and bool(source) and home.btn_compare_preview.isEnabled())
+        # Ảnh chỉ dùng tác vụ theo vùng. Chờ video hợp lệ trước khi hiện các công cụ bám chữ.
+        editor.tools.setVisible(editing and not region and bool(editor.path))
+        editor.preview.setVisible(not region and bool(editor.path))
+        editor.motion.setVisible(not region and bool(editor.path))
+        editor.status.setVisible(not region and bool(editor.path))
+        home.status_summary_label.setVisible(region or not editor.path)
+        tasks = home.task_list_component.get_all_tasks()
+        home.run_button.setEnabled(bool(tasks) if region else any(not task.is_image for task in tasks))
+        home.timeline.set_source(source, home.video_display_component.current_pixmap if source else None)
 
     def _sync_video(self):
         """Đưa video đang chọn vào phần bám chữ, giữ nguyên vị trí xem."""
@@ -125,6 +233,8 @@ class RemovalWorkspace(QWidget):
             return
         path = home.current_video_path
         usable = bool(self.text_goal and path and not is_image_file(path))
+        if self.type_scroll.isVisible() and (not usable or not editor.source_path or Path(path) != Path(editor.source_path)):
+            self.type_button.setChecked(False)
         if usable and not (editor.source_path and Path(path) == Path(editor.source_path)):
             frame = home.video_display_component.video_slider.value()-1
             usable = bool(editor.load_video(path))
@@ -136,6 +246,97 @@ class RemovalWorkspace(QWidget):
         self._show_canvas()
         if usable:
             editor._jump(home.video_display_component.video_slider.value()-1)
+        self._sync_clip_tools()
+        self._sync_timeline_cues()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "goal"):
+            self.editor._fit_track_list()
+            self._fit_inspector()
+
+    def _fit_inspector(self):
+        reviewing = self.height() < 660 and self.text_goal and bool(self.editor.tracks)
+        self.goal.scene.setProperty("reviewing", reviewing)
+        if reviewing and self.home.timeline.ruler.speech:
+            ruler = self.home.timeline.ruler
+            limit = 1 if ruler.bed_height and ruler.translations else 2
+            self.editor.table.setFixedHeight(44 * min(limit, max(1, len(self.editor.table.model.order))))
+
+    def attach_extraction(self, path, rows, speech, peaks):
+        key = Path(path)
+        self.extractions[key] = (rows, speech, peaks)
+        self.project.attach(key,rows,speech,peaks)
+        if self.home.current_video_path and Path(self.home.current_video_path) == key:
+            self._audio_source = None
+            self._sync_timeline_cues()
+
+    def review_frame(self, path, frame):
+        if not self.home.current_video_path or Path(self.home.current_video_path) != Path(path):
+            return
+        self.goal.setCurrentIndex(ERASE)
+        self._sync_video()
+        editor = self.editor
+        if not editor.path:
+            return
+        editor._jump(frame)
+        if not editor.tracks and not editor.dirty and editor.scan_btn.isEnabled():
+            editor._scan()
+        else:
+            self._select_at_frame(frame)
+
+    def _select_at_frame(self, frame):
+        for row, start, end, _ in reversed(self.home.timeline.ruler.cues):
+            if start <= frame <= end:
+                self._pick_cue(row)
+                return
+
+    def _pick_cue(self, row):
+        editor = self.editor
+        if editor.stop is not None:
+            return
+        if not self.text_goal:
+            self.goal.setCurrentIndex(ERASE)
+        self.project.pick(row)
+
+    @staticmethod
+    def _link_captions(rows, tracks):
+        # Link only overlapping text. A speech timestamp alone never authorizes erasure.
+        def normal(text):
+            return "".join(c for c in text.casefold() if c.isalnum())
+        candidates = sorted((t.start, i, t.end, normal(t.text)) for i,t in enumerate(tracks)
+                            if t.action != "protect" and not t.caption_only and t.text)
+        active, linked, cursor = [], {}, 0
+        for index, (_, start, end, label) in sorted(enumerate(rows), key=lambda pair: pair[1][1]):
+            while cursor < len(candidates) and candidates[cursor][0] <= end:
+                active.append(candidates[cursor])
+                cursor += 1
+            active = [c for c in active if c[2] >= start]
+            target = normal(label)
+            matches = []
+            for a, i, b, text in active:
+                if a > end or not target or not text:
+                    continue
+                score = SequenceMatcher(None, target, text).ratio()
+                if min(len(target),len(text)) >= 3 and (target in text or text in target):
+                    score = max(score, .8)
+                overlap = min(end,b)-max(start,a)+1
+                if score >= .6 and overlap >= .25*min(end-start+1,b-a+1):
+                    matches.append((score * overlap, i))
+            if matches:
+                linked[-index-2] = max(matches)[1]
+        return linked
+
+    def _sync_timeline_cues(self):
+        self._fit_inspector()
+        editor = self.editor
+        visible = editor.table.model.positions if editor.review_tab else None
+        tracks = editor.tracks if self.text_goal and editor.path else ()
+        if self.type_button.isChecked():
+            editor.translate.setVisible(editor.translate.isEnabled())
+            editor.translation_box.setVisible(bool(tracks))
+        self.project.sync(self.home.current_video_path,tracks,visible)
+        self._fit_inspector()
 
     def _show_canvas(self):
         view = self.home.video_display_component
@@ -186,10 +387,13 @@ class RemovalWorkspace(QWidget):
         if busy and view.is_playing:
             view.toggle_play_pause()
         home._toggle_buttons(not busy)
+        home.timeline.setEnabled(not busy)
         home.progress_detail_widget.hide()
         home.pause_resume_button.hide()
         home.stop_button.setEnabled(busy or home._is_processing)
         self.goal.setEnabled(not busy)
+        self.new_text.setEnabled(not busy)
+        self.type_button.setEnabled(not busy and bool(self.editor.path))
         self.started = time.monotonic()
         self.remaining.hide()
         if busy:
@@ -216,6 +420,8 @@ class RemovalWorkspace(QWidget):
         # Video đang mở được chạy trước, và được chạy lại khi vừa sửa danh sách chữ
         if current and (current in waiting or editor.dirty or not waiting):
             waiting = [current] + [task for task in waiting if task is not current]
+        if editor.manual_review.isChecked():
+            waiting = [current] if current else []
         waiting = [task for task in waiting if not task.is_image]
         if not waiting:
             InfoBar.warning("Xóa phụ đề", "Hãy thêm video vào hàng đợi trước.", parent=self.window())
@@ -291,6 +497,8 @@ class RemovalWorkspace(QWidget):
         self.home.append_output(message)
 
     def _task_ended(self, name, value, error):
+        if name == "scan" and not error and self.editor.path and Path(self.editor.source_path) in self.extractions:
+            self._select_at_frame(self.editor.index)
         task, self.running = self.running, None
         if task is None:
             return

@@ -1,4 +1,8 @@
 # -*- coding: utf-8 -*-
+# EN: Uses the picture to check the speaker: mouth movement for real people, portraits for
+# cartoons.
+# VI: Dùng hình ảnh để kiểm chứng người nói: chuyển động miệng với người thật, ảnh chân dung
+# với hoạt hình.
 """
 Mô-đun kiểm chứng người nói qua thị giác cho Sakai Studio.
 Phiên bản này hiện thực hóa nhánh hoạt họa nhận diện chân dung tĩnh thích ứng,

@@ -1,3 +1,5 @@
+# EN: Base class and shared functions of the command-line restoration models.
+# VI: Lớp nền và các hàm dùng chung của những mô hình phục hồi nền bản dòng lệnh.
 """Shared inpainter primitives: BaseInpainter ABC, mask conditioning,
 Farneback warp helpers, the TBE primitive, and the scene-cut detector
 cascade used by STTN / ProPainter / AUTO.

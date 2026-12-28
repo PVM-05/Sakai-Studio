@@ -1,4 +1,7 @@
 # -*- coding: utf-8 -*-
+# EN: Converts a piece of speech into a vector that describes the speaker's voice (CAM++
+# model).
+# VI: Chuyển một đoạn giọng nói thành vector mô tả chất giọng của người nói (mô hình CAM++).
 """
 Trích xuất vector đặc trưng người nói từ mô hình ONNX thật.
 

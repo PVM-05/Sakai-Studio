@@ -1,6 +1,10 @@
 # -*- coding: utf-8 -*-
+# EN: Remembers the child processes, so they can all be stopped when the user cancels or
+# closes the application.
+# VI: Ghi nhớ các tiến trình con để dừng tất cả khi người dùng hủy hoặc đóng ứng dụng.
 """
-@desc: 进程管理器，用于管理和终止子进程
+EN: Manages and stops child processes.
+VI: Quản lý và dừng các tiến trình con.
 """
 import weakref
 import signal
@@ -13,14 +17,17 @@ import concurrent.futures
 
 class ProcessManager:
     """
-    进程管理器类，用于管理子进程的生命周期
-    使用弱引用避免内存泄漏
+    EN: Controls the life of child processes. Weak references avoid memory leaks.
+    VI: Quản lý vòng đời tiến trình con. Dùng tham chiếu yếu để tránh rò rỉ bộ nhớ.
     """
     _instance = None
     
     @classmethod
     def instance(cls):
-        """单例模式获取实例"""
+        """
+        EN: Return the single shared instance (Singleton pattern).
+        VI: Trả về đối tượng dùng chung duy nhất (mẫu Singleton).
+        """
         if cls._instance is None:
             cls._instance = ProcessManager()
         return cls._instance
@@ -127,11 +134,8 @@ class ProcessManager:
     
     def add_process(self, process, name=None):
         """
-        添加进程到管理器
-        
-        Args:
-            process: 要添加的进程对象 (subprocess.Popen实例)
-            name: 进程名称，如果不提供则使用进程ID
+        EN: Register a process. Without a name, its process id is used.
+        VI: Đăng ký tiến trình. Nếu không có tên thì dùng mã tiến trình.
         """
         if process is None:
             return
@@ -153,10 +157,8 @@ class ProcessManager:
     
     def remove_process(self, process_id):
         """
-        从管理器中移除进程
-        
-        Args:
-            process_id: 进程ID或名称
+        EN: Remove a process by id or name.
+        VI: Gỡ tiến trình theo mã hoặc tên.
         """
         if process_id in self.processes:
             del self.processes[process_id]
@@ -165,7 +167,10 @@ class ProcessManager:
         return False
     
     def terminate_all(self):
-        """并发终止所有管理的进程"""
+        """
+        EN: Stop all registered processes at the same time.
+        VI: Dừng đồng thời mọi tiến trình đã đăng ký.
+        """
         with concurrent.futures.ThreadPoolExecutor() as executor:
             futures = []
             for process_id, process in list(self.processes.items()):
@@ -174,10 +179,10 @@ class ProcessManager:
                 else:
                     futures.append(executor.submit(self.terminate_by_process, process))
             
-            # 等待所有终止操作完成
+            # EN: Wait until every process has ended
+            # VI: Chờ mọi tiến trình kết thúc
             concurrent.futures.wait(futures)
         
-        # 清空进程字典
         self.processes.clear()
     
     def terminate_by_process(self, process):
@@ -186,10 +191,8 @@ class ProcessManager:
         try:
             print(f"Terminating process: pid: {process.pid}")
             if hasattr(process, 'poll') and process.poll() is not None:
-                # 进程已经结束，直接返回
                 return
                 
-            # 进程还在运行
             process.terminate()
             if hasattr(process, 'join'):
                 try:
@@ -201,7 +204,8 @@ class ProcessManager:
                     process.wait(timeout=3)
                 except:
                     pass
-            # 进程未能正常终止，尝试强制终止
+            # EN: The process did not end normally, so force it
+            # VI: Tiến trình không tự kết thúc nên buộc dừng
             still_running = False
             if hasattr(process, 'is_alive'):
                 still_running = process.is_alive()
@@ -226,7 +230,8 @@ class ProcessManager:
 
     def terminate_by_pid(self, pid):
         try:
-            # 使用系统命令强制终止进程
+            # EN: Force the process to end with a system command
+            # VI: Buộc dừng tiến trình bằng lệnh hệ thống
             if platform.system() == 'Windows':
                 subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], 
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3,

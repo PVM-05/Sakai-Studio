@@ -1,3 +1,7 @@
+# EN: All settings of the application, with their default and valid values. The interface and
+# the engines read the same objects.
+# VI: Toàn bộ thiết lập của ứng dụng kèm giá trị mặc định và giá trị hợp lệ. Giao diện và phần
+# xử lý cùng đọc các đối tượng này.
 """Processing configuration types and coercion for the backend.
 
 Extracted from processor.py (RM-114 follow-up to the RFP-L-1 split) so
@@ -68,6 +72,8 @@ class RegisteredMode:
         return hash(("RegisteredMode", self.value))
 
 
+# EN: Settings of the command-line engine.
+# VI: Thiết lập của bộ xử lý dòng lệnh.
 @dataclass
 class ProcessingConfig:
     """Configuration for subtitle removal."""
@@ -565,6 +571,10 @@ def _coerce_backend_device(value) -> str:
     return "cpu"
 
 
+# EN: Replaces invalid values with safe ones, so a damaged settings file cannot crash the
+# program.
+# VI: Thay giá trị sai bằng giá trị an toàn, để tệp cấu hình hỏng không làm chương trình dừng
+# đột ngột.
 def normalize_processing_config(config: ProcessingConfig) -> ProcessingConfig:
     """Coerce config values into a safe runtime shape."""
     config.mode = _coerce_backend_mode(config.mode)
@@ -718,14 +728,15 @@ def normalize_processing_config(config: ProcessingConfig) -> ProcessingConfig:
 # GUI & Legacy Configuration Compatibility Layer
 # =========================================================================
 
-from qfluentwidgets import (qconfig, ConfigItem, QConfig, OptionsValidator, BoolValidator, OptionsConfigItem, 
-                            EnumSerializer, RangeValidator, RangeConfigItem, ConfigValidator)
+from qfluentwidgets import (qconfig, ConfigItem, QConfig, OptionsValidator, BoolValidator, OptionsConfigItem,
+                            EnumSerializer, RangeValidator, RangeConfigItem, ConfigValidator, Theme)
+from src.core.ocr_policy import LANGUAGES, FILTERS, paddle_available
 from src.core.tools.constant import SubtitleDetectMode, InpaintMode as InpaintModeGUI
 import os
 import sys
 import configparser
 
-VERSION = "3.18.0"
+VERSION = "3.18.1"
 PROJECT_HOME_URL = "https://github.com/PVM-05/Sakai-Studio"
 PROJECT_ISSUES_URL = PROJECT_HOME_URL + "/issues"
 PROJECT_RELEASES_URL = PROJECT_HOME_URL + "/releases"
@@ -806,7 +817,8 @@ class Config(QConfig):
     whisperFallback = ConfigItem("Main", "WhisperFallback", False, BoolValidator())
     preserveColorMetadata = ConfigItem("Main", "PreserveColorMetadata", True, BoolValidator())
     ocrMode = OptionsConfigItem("Main", "OcrMode", "auto", OptionsValidator(["auto", "fast", "precise"]))
-    ocrLanguage = OptionsConfigItem("Main", "OcrLanguage", "auto", OptionsValidator(["auto", "vi", "en", "ch", "japan", "korean"]))
+    ocrLanguage = OptionsConfigItem("Main", "OcrLanguage", "auto", OptionsValidator(list(LANGUAGES)))
+    ocrFilter = OptionsConfigItem("Main", "OcrFilter", "balanced", OptionsValidator(list(FILTERS)))
     mmoHorizontalFlip = ConfigItem("MMO", "HorizontalFlip", False, BoolValidator())
     mmoSmartTextMask = ConfigItem("MMO", "SmartTextMask", False, BoolValidator())
     mmoSpeedMultiplier = ConfigItem("MMO", "SpeedMultiplier", 1.0)
@@ -896,6 +908,8 @@ if not os.path.exists(CONFIG_FILE):
 config = Config()
 cfg = config
 app_config = config
+# Giữ cùng đối tượng cài đặt với qfluentwidgets để đổi chủ đề và lưu đúng chế độ.
+config.themeMode.value = Theme.DARK
 qconfig.load(CONFIG_FILE, config)
 
 # Backward compatibility migration
@@ -904,6 +918,10 @@ if isinstance(_detect_mode_value, str) and _detect_mode_value in ("快速", "Fas
     config.set(config.subtitleDetectMode, SubtitleDetectMode.PP_OCRv5_MOBILE)
 elif isinstance(_detect_mode_value, str) and _detect_mode_value in ("精准", "Precise"):
     config.set(config.subtitleDetectMode, SubtitleDetectMode.PP_OCRv5_SERVER)
+
+# Lightweight builds ship only RapidOCR. Keep an explicit opt-out intact.
+if config.subtitleDetectMode.value != SubtitleDetectMode.NONE and not paddle_available():
+    config.subtitleDetectMode.value = SubtitleDetectMode.RAPID_OCR
 
 # Backward compatibility migration for interface language
 if config.interface.value not in ('vi', 'en'):

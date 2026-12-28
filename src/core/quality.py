@@ -1,3 +1,7 @@
+# EN: Measures the result: similarity to the source, flicker between frames and text that is
+# still readable.
+# VI: Đo chất lượng kết quả: độ giống video gốc, độ nhấp nháy giữa các khung và phần chữ còn
+# đọc được.
 """SSIM and quality-metric primitives.
 
 Extracted from processor.py as part of RFP-L-1. ``_compute_quality_report``

@@ -1,3 +1,5 @@
+# EN: Reduces flicker in the repaired area while leaving real motion untouched.
+# VI: Giảm nhấp nháy ở vùng đã phục hồi mà không ảnh hưởng chuyển động thật.
 """Motion-sensitive background stabilization without retaining whole video batches."""
 import cv2
 import numpy as np
@@ -60,6 +62,45 @@ def neighbor_frames(stream, enabled):
         after = next(it, None)
         yield before, current, after
         before, current = current, after
+
+
+def stabilize_repair(previous, current, following):
+    """Filter an isolated change only where all three restored masks overlap.
+
+    Each tuple contains the uncomposited output and its removal mask. Do not
+    feed filtered results back into the window or borrow across moving edges.
+    """
+    image, mask = current
+    if previous is None or following is None:
+        return image
+    x, y, w, h = cv2.boundingRect(mask)
+    if not w or not h:
+        return image
+    roi = np.s_[max(0, y-9):y+h+9, max(0, x-9):x+w+9]
+    prev, nxt = previous[0][roi], following[0][roi]
+    center = image[roi]
+    common = mask[roi] & previous[1][roi] & following[1][roi]
+    if not cv2.countNonZero(common):
+        return image
+    # Use the unpainted border to reject cuts and fast camera changes.
+    union = mask[roi] | previous[1][roi] | following[1][roi]
+    border = cv2.subtract(cv2.dilate(union, None, iterations=6), union)
+    if not cv2.countNonZero(border):
+        return image
+    for other in (prev, nxt):
+        if max(cv2.mean(cv2.absdiff(center, other), mask=border)[:3]) > 12:
+            return image
+    agree = cv2.inRange(cv2.absdiff(prev, nxt), (0,)*3, (12,)*3)
+    safe = common & cv2.erode(agree, None, iterations=1)
+    reference = cv2.addWeighted(prev, .5, nxt, .5, 0)
+    safe &= cv2.inRange(cv2.absdiff(center, reference), (0,)*3, (28,)*3)
+    safe[changed_edges(center, reference, 20)] = 0
+    if not cv2.countNonZero(safe):
+        return image
+    # Three-tap symmetric smoothing. It leaves a linear brightness ramp intact.
+    output = image.copy()
+    cv2.copyTo(cv2.addWeighted(center, .5, reference, .5, 0), safe, output[roi])
+    return output
 
 
 def stabilize_backdrop(before, current, after, tracks, index):

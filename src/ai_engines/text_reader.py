@@ -1,3 +1,7 @@
+# EN: Shared text reader. It loads the OCR model once and gives the GPU memory back when a
+# video model needs it.
+# VI: Bộ đọc chữ dùng chung. Mô hình OCR chỉ nạp một lần và nhường bộ nhớ đồ họa khi mô hình
+# video cần.
 """Bộ đọc chữ PP-OCRv6 dùng chung. Luôn chạy bằng GPU, chỉ dùng CPU khi hết bộ nhớ đồ họa."""
 
 import gc
@@ -93,7 +97,8 @@ def rest_all():
 class TextReader:
     """Call it with a BGR frame to get the RapidOCR result."""
 
-    def __init__(self, *, recognize=True, limit=None):
+    def __init__(self, *, recognize=True, limit=None, language="auto", threshold=0.5):
+        self.language, self.threshold = language, threshold
         self.recognize, self.limit = recognize, limit
         self.engine, self.on_gpu, self.retry_at = None, False, 0.
         self.lock = RLock()
@@ -105,6 +110,14 @@ class TextReader:
         params = {"EngineConfig.onnxruntime.intra_op_num_threads": 4,
                   "EngineConfig.onnxruntime.inter_op_num_threads": 1,
                   "Global.use_cls": False, "Global.use_rec": self.recognize}
+        if self.threshold != 0.5:
+            params["Global.text_score"] = self.threshold
+        specific = self.recognize and self.language not in ("auto", "ch", "japan", "en")
+        if specific:
+            from rapidocr import LangRec, ModelType, OCRVersion
+            script = {"korean": "korean", "ru": "cyrillic", "ar": "arabic", "th": "th"}.get(self.language, "latin")
+            params.update({"Rec.lang_type": LangRec(script), "Rec.model_type": ModelType.MOBILE,
+                           "Rec.ocr_version": OCRVersion.PPOCRV5})
         if self.limit:
             params["Det.limit_side_len"] = self.limit
         if gpu:
@@ -118,6 +131,8 @@ class TextReader:
             # The larger model is too slow for the processor.
             files = {"Det.model_path": MODELS/"det_medium.onnx", "Rec.model_path": MODELS/"rec_medium.onnx"}
             if all(path.is_file() for path in files.values()):
+                if specific:
+                    del files["Rec.model_path"]
                 if self.limit:
                     # The small detector finds more of the tilted signs and huge letters.
                     del files["Det.model_path"]

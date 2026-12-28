@@ -1,3 +1,7 @@
+# EN: Fallback tracker based on text colour and motion, used when tracking by boxes finds too
+# little.
+# VI: Bộ bám dự phòng dựa trên màu chữ và chuyển động, dùng khi cách bám theo hộp tìm được quá
+# ít.
 from __future__ import annotations
 
 from typing import Callable, Dict, Generator, Iterable, List, Optional, Tuple, Union
