@@ -1,3 +1,7 @@
+# EN: Subtitle removal engine of the command line. It is independent from core/main.py: a fix
+# in one does not reach the other.
+# VI: Bộ xóa phụ đề của dòng lệnh. Bộ này độc lập với core/main.py: sửa một bên không tự áp
+# dụng cho bên kia.
 """
 Backend Subtitle Removal Processor.
 
@@ -313,6 +317,8 @@ except Exception as _exc:
     logger.debug(f"External inpainter did not load: {_exc}")
 
 
+# EN: Coordinates reading, detection, restoration, encoding and audio merging.
+# VI: Điều phối các bước đọc, tìm chữ, phục hồi nền, mã hóa và ghép âm thanh.
 class ProSubtitleRemover:
     """Coordinates detection and inpainting to remove subtitles from videos/images."""
 
@@ -1329,6 +1335,10 @@ class ProSubtitleRemover:
             for idx, result in enumerate(results)
         ]
 
+    # EN: Video loop. Frames are read ahead by another thread, and a lossless intermediate
+    # file avoids compressing the video twice.
+    # VI: Vòng lặp xử lý video. Khung hình được một luồng khác đọc trước, và tệp trung gian
+    # không mất dữ liệu giúp tránh nén video hai lần.
     def process_video(self, input_path: str, output_path: str, *,
                       checkpoint_dir: Optional[str | Path] = None,
                       checkpoint_key: Optional[str] = None,

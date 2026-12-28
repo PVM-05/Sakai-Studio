@@ -1,3 +1,4 @@
+# EN: Recovers the real background from clean frames just before and after a caption.
 """Lấy lại nền thật cho cả câu phụ đề từ khung hình sạch ngay trước và ngay sau câu đó."""
 from __future__ import annotations
 
@@ -17,6 +18,8 @@ def _max_channel_diff(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return cv2.absdiff(a, b).max(axis=2)
 
 
+# EN: Pixels are used only when the frames before and after agree. The rest is left to the AI
+# model.
 class CleanPlateSource:
     """
     Cung cấp nền sạch theo số khung hình bắt đầu từ 1, đọc tuần tự bằng bộ giải mã riêng.

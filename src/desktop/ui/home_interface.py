@@ -1,3 +1,7 @@
+# EN: Region-based subtitle removal page. The heavy work runs in a separate process, and this
+# page shows its progress and preview.
+# VI: Trang xóa phụ đề theo vùng. Phần xử lý nặng chạy trong tiến trình riêng, trang này hiển
+# thị tiến độ và ảnh xem trước.
 import os
 import cv2
 import numpy as np
@@ -7,15 +11,18 @@ import threading
 import multiprocessing
 import time
 import traceback
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QDialog, QSizePolicy, QSplitter
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QDialog, QSizePolicy, QSplitter, QStackedWidget
+from PySide6.QtGui import QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtCore import Slot, QRect, Signal, Qt, QThread, QTimer
 from PySide6 import QtWidgets, QtCore
 from datetime import datetime
-from qfluentwidgets import (PushButton, PrimaryPushButton, CardWidget, TextEdit, FluentIcon, InfoBar, InfoBarPosition, ScrollArea, SubtitleLabel, CaptionLabel, BodyLabel, ProgressBar, TransparentPushButton)
+from qfluentwidgets import (BodyLabel, CaptionLabel, FluentIcon, InfoBar, InfoBarPosition, PrimaryPushButton,
+                            ProgressBar, PushButton, ScrollArea, StrongBodyLabel, TextEdit, TransparentPushButton,
+                            TransparentToggleToolButton)
 from src.desktop.ui.setting_interface import SettingInterface
-from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ActionBar, MoreButton, PageHeader, set_tone,
-                                             show_when_enabled, show_with_rows)
+from src.desktop.ui.component.design import (PAGE_MARGINS, ActionBar, MoreButton, PageHeader,
+                                             StudioPanel, set_tone, show_when_enabled)
+from src.desktop.ui.component.timeline import Timeline
 from src.desktop.ui.component.video_display_component import VideoDisplayComponent
 from src.desktop.ui.component.task_list_component import TaskListComponent, TaskStatus, TaskOptions
 from src.desktop.ui.icon.my_fluent_icon import MyFluentIcon
@@ -70,6 +77,10 @@ def _is_process_alive(pid: int) -> bool:
         return False
 
 
+# EN: Runs inside the child process and ends it when the main application has closed, so no
+# process is left behind.
+# VI: Chạy trong tiến trình con và kết thúc nó khi ứng dụng chính đã đóng, tránh để lại tiến
+# trình thừa.
 def _start_parent_watchdog(parent_pid: int, temp_output_path: Optional[str] = None, interval: float = 2.0):
     """Khởi động luồng giám sát tiến trình cha để tự hủy tiến trình con nếu giao diện sập."""
     stop_event = threading.Event()
@@ -124,6 +135,8 @@ def _load_adjacent_video_frames(video_path: str, current_frame_idx: int, count: 
     return frames
 
 
+# EN: Quality gate after export: checks the result before the task is reported as finished.
+# VI: Bước kiểm tra chất lượng sau khi xuất: xem xét kết quả trước khi báo hoàn thành.
 def verify_media_quality(
     video_path: str,
     sub_areas: List[Tuple[int, int, int, int]],
@@ -458,12 +471,15 @@ def verify_media_quality(
         "diagnostics": diagnostics,
     }
 
+# EN: Connects the video display, the task queue and the removal process.
+# VI: Kết nối khung video, hàng đợi và tiến trình xóa phụ đề.
 class HomeInterface(QWidget):
     progress_signal = Signal(int, bool, int)
     append_log_signal = Signal(list)
     update_preview_with_comp_signal = Signal(list)
     task_error_signal = Signal(object)
-    toggle_buttons_signal = Signal(bool)  # True=显示运行按钮, False=显示停止按钮
+    toggle_buttons_signal = Signal(bool)
+    preview_focus_changed = Signal()
     task_status_signal = Signal(int, object)  # (task_index, TaskStatus)
     task_progress_signal = Signal(int, int)  # (task_index, progress)
     select_task_signal = Signal(int)  # task_index
@@ -479,38 +495,42 @@ class HomeInterface(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent=parent)
         self.setObjectName("HomeInterface")
-        # 初始化一些变量
         self.video_path = None
         self.current_video_path = None
+        self.current_frame = None
         self.current_frame_no = 0
         self.video_cap = None
         self.fps = None
         self.frame_count = None
         self.frame_width = None
         self.frame_height = None
-        self.se = None  # 后台字幕提取器
+        self.se = None
 
-        # 字幕区域参数
         self.xmin = None
         self.xmax = None
         self.ymin = None
         self.ymax = None
 
-        # 添加自动滚动控制标志
         self.auto_scroll = True
-        self._stop_event = threading.Event()  # 线程安全的停止信号
+        # EN: Stop signal that is safe between threads
+        # VI: Tín hiệu dừng an toàn giữa các luồng
+        self._stop_event = threading.Event()
         self._worker_thread = None
         self.running_process = None
-        self._saved_inpaint_mode = None  # 保存图片锁定前的 inpaint 模式
-        self._video_cap_lock = threading.Lock()  # 保护 video_cap 的线程锁
+        # EN: Mode to restore after an image forced another one
+        # VI: Chế độ cần khôi phục sau khi ảnh tĩnh buộc đổi chế độ
+        self._saved_inpaint_mode = None
+        # EN: Lock that protects video_cap
+        # VI: Khóa bảo vệ video_cap giữa các luồng
+        self._video_cap_lock = threading.Lock()
         self.is_queue_paused = False  # Trạng thái tạm dừng hàng đợi
 
-        # 当前正在处理的任务索引
         self.current_processing_task_index = -1
         self._last_selected_task_index = -1
         self._is_processing = False
         self._preview_request_id = 0
         self._auto_detect_request_id = 0
+        self._clip_revision = 0
         self._track_target_task_index = -1
         self._cached_paddle_sig = None
         self.last_exported_srt_path = None
@@ -545,11 +565,12 @@ class HomeInterface(QWidget):
         self.task_finished_notify_signal.connect(self._on_task_finished_notify)
 
     def __init_widgets(self):
-        """Khởi tạo bố cục chính với QSplitter co giãn hai cột."""
+        """Đặt khung xem giữa hàng đợi, bảng thiết lập và timeline."""
         main_layout = QVBoxLayout(self)
-        main_layout.setSpacing(PAGE_SPACING)
-        main_layout.setContentsMargins(*PAGE_MARGINS)
-        self.header = PageHeader("Xóa phụ đề", "Chọn việc cần làm, kiểm tra vùng chữ trên khung hình rồi bấm Chạy.", self)
+        main_layout.setSpacing(7)
+        left, top, right, bottom = PAGE_MARGINS
+        main_layout.setContentsMargins(left, top - 2, right, bottom - 2)
+        self.header = PageHeader("Xóa phụ đề", parent=self)
         main_layout.addWidget(self.header)
 
         self.main_splitter = QSplitter(Qt.Horizontal, self)
@@ -571,8 +592,9 @@ class HomeInterface(QWidget):
         self.video_display_component.freehand_strokes_changed.connect(self._on_freehand_strokes_changed)
         self.video_display_component.auto_detect_clicked.connect(self._on_auto_detect_clicked)
         self.video_display_component.compare_mode_changed.connect(self._on_compare_mode_changed)
-        self.video_display_component.set_empty_text("Thả video hoặc ảnh vào đây hoặc bấm để chọn")
+        self.video_display_component.set_empty_text("Bấm để thêm video hoặc ảnh\nBạn cũng có thể kéo thả tệp vào đây")
         self.video_display_component.enable_fit_to_space()
+        self.video_display_component.setMinimumHeight(182)
         self.video_display_component.open_requested.connect(self.open_file)
         left_layout.addWidget(self.video_display_component, 1)
 
@@ -675,11 +697,13 @@ class HomeInterface(QWidget):
         right_layout.setSpacing(10)
         self.right_layout = right_layout
 
-        self.settings_container = CardWidget(self)
+        self.settings_container = StudioPanel(self)
         self.setting_interface = SettingInterface(self.settings_container)
         self.settings_container.setLayout(self.setting_interface)
         self.setting_interface.tools_card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
-        left_layout.insertWidget(1, self.setting_interface.tools_card)
+        left_layout.insertWidget(0, self.setting_interface.tools_card)
+        self.timeline = Timeline(self.video_display_component, self.setting_interface, self)
+        self.timeline.show_region_tools(True)
 
         scroll_area = ScrollArea(self)
         scroll_area.setWidget(self.settings_container)
@@ -724,24 +748,50 @@ class HomeInterface(QWidget):
         if getattr(config, 'movingSubtitleTracking', None):
             config.movingSubtitleTracking.valueChanged.connect(self._update_manual_tools_state)
         
-        # 添加任务列表容器
-        task_list_container = CardWidget(self)
-        task_list_layout = QHBoxLayout()
-        task_list_layout.setContentsMargins(0, 0, 0, 0)
-        task_list_layout.setSpacing(0)
-        self.task_list_component = TaskListComponent(self)
+        self.media_panel = StudioPanel(self)
+        self.media_panel.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        task_list_layout = QVBoxLayout(self.media_panel)
+        task_list_layout.setContentsMargins(10, 9, 10, 4)
+        task_list_layout.setSpacing(6)
+        self.media_title = StrongBodyLabel("Tệp nguồn", self.media_panel)
+        task_list_layout.addWidget(self.media_title)
+        self.task_list_component = TaskListComponent(self, compact=True)
         self.task_list_component.task_selected.connect(self.on_task_selected)
         self.task_list_component.task_deleted.connect(self.on_task_deleted)
+        self.task_list_component.task_moved.connect(self._on_task_moved)
         self.task_list_component.selection_applied.connect(self._on_selection_applied_to_queue)
-        task_list_layout.addWidget(self.task_list_component)
-        task_list_container.setLayout(task_list_layout)
-        task_list_container.setMinimumHeight(110)
-        right_layout.addWidget(task_list_container, 1)
-        show_with_rows(task_list_container, self.task_list_component.table, 2)
+        task_list_layout.addWidget(self.task_list_component, 1)
+        self.inspector = right_container
+        self.right_pane = QStackedWidget(self)
+        self.right_pane.addWidget(self.inspector)
+        self.right_pane.addWidget(self.media_panel)
+        self._show_media_sidebar = False
+        self.btn_media = PushButton(FluentIcon.DOCUMENT, "Tệp nguồn", self)
+        self.btn_media.setCheckable(True)
+        self.btn_media.toggled.connect(self._show_compact_media)
+        self._preview_split_sizes = []
+        self.btn_preview_focus = TransparentToggleToolButton(FluentIcon.FULL_SCREEN, self)
+        self.btn_preview_focus.setAccessibleName("Mở rộng khung xem")
+        self.btn_preview_focus.setToolTip("Mở rộng khung xem bằng cách ẩn hai bảng bên")
+        self.btn_preview_focus.toggled.connect(self._set_preview_focus)
+        self.btn_preview_focus.hide()
+        self.exit_preview_focus = QShortcut(QKeySequence(Qt.Key_Escape), self)
+        self.exit_preview_focus.setContext(Qt.WidgetWithChildrenShortcut)
+        self.exit_preview_focus.setEnabled(False)
+        self.exit_preview_focus.activated.connect(lambda: self.btn_preview_focus.setChecked(False))
+        model = self.task_list_component.table
+        model.rowsInserted.connect(self._refresh_media_panel)
+        model.rowsRemoved.connect(self._refresh_media_panel)
+        model.modelReset.connect(self._refresh_media_panel)
+        self._refresh_media_panel()
         
-        self.file_button = PushButton(tr['SubtitleExtractorGUI']['Open'], self)
-        self.file_button.setIcon(FluentIcon.FOLDER)
+        self.file_button = PushButton(tr['SubtitleExtractorGUI'].get('AddMedia', tr['SubtitleExtractorGUI']['Open']), self)
+        self.file_button.setIcon(FluentIcon.ADD)
+        self.file_button.setToolTip("Thêm video hoặc ảnh (Ctrl+O)")
         self.file_button.clicked.connect(self.open_file)
+        self.open_shortcut = QShortcut(QKeySequence.StandardKey.Open, self)
+        self.open_shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+        self.open_shortcut.activated.connect(self.file_button.click)
         
         self.add_area_button = TransparentPushButton(tr['Setting']['AddArea'], self)
         self.add_area_button.setIcon(FluentIcon.ADD)
@@ -776,18 +826,70 @@ class HomeInterface(QWidget):
         self.btn_save_config.setIcon(FluentIcon.SAVE)
         self.btn_save_config.clicked.connect(self.save_remover_config)
         self.more_button = MoreButton("Thêm", (self.btn_toggle_log, self.btn_save_config), self)
-        self.header.add(self.more_button, self.pause_resume_button, self.file_button)
+        self.header.add(self.btn_preview_focus, self.btn_media, self.more_button, self.pause_resume_button, self.file_button)
 
 
         # Bảng cài đặt không có thanh cuộn ngang nên cột phải phải đủ rộng cho nội dung
         right_container.setMinimumWidth(max(330, self.settings_container.minimumSizeHint().width() + 8))
-        self.main_splitter.addWidget(right_container)
+        self.main_splitter.addWidget(self.right_pane)
         self.main_splitter.setStretchFactor(0, 2)
         self.main_splitter.setStretchFactor(1, 1)
         main_layout.addWidget(self.main_splitter, 1)
+        main_layout.addWidget(self.timeline)
         main_layout.addWidget(self.status_bar_card)
 
         self.setAcceptDrops(True)
+
+    def _refresh_media_panel(self, *_):
+        count = self.task_list_component.table.rowCount()
+        label = f"Tệp nguồn ({count})" if count else "Tệp nguồn"
+        self.media_title.setText(label)
+        self.btn_media.setText(label)
+
+    def _show_compact_media(self, checked):
+        if not self._show_media_sidebar:
+            self.right_pane.setCurrentWidget(self.media_panel if checked else self.inspector)
+
+    def set_preview_available(self, available):
+        if not available:
+            self.btn_preview_focus.setChecked(False)
+        self.btn_preview_focus.setVisible(available)
+
+    def _set_preview_focus(self, on):
+        if on:
+            self._preview_split_sizes = self.main_splitter.sizes()
+        self.right_pane.setVisible(not on)
+        self.status_bar_card.setVisible(not on)
+        if self._show_media_sidebar:
+            self.media_panel.setVisible(not on)
+        self.btn_media.setVisible(not on and not self._show_media_sidebar)
+        if not on and len(self._preview_split_sizes) == self.main_splitter.count():
+            self.main_splitter.setSizes(self._preview_split_sizes)
+        label = "Hiện lại tệp nguồn và bảng chỉnh (Esc)" if on else "Mở rộng khung xem bằng cách ẩn hai bảng bên"
+        self.btn_preview_focus.setToolTip(label)
+        self.exit_preview_focus.setEnabled(on)
+        self.preview_focus_changed.emit()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Di chuyển cùng một bảng để giữ hàng đợi và tệp đang chọn.
+        wide = event.size().width() >= 1210
+        if wide == self._show_media_sidebar:
+            return
+        self._show_media_sidebar = wide
+        focus = self.btn_preview_focus.isChecked()
+        self.btn_media.setVisible(not wide and not focus)
+        if wide:
+            self.main_splitter.insertWidget(0, self.media_panel)
+            self.media_panel.setVisible(not focus)
+            for index, weight in enumerate((0, 2, 1)):
+                self.main_splitter.setStretchFactor(index, weight)
+            self.main_splitter.setSizes([286, event.size().width() - 664, 350])
+        else:
+            self.right_pane.addWidget(self.media_panel)
+            self._show_compact_media(self.btn_media.isChecked())
+            self.main_splitter.setStretchFactor(0, 2)
+            self.main_splitter.setStretchFactor(1, 1)
 
     def dragEnterEvent(self, event):
         mime = event.mimeData()
@@ -909,12 +1011,15 @@ class HomeInterface(QWidget):
             InfoBar.error("Lỗi", f"Không thể lưu cài đặt xóa phụ đề: {e}", position=InfoBarPosition.TOP, parent=self, duration=3000)
 
     def on_scroll_change(self, value):
-        """监控滚动条位置变化"""
+        """
+        EN: Follow the scroll bar position.
+        VI: Theo dõi vị trí thanh cuộn.
+        """
         scrollbar = self.output_text.verticalScrollBar()
-        # 如果滚动到底部，启用自动滚动
         if value == scrollbar.maximum():
             self.auto_scroll = True
-        # 如果用户向上滚动，禁用自动滚动
+        # EN: Stop following the log when the user scrolls up
+        # VI: Ngừng tự cuộn khi người dùng kéo lên
         elif self.auto_scroll and value < scrollbar.maximum():
             self.auto_scroll = False
 
@@ -999,6 +1104,8 @@ class HomeInterface(QWidget):
                 return
             self._is_seeking_frame = True
 
+        revision = getattr(self, '_clip_revision', 0)
+
         def _bg_seek_worker():
             try:
                 while True:
@@ -1012,7 +1119,7 @@ class HomeInterface(QWidget):
                         with self._cache_lock:
                             cached_hit = self._frame_cache.get(cur_target)
                         if cached_hit is not None:
-                            self.async_seek_signal.emit(cached_hit, cur_target)
+                            self.async_seek_signal.emit((revision, cached_hit), cur_target)
                             if getattr(self, '_pending_seek_value', None) == cur_target:
                                 break
                             continue
@@ -1020,6 +1127,8 @@ class HomeInterface(QWidget):
                     frame = None
                     try:
                         with self._video_cap_lock:
+                            if revision != getattr(self, "_clip_revision", 0):
+                                break
                             if self.video_cap is not None and self.video_cap.isOpened():
                                 target_frame_idx = max(0, cur_target - 1)
                                 try:
@@ -1054,7 +1163,7 @@ class HomeInterface(QWidget):
                         pass
 
                     # Gửi frame giải mã về UI thread để hiển thị lập tức
-                    self.async_seek_signal.emit(frame if frame is not None else -1, cur_target)
+                    self.async_seek_signal.emit((revision, frame), cur_target)
 
                     # Nếu con trỏ chuột dừng kéo (vị trí target không đổi) -> Hoàn tất tua, thoát luồng
                     if getattr(self, '_pending_seek_value', None) == cur_target:
@@ -1067,6 +1176,10 @@ class HomeInterface(QWidget):
 
     @Slot(object, int)
     def _apply_seek_frame(self, frame, value, is_exact=True):
+        if isinstance(frame, tuple):
+            revision, frame = frame
+            if revision != self._clip_revision or self.current_video_path is None:
+                return
         if frame is not None and isinstance(frame, np.ndarray):
             # Chỉ lưu vào RAM Cache khi là frame chính xác vừa giải mã
             if is_exact and hasattr(self, '_frame_cache'):
@@ -1256,7 +1369,7 @@ class HomeInterface(QWidget):
         super().showEvent(event)
         if not getattr(self, '_session_checked', False):
             self._session_checked = True
-            QtCore.QTimer.singleShot(300, self._check_session_recovery)
+            QtCore.QTimer.singleShot(300, self, self._check_session_recovery)
 
     def _check_session_recovery(self):
         if hasattr(self, 'task_list_component') and self.task_list_component.has_saved_session():
@@ -1354,14 +1467,9 @@ class HomeInterface(QWidget):
             return
 
         selected_lang = getattr(config, 'ocrLanguage', None) and config.ocrLanguage.value
-        lang_display = {
-            'auto': 'Tự động phát hiện',
-            'vi': 'Tiếng Việt',
-            'en': 'Tiếng Anh',
-            'ch': 'Tiếng Trung',
-            'japan': 'Tiếng Nhật',
-            'korean': 'Tiếng Hàn'
-        }.get(selected_lang, 'Tự động phát hiện')
+        from src.core.ocr_policy import LANGUAGES, Recognition
+        lang_display = LANGUAGES.get(selected_lang, LANGUAGES["auto"])
+        policy = Recognition.current()
 
         if hasattr(self.setting_interface, 'auto_detect_frame_btn'):
             self.setting_interface.auto_detect_frame_btn.setEnabled(False)
@@ -1370,9 +1478,11 @@ class HomeInterface(QWidget):
         req_id = self._auto_detect_request_id
         target_task_idx = self.task_list_component.get_current_task_index()
 
+        verify_rows = policy.filtering == "strict" and bool(self.video_path) and not is_image_file(self.video_path)
         InfoBar.info(
             title="Đang quét nhận diện chữ",
-            content=f"Đang tìm vị trí phụ đề trên khung hình hiện tại (Ngôn ngữ: {lang_display})...",
+            content=("Đang đối chiếu nhiều khung hình để tránh chọn biển hiệu…" if verify_rows else
+                     f"Đang tìm vị trí phụ đề trên khung hình hiện tại (Ngôn ngữ: {lang_display})..."),
             position=InfoBarPosition.TOP, parent=self,
             duration=3000
         )
@@ -1400,70 +1510,39 @@ class HomeInterface(QWidget):
                         return
 
                 h, w = frame.shape[:2]
-                import re
                 result = []
                 try:
                     if detect_mode_val == SubtitleDetectMode.RAPID_OCR.value:
-                        if self._cached_rapid_engine is None:
+                        if self._cached_rapid_engine is None or getattr(self, "_rapid_policy", None) != policy:
                             from src.ai_engines.text_reader import ListReader
-                            self._cached_rapid_engine = ListReader()
+                            self._cached_rapid_engine = ListReader(language=selected_lang, threshold=0.35 if policy.filtering == "sensitive" else 0.5)
+                            self._rapid_policy = policy
                         result_rapid, _ = self._cached_rapid_engine(frame)
                         if result_rapid:
                             for line in result_rapid:
                                 box, text, score = line
                                 result.append((box, text, score))
                     elif detect_mode_val in [SubtitleDetectMode.PADDLE_OCR.value, SubtitleDetectMode.PP_OCRv5_MOBILE.value, SubtitleDetectMode.PP_OCRv5_SERVER.value]:
-                        paddle_lang = {
-                            'auto': 'ch', 'ch': 'ch', 'en': 'en', 'vi': 'vi', 'japan': 'japan', 'korean': 'korean'
-                        }.get(selected_lang, 'ch')
-                        use_det_only = (selected_lang == 'auto')
-                        paddle_sig = (detect_mode_val, paddle_lang, bool(config.hardwareAcceleration.value), use_det_only)
+                        paddle_sig = (detect_mode_val, selected_lang, bool(config.hardwareAcceleration.value))
                         if self._cached_paddle_engine is None or getattr(self, '_cached_paddle_sig', None) != paddle_sig:
-                            if use_det_only:
-                                from src.ai_engines.paddle_compat import build_paddle_text_detector
-                                det_dir = None
-                                if detect_mode_val != SubtitleDetectMode.PADDLE_OCR.value:
-                                    from src.core.tools.model_config import ModelConfig
-                                    det_dir = ModelConfig().DET_MODEL_DIR
-                                self._cached_paddle_engine = build_paddle_text_detector(
-                                    device="gpu" if config.hardwareAcceleration.value else "cpu",
-                                    model_dir=det_dir,
-                                )
-                            else:
-                                from src.ai_engines.paddle_compat import build_paddleocr
-                                if detect_mode_val == SubtitleDetectMode.PADDLE_OCR.value:
-                                    self._cached_paddle_engine = build_paddleocr(
-                                        lang=paddle_lang,
-                                        device="gpu" if config.hardwareAcceleration.value else "cpu",
-                                    )
-                                else:
-                                    from src.core.tools.model_config import ModelConfig
-                                    model_config = ModelConfig()
-                                    self._cached_paddle_engine = build_paddleocr(
-                                        lang=paddle_lang,
-                                        device="gpu" if config.hardwareAcceleration.value else "cpu",
-                                        text_detection_model_dir=model_config.DET_MODEL_DIR,
-                                        text_recognition_model_dir=model_config.REC_MODEL_DIR,
-                                    )
+                            from src.ai_engines.removal_ocr import paddle_options
+                            from src.ai_engines.paddle_compat import build_paddleocr
+                            self._cached_paddle_engine = build_paddleocr(**paddle_options(
+                                SubtitleDetectMode(detect_mode_val), selected_lang, paddle_sig[2]))
                             self._cached_paddle_sig = paddle_sig
-
-                        if use_det_only:
-                            from src.ai_engines.paddle_compat import extract_paddle_det_polygons
-                            polys = extract_paddle_det_polygons(self._cached_paddle_engine, frame)
-                            result = [(poly, "SUB", 0.99) for poly in polys]
-                        else:
-                            from src.ai_engines.paddle_compat import extract_paddle_text
-                            result = extract_paddle_text(self._cached_paddle_engine, frame, threshold=0.3)
+                        from src.ai_engines.paddle_compat import extract_paddle_text
+                        result = extract_paddle_text(self._cached_paddle_engine, frame)
                 except Exception as e:
                     import traceback
                     traceback.print_exc()
-                    print(f"[AutoDetectText] OCR failed: {e}")
-                    result = []
+                    self.auto_detect_result_signal.emit((req_id, target_task_idx, str(e)[:160] or "Lỗi OCR"))
+                    return
 
-                if result:
-                    detected_rects.extend(self._filter_detected_ocr_boxes(result, selected_lang, w, h))
+                samples = {current_frame_no - 1: result}
+                if result and not verify_rows:
+                    detected_rects.extend(self._filter_detected_ocr_boxes(result, selected_lang, w, h, policy))
 
-                # Nếu khung hình hiện tại trống, lấy mẫu tối đa 5 khung trải đều trên video để không bỏ sót phụ đề
+                # Strict mode needs evidence of changing text even if this frame contains a sign.
                 if not detected_rects and video_path_snapshot:
                     cap_multi = cv2.VideoCapture(video_path_snapshot)
                     try:
@@ -1472,6 +1551,8 @@ class HomeInterface(QWidget):
                             sample_ratios = (0.10, 0.25, 0.45, 0.65, 0.80)
                             for ratio in sample_ratios:
                                 f_idx = max(0, min(total_frames - 1, int(total_frames * ratio)))
+                                if f_idx in samples:
+                                    continue
                                 cap_multi.set(cv2.CAP_PROP_POS_FRAMES, f_idx)
                                 ok_s, sample_f = cap_multi.read()
                                 if not ok_s or sample_f is None:
@@ -1484,69 +1565,83 @@ class HomeInterface(QWidget):
                                         for box, txt, sc in r_out:
                                             sample_res.append((box, txt, sc))
                                 elif self._cached_paddle_engine is not None:
-                                    if selected_lang == 'auto':
-                                        from src.ai_engines.paddle_compat import extract_paddle_det_polygons
-                                        sample_res = [(poly, "SUB", 0.99) for poly in extract_paddle_det_polygons(self._cached_paddle_engine, sample_f)]
-                                    else:
-                                        from src.ai_engines.paddle_compat import extract_paddle_text
-                                        sample_res = extract_paddle_text(self._cached_paddle_engine, sample_f, threshold=0.3)
-                                if sample_res:
-                                    detected_rects.extend(self._filter_detected_ocr_boxes(sample_res, selected_lang, sw, sh))
+                                    from src.ai_engines.paddle_compat import extract_paddle_text
+                                    sample_res = extract_paddle_text(self._cached_paddle_engine, sample_f)
+                                if verify_rows and (sw, sh) == (w, h):
+                                    samples[f_idx] = sample_res
+                                elif sample_res and not verify_rows:
+                                    detected_rects.extend(self._filter_detected_ocr_boxes(sample_res, selected_lang, sw, sh, policy))
                             if detected_rects:
                                 detected_rects = self._merge_detected_rects(detected_rects)
                     finally:
                         cap_multi.release()
+                if verify_rows:
+                    detected_rects = self._confirmed_subtitle_regions(samples, w, h, policy)
             except Exception as e:
                 import traceback
                 traceback.print_exc()
                 print(f"[AutoDetectText] OCR Error: {e}")
+                detected_rects = str(e)[:160] or "Lỗi OCR"
 
+            if policy != Recognition.current() or detect_mode != config.subtitleDetectMode.value:
+                detected_rects = "Cấu hình OCR đã thay đổi. Hãy quét lại."
             self.auto_detect_result_signal.emit((req_id, target_task_idx, detected_rects))
 
         threading.Thread(target=_bg_detect, daemon=True).start()
 
     @staticmethod
-    def _filter_detected_ocr_boxes(result, selected_lang: str, img_w: int, img_h: int) -> list:
+    def _confirmed_subtitle_regions(samples, width, height, policy):
+        """Only suggest rows with a different sentence in a separate sampled frame."""
+        from difflib import SequenceMatcher
+        candidates = []
+        for frame, readings in samples.items():
+            for box, text, score in readings or ():
+                if not policy.accepts(text or "", score, region=True):
+                    continue
+                q = np.asarray(box, dtype=np.float32)
+                if q.shape != (4, 2) or not np.isfinite(q).all():
+                    continue
+                left, top = q.min(axis=0)
+                right, bottom = q.max(axis=0)
+                size = bottom - top
+                dx, dy = q[1] - q[0]
+                if (not 0 < size < height * .2 or dx < 1.2 * size or abs(dy) > dx * .07
+                        or abs((right + left) / 2 - width / 2) > width * .085
+                        or (bottom + top) / 2 < height * .7):
+                    continue
+                key = "".join(c for c in text.casefold() if c.isalnum())
+                candidates.append((frame, key, (top+bottom)/2, size, (int(top), int(bottom), int(left), int(right))))
+        boxes = []
+        for frame, key, y, size, rect in candidates:
+            if any(frame != other and abs(y-cy) < .32*min(size, ch) and .72 < size/ch < 1.4
+                   and SequenceMatcher(None, key, word).ratio() < .8
+                   for other, word, cy, ch, _ in candidates):
+                # Padding must not include a neighbouring sign.
+                top, bottom, left, right = rect
+                boxes.append((max(0, top), min(height, bottom), max(0, left), min(width, right)))
+        return HomeInterface._merge_detected_rects(boxes)
+
+    @staticmethod
+    def _filter_detected_ocr_boxes(result, selected_lang: str, img_w: int, img_h: int, policy=None) -> list:
         """Lọc kết quả OCR theo ngôn ngữ, điểm tin cậy và loại ký tự nhiễu."""
-        import re
+        from src.core.ocr_policy import Recognition
+        policy = policy or Recognition(selected_lang, config.ocrFilter.value)
         rects = []
-        if not result:
-            return rects
-        for dt_box, text, score in result:
-            clean_text = text.strip() if text else ""
-            if not clean_text:
+        for dt_box, text, score in result or ():
+            if not policy.accepts(text or "", score, region=True):
                 continue
-            if len(set(clean_text)) == 1 and len(clean_text) >= 3:
+            if np.shape(dt_box) != (4, 2) or not np.isfinite(dt_box).all():
                 continue
-            if re.match(r'^[O0o.|\-_=*#~]+$', clean_text):
-                continue
-            if clean_text.isdigit() and len(clean_text) <= 3:
-                continue
-
-            hanzi_chars = re.findall(r'[\u4e00-\u9fff\u3400-\u4dbf]', clean_text)
-            kana_chars = re.findall(r'[\u3040-\u30ff]', clean_text)
-            hangul_chars = re.findall(r'[\uac00-\ud7af]', clean_text)
-
-            if selected_lang in ['vi', 'en']:
-                if len(hanzi_chars) > 0 or len(kana_chars) > 0 or len(hangul_chars) > 0:
-                    continue
-                if score < 0.8:
-                    continue
-            elif selected_lang == 'ch':
-                if len(hanzi_chars) == 0 or score < 0.7:
-                    continue
-            elif selected_lang == 'korean':
-                if len(hangul_chars) == 0 or score < 0.7:
-                    continue
-            elif selected_lang == 'japan':
-                if (len(kana_chars) == 0 and len(hanzi_chars) == 0) or (len(hangul_chars) > 0 and len(kana_chars) == 0) or score < 0.7:
-                    continue
-
             xs = [pt[0] for pt in dt_box]
             ys = [pt[1] for pt in dt_box]
             xmin, xmax = int(min(xs)), int(max(xs))
             ymin, ymax = int(min(ys)), int(max(ys))
 
+            if xmax <= xmin or ymax <= ymin or xmin >= img_w or ymin >= img_h or xmax <= 0 or ymax <= 0:
+                continue
+            if policy.filtering == "strict" and (ymax - ymin > img_h * .22 or
+                    xmax - xmin < ymax - ymin or not .18 * img_w < (xmin + xmax) / 2 < .82 * img_w):
+                continue
             if not config.autoTighten.value:
                 xmin = max(0, xmin - 40)
                 xmax = min(img_w, xmax + 40)
@@ -1687,7 +1782,8 @@ class HomeInterface(QWidget):
     def _apply_auto_detected_rects(self, payload):
         if hasattr(self.setting_interface, 'auto_detect_frame_btn'):
             is_auto = bool(getattr(config, 'movingSubtitleTracking', None) and config.movingSubtitleTracking.value)
-            self.setting_interface.auto_detect_frame_btn.setEnabled(not is_auto and not getattr(self, '_is_processing', False))
+            self.setting_interface.auto_detect_frame_btn.setEnabled(
+                config.subtitleDetectMode.value != SubtitleDetectMode.NONE and not is_auto and not self._is_processing)
 
         if isinstance(payload, tuple) and len(payload) == 3:
             req_id, target_task_idx, detected_rects = payload
@@ -1698,10 +1794,15 @@ class HomeInterface(QWidget):
         else:
             detected_rects = payload
 
+        if isinstance(detected_rects, str):
+            InfoBar.error("Không thể quét chữ", detected_rects + " · Kiểm tra mô hình hoặc đổi bộ OCR.",
+                          parent=self, duration=6000)
+            return
         if not detected_rects:
             InfoBar.warning(
                 title="Không tìm thấy phụ đề",
-                content="Không phát hiện dòng chữ nào trên khung hình hiện tại.",
+                content=("Chưa xác nhận được hàng phụ đề thay đổi. Khoanh vùng thủ công hoặc dùng Xóa chữ để duyệt."
+                         if config.ocrFilter.value == "strict" else "Không phát hiện dòng chữ nào trên khung hình hiện tại."),
                 position=InfoBarPosition.TOP, parent=self,
                 duration=3000
             )
@@ -1739,13 +1840,14 @@ class HomeInterface(QWidget):
         panel.ab_end_btn.setEnabled(ready)
         panel.ab_clear_btn.setEnabled(ready and bool(view.ab_sections or view.current_ab_start >= 0))
         if view.current_ab_start >= 0:
-            text = f"Điểm đầu: khung {view.current_ab_start + 1}. Tua tới chỗ cần dừng rồi bấm Đặt điểm cuối"
+            text = f"Từ khung {view.current_ab_start + 1} • Tua rồi bấm Điểm cuối"
         elif view.ab_sections:
             parts = [f"{s.start + 1} đến {s.stop}" for s in view.ab_sections]
             text = "Chỉ xử lý khung " + ", ".join(parts[:3]) + (f" và {len(parts) - 3} đoạn khác" if len(parts) > 3 else "")
         else:
             text = "Xử lý toàn bộ video"
         panel.ab_status_label.setText(text)
+        panel.ab_status_label.setToolTip(text)
 
     def ab_sections_changed(self, ab_sections):
         get_current_task_index = self.task_list_component.get_current_task_index()
@@ -1794,8 +1896,13 @@ class HomeInterface(QWidget):
         self._last_selected_task_index = index
 
         if not getattr(self, '_is_processing', False):
-            self.load_video(file_path)
+            if not self.load_video(file_path):
+                self.current_frame = None
+                self.video_display_component.clear_display()
+                return
 
+        if not self._is_processing:
+            self.task_list_component.set_cover(file_path, self.video_display_component.current_pixmap)
         self._is_loading_task = True
         try:
             if hasattr(self.video_display_component, 'clear_selection_history'):
@@ -1857,6 +1964,17 @@ class HomeInterface(QWidget):
                 return task.output_path
         return None
 
+    def _on_task_moved(self, source, target):
+        self._auto_detect_request_id += 1
+        for key in ("_last_selected_task_index", "_track_target_task_index", "current_processing_task_index"):
+            row = getattr(self, key, -1)
+            if row == source:
+                setattr(self, key, target)
+            elif source < row <= target:
+                setattr(self, key, row - 1)
+            elif target <= row < source:
+                setattr(self, key, row + 1)
+
     def on_task_deleted(self, index):
         """Xử lý sự kiện xóa tác vụ và đồng bộ lại chỉ số hàng đợi cùng khung hiển thị."""
         if index == self.current_processing_task_index:
@@ -1879,6 +1997,7 @@ class HomeInterface(QWidget):
             next_idx = min(index, len(remaining) - 1)
             self.task_list_component.select_task(next_idx)
         else:
+            self._release_clip()
             self.video_path = None
             self.current_video_path = None
             self.current_frame = None
@@ -1913,7 +2032,6 @@ class HomeInterface(QWidget):
         self.video_display_component.scaled_width = getattr(self, 'scaled_width', None)
         self.video_display_component.scaled_height = getattr(self, 'scaled_height', None)
         
-        # 更新视频显示（这会同时保存current_pixmap）
         self.video_display_component.update_video_display(resized_frame, source=frame)
 
     def _img_resize(self, image):
@@ -1921,12 +2039,10 @@ class HomeInterface(QWidget):
         
         video_preview_width = self.video_display_component.video_preview_width
         video_preview_height = self.video_display_component.video_preview_height
-        # 计算等比缩放后的尺寸
         target_ratio = video_preview_width / video_preview_height
         image_ratio = width / height
         
         if image_ratio > target_ratio:
-            # 宽度适配，高度按比例缩放
             new_width = video_preview_width
             new_height = int(new_width / image_ratio)
             top_border = (video_preview_height - new_height) // 2
@@ -1934,7 +2050,6 @@ class HomeInterface(QWidget):
             left_border = 0
             right_border = 0
         else:
-            # 高度适配，宽度按比例缩放
             new_height = video_preview_height
             new_width = int(new_height * image_ratio)
             left_border = (video_preview_width - new_width) // 2
@@ -1942,10 +2057,10 @@ class HomeInterface(QWidget):
             top_border = 0
             bottom_border = 0
         
-        # 先缩放图像
         resized = cv2.resize(image, (new_width, new_height))
         
-        # 添加黑边以填充到目标尺寸
+        # EN: Add black borders to fill the target size
+        # VI: Thêm viền đen cho đủ kích thước
         padded = cv2.copyMakeBorder(
             resized, 
             top_border, bottom_border, 
@@ -1954,7 +2069,8 @@ class HomeInterface(QWidget):
             value=[0, 0, 0]
         )
         
-        # 保存边框信息，用于坐标转换
+        # EN: Keep the border size to convert mouse positions
+        # VI: Lưu kích thước viền để quy đổi vị trí chuột
         self.border_left = left_border / video_preview_width
         self.border_right = right_border / video_preview_width
         self.border_top = top_border / video_preview_height
@@ -2084,7 +2200,6 @@ class HomeInterface(QWidget):
             return
 
         try:
-            # 获取所有待执行的任务
             pending_tasks = self.task_list_component.get_pending_tasks()
             if not pending_tasks:
                 return
@@ -2100,7 +2215,8 @@ class HomeInterface(QWidget):
 
             self._stop_event.clear()
             self.toggle_buttons_signal.emit(False)
-            # 开启后台线程处理视频
+            # EN: Process the videos in a background thread
+            # VI: Xử lý video trong luồng nền
             def task():
                 try:
                     # Giải phóng VRAM tiến trình chính trước khi chạy hàng đợi
@@ -2229,7 +2345,8 @@ class HomeInterface(QWidget):
                             self._last_process_result_detail = ""
                             process = self.run_subtitle_remover_process(task_item.path, output_path, options)
 
-                            # 检查是否在处理过程中被停止
+                            # EN: Check whether the user stopped the job
+                            # VI: Kiểm tra người dùng đã dừng công việc chưa
                             if self._stop_event.is_set():
                                 break
 
@@ -2304,7 +2421,6 @@ class HomeInterface(QWidget):
                         except Exception as e:
                             print(e)
                             self.append_log_signal.emit([f"Lỗi: {e}"])
-                            # 更新任务状态为失败
                             if self.current_processing_task_index >= 0:
                                 self.task_status_signal.emit(self.current_processing_task_index, TaskStatus.FAILED)
                             continue
@@ -2505,7 +2621,6 @@ class HomeInterface(QWidget):
             sys.exit(exit_code)
             
 
-    # 修改run_subtitle_remover_process方法
     def run_subtitle_remover_process(self, video_path, output_path, options):
         """
         Sử dụng đa tiến trình để xóa phụ đề với tệp đầu ra tạm biệt lập.
@@ -2773,17 +2888,28 @@ class HomeInterface(QWidget):
             duration=5000,
         )
 
+    def _release_clip(self):
+        if getattr(self, "_preload_cancel", None) is not None:
+            self._preload_cancel.set()
+        self._clip_revision += 1
+        self._auto_detect_request_id += 1
+        self._pending_seek_value = None
+        with self._video_cap_lock:
+            if self.video_cap is not None:
+                self.video_cap.release()
+                self.video_cap = None
+        with self._cache_lock:
+            self._frame_cache.clear()
+
     def load_video(self, video_path):
+        self._release_clip()
         self.video_path = video_path
         self.current_video_path = video_path
         self.current_frame_no = 0
         self._preview_original_frame = None
         self._preview_inpainted_frame = None
-        with self._video_cap_lock:
-            if self.video_cap:
-                self.video_cap.release()
-                self.video_cap = None
-        # 如果是图片文件，直接走图片加载路径
+        # EN: Images use a separate loading path
+        # VI: Ảnh tĩnh dùng cách nạp riêng
         if is_image_file(video_path):
             return self.load_as_picture(video_path)
         with self._video_cap_lock:
@@ -2847,7 +2973,7 @@ class HomeInterface(QWidget):
                     if curr % step == 0 or curr == 1:
                         if hasattr(self, '_frame_cache'):
                             with self._cache_lock:
-                                if len(self._frame_cache) >= 180:
+                                if cancel_evt.is_set() or len(self._frame_cache) >= 180:
                                     break
                                 if curr not in self._frame_cache:
                                     self._frame_cache[curr] = frame
@@ -3495,7 +3621,7 @@ class HomeInterface(QWidget):
 
     def retranslateUi(self):
         """Cập nhật giao diện của HomeInterface khi đổi ngôn ngữ nóng."""
-        self.file_button.setText(tr['SubtitleExtractorGUI']['Open'])
+        self.file_button.setText(tr['SubtitleExtractorGUI'].get('AddMedia', tr['SubtitleExtractorGUI']['Open']))
         self.add_area_button.setText(tr['Setting']['AddArea'])
         self.add_area_button.setToolTip(tr['Setting']['AddAreaTooltip'])
         self.mask_preview_button.setText(tr['Setting']['MaskPreview'])
@@ -3522,5 +3648,3 @@ class HomeInterface(QWidget):
         self._session_checked = True
         if filepath and os.path.exists(filepath):
             self._add_and_select_media_files([filepath])
-
-    

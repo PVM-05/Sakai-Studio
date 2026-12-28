@@ -1,3 +1,6 @@
+# EN: Contract between a processing job and its caller: how to report progress, messages,
+# errors and previews.
+# VI: Quy ước giữa phần xử lý và nơi gọi: cách báo tiến độ, thông báo, lỗi và ảnh xem trước.
 from abc import ABC, abstractmethod
 
 class ProcessCallback(ABC):

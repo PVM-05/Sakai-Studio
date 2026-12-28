@@ -1,4 +1,8 @@
 # -*- coding: utf-8 -*-
+# EN: Container of the four tools: download, extract, translate and remove. It also passes
+# files between them.
+# VI: Khung chứa bốn công cụ: tải, trích xuất, dịch và xóa phụ đề. Tệp này cũng chuyển dữ liệu
+# giữa các công cụ.
 """Các công cụ tải, trích xuất, dịch và xóa phụ đề."""
 
 import os
@@ -51,6 +55,7 @@ class ToolsInterface(QWidget):
         self.removal = RemovalWorkspace(self)
         self.homeInterface = self.removal.home
         self.dynamicTextInterface = self.removal.editor
+        self.extractorInterface.timelineReady.connect(self.removal.attach_extraction)
 
         # Thêm các sub-interface vào stacked widget
         self.stacked_widget.addWidget(self.ytdlpInterface)
@@ -86,6 +91,14 @@ class ToolsInterface(QWidget):
             if self.stacked_widget.currentIndex() != index:
                 self._pause_inactive_players()
             self.stacked_widget.setCurrentIndex(index)
+
+    def review_extraction(self, path, frame):
+        workspace = self.removal
+        if workspace.editor.stop is not None or self.homeInterface._is_processing:
+            self.switch_to_sub_tab(3)
+            return
+        self.open_video_in_remover(path)
+        workspace.review_frame(path, frame)
 
     def open_video_in_remover(self, filepath: str):
         """Mở video đã tải trong công cụ xóa phụ đề."""

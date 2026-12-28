@@ -249,13 +249,16 @@ def test_ui_select_han_preserves_logo_and_digits(monkeypatch):
         w.load_video("test.mp4")
         w._show_tracks([dt.Track("作者",{0:box()*0.2}),dt.Track("00:03",{0:box()}),
                         dt.Track("价格100",{0:box()}),dt.Track("中国",{1:box()})])
-        w.han_btn.click()
+        w.match_btn.click()
+        assert w._rows()==[]  # None of these boxes is in the lower caption band.
+        w.scope.setCurrentIndex(list(ui.SCOPES).index("chinese"))
+        w.match_btn.click()
         assert w._rows()==[2,3]
         w.corner.setChecked(False)
-        w.han_btn.click()
+        w.match_btn.click()
         assert w._rows()==[0,2,3]
         w.corner.setChecked(True)
-        w.han_btn.click()
+        w.match_btn.click()
         w.erase.click()
         assert [t.action for t in w.tracks]==["keep","keep","erase","erase"]
         w.mode.setCurrentIndex(2)
@@ -290,7 +293,8 @@ def test_auto_ui_runs_without_manual_scan(monkeypatch,tmp_path):
     dest = tmp_path/"out.mp4"
     monkeypatch.setattr(ui.torch.cuda,"is_available",lambda:False)
     expected = "compact"
-    def run(path,output,tracks,stop,report,*,protect_corner,draft,quality,scope,careful,sharp):
+    def run(path,output,tracks,stop,report,*,protect_corner,draft,quality,scope,careful,sharp,stabilize):
+        assert stabilize
         assert quality==expected and careful is False and sharp is False
         assert not tracks and protect_corner and draft.parent==tmp_path
         return output,str(draft),[dt.Track("中国",{0:box()},action="erase")]
@@ -562,7 +566,8 @@ def test_bulk_chinese_selection_leaves_flag_for_manual_review(monkeypatch):
         w.load_video("src")
         w.corner.setChecked(False)
         w._show_tracks([dt.Track("米",{0:box()}),dt.Track("莫斯科",{0:box()})])
-        w._select_chinese()
+        w.scope.setCurrentIndex(list(ui.SCOPES).index("chinese"))
+        w._select_matching_text()
         assert list(w._rows())==[1]
     finally:
         w.close()
@@ -1075,3 +1080,161 @@ def test_video_painter_handles_a_subtitle_of_very_few_frames(count):
         done += painter.add(item,image.copy(),hole > 0)
     done += painter.flush()
     assert len(done) == count
+
+
+def test_review_multilingual_tracks_by_scope_and_shortcuts(monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from src.desktop.ui import dynamic_text_interface as ui
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(ui.jobs, "read_frame", lambda *_: (scene(), 10, 10))
+    monkeypatch.setattr(ui.studio_config.ocrLanguage, "value", "vi")
+    w = ui.DynamicTextInterface()
+    try:
+        w.load_video("test.mp4")
+        w._show_tracks([dt.Track("Bảng hiệu", {0: box()}), dt.Track("Chào bạn", {0: box(84, 73), 4: box(84, 73)}),
+                        dt.Track("字幕", {5: box(84, 73), 9: box(84, 73)}), dt.Track("Giữ lại", {0: box(84, 73)}, action="protect")])
+        w.match_btn.click()
+        assert w._rows() == [1]
+        table = w.table.scene
+        table.pick.emit(2, True, False, True)
+        assert w._rows() == [1, 2]
+        table.pick.emit(0, False, True, False)
+        assert w._rows() == [0, 1, 2]
+        table.change.emit(1, 1)
+        assert [t.action for t in w.tracks] == ["keep", "erase", "keep", "protect"]
+    finally:
+        w.close()
+        app.processEvents()
+
+
+def test_sign_guard_requires_real_caption_changes_and_keeps_manual_decisions():
+    from src.core import dynamic_text_auto as auto
+    shape = (1080, 1920, 3)
+    def track(text, first, last, y=926):
+        q = _row(740, 1180, y, 52)
+        return dt.Track(text, {first: q, last: q})
+    first = track("Xin chào", 0, 24)
+    second = track("Tạm biệt", 25, 49)
+    sign = track("CAFE OPEN", 0, 49, 842)
+    static = track("BAKERY", 0, 245)
+    drift = track("BẢNG HIỆU", 50, 75)
+    drift.add(76, drift.samples[75])
+    drift.samples[75] = drift.samples[75] + [90, 0]
+    drift.samples[63] = drift.samples[75].astype(np.float32)
+    drift.keys = sorted(drift.samples)
+    tracks = [first, second, sign, static, drift]
+    picked = auto.choose(tracks, shape, "subtitle", True, fps=25, explain=True)
+    assert picked == [first, second]
+    assert all(t.review_reason for t in [sign, static, drift])
+    assert all(t.action == "keep" for t in tracks)
+    assert sign in auto.choose(tracks, shape, "all", True, fps=25)
+    for t in tracks:
+        t.action = "erase"
+    auto._guard_subtitles(tracks, shape, 25, [(952/1080, 52/1080)])
+    assert [t.action for t in tracks] == ["erase", "erase", "keep", "keep", "keep"]
+
+
+def test_single_sentence_or_spelling_jitter_held_for_review():
+    from src.core import dynamic_text_auto as auto
+    shape = (1080, 1920, 3)
+    q = _row(740, 1180, 926, 52)
+    tracks = [dt.Track("BAKERY", {0:q, 24:q}), dt.Track("BAKERY!", {25:q, 49:q}),
+              dt.Track("BAKFRY", {50:q, 74:q})]
+    for batch in (tracks[:1], tracks):
+        assert auto.choose(batch, shape, "subtitle", False, fps=25) == []
+
+
+def test_join_split_dialogue_without_adding_sign_or_corner_caption():
+    shape = (1080, 1902, 3)
+    sign = ("Shop", _row(390, 555, 300, 64))
+    logo = ("Follow", _row(1480, 1810, 915, 74))
+    parts = [("First", _row(493, 855, 908, 88)), ("line", _row(905, 1382, 910, 80))]
+    merged = dt.join_caption_parts([sign, *parts, logo], shape)
+    assert [text for text, _ in merged] == ["Shop", "First line", "Follow"]
+    assert dt.join_caption_parts([parts[1], logo], shape) == [parts[1], logo]
+    left = _row(560, 1320, 904, 88)
+    a = dt.Track("First... line", {0:left, 19:left})
+    b = dt.Track("First line", {20:left, 25:_row(838, 1320, 904, 88), 30:left})
+    fragment = dt.Track("First", {21:_row(564, 740, 905, 84), 27:_row(564, 740, 905, 84)})
+    moving = dt.Track("First line", {31:left, 44:left+[138,0]})
+    assert dt.consolidate_captions([a,b,fragment,moving], shape) == [a,moving]
+    assert a.end == 30 and np.array_equal(a.quad(25), left)
+
+
+def test_preview_renders_short_window_and_releases_source(tmp_path):
+    from src.core import dynamic_text_video as jobs
+    path = tmp_path / "window.avi"
+    stream = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (270,112))
+    for i in range(36):
+        stream.write(scene())
+    stream.release()
+    tracks = [dt.Track("CHINA", {18:box(), 34:box()}, action="erase")]
+    begin, images = jobs.motion_preview(str(path), tracks, 24, 10, 36, False, Event(), lambda *_: None)
+    assert begin == 19 and len(images) == 15
+    assert all(f.shape == scene().shape for f in images)
+    assert images[5][25:57, 27:110].mean() < scene()[25:57, 27:110].mean()
+    with pytest.raises(ValueError, match="đầu phát"):
+        jobs.motion_preview(str(path), tracks, 0, 10, 36, False, Event(), lambda *_: None)
+    path.unlink()
+
+
+def test_white_letters_with_dark_rim_expand_only_near_letters():
+    crop = np.full((96, 240, 3), 150, np.uint8)
+    mask = np.zeros(crop.shape[:2], np.uint8)
+    cv2.rectangle(mask, (40, 25), (76, 71), 255, -1)
+    cv2.rectangle(mask, (170, 44), (205, 50), 255, -1)
+    assert np.array_equal(dt._cover_dark_outline(crop, mask, 80), mask)
+    cv2.rectangle(crop, (36, 21), (80, 75), (40,)*3, -1)
+    cv2.rectangle(crop, (46, 31), (70, 65), (255,)*3, -1)
+    grown = dt._cover_dark_outline(crop, mask, 80)
+    assert grown[48,37] and not mask[48,37]
+    assert np.array_equal(grown[:, 140:], mask[:, 140:])
+
+
+def test_review_reason_survives_draft(tmp_path):
+    from src.core import dynamic_text_video as jobs
+    source = tmp_path / "clip.avi"
+    source.write_bytes(b"video")
+    track = dt.Track("SHOP", {0: box()}, review_reason="Chữ di chuyển theo cảnh")
+    jobs.save_draft(tmp_path/"sample.json", source, [track])
+    assert jobs.load_draft(tmp_path/"sample.json", source, 1)[0].review_reason == track.review_reason
+
+
+def test_caption_punctuation_requires_dot_and_respects_protection():
+    frame = np.full((1080, 1902, 3), 140, np.uint8)
+    q = np.float32([[598,904],[1225,904],[1225,999],[598,999]])
+    line = dt.Track("小鬼这辈子都忘不了", {0:q}, action="erase")
+    frame[928:983,1250:1272] = 30
+    frame[936:962,1259:1263] = 245
+    assert dt._trailing_exclamation(frame, q) is None
+    frame[965:971,1259:1264] = 245
+    assert dt._trailing_exclamation(frame, q - [0,500]) is None
+    mask, _ = dt.removal_mask(frame.shape, [line], 0, frame)
+    assert mask[936:971,1260].all()
+    protected = dt.Track("", {0:np.float32([[1240,920],[1280,920],[1280,990],[1240,990]])},
+                         action="protect")
+    mask, _ = dt.removal_mask(frame.shape, [line, protected], 0, frame)
+    assert not mask[936:971,1260].any()
+
+
+@pytest.mark.parametrize("scale", [1, .5])
+def test_outline_does_not_eat_drawing_between_ellipsis(scale):
+    image = np.full((180, 800, 3), (135, 145, 125), np.uint8)
+    cv2.line(image, (368, 0), (385, 178), (20, 20, 20), 4)
+    ink = np.zeros(image.shape[:2], np.uint8)
+    for x in (45, 480):
+        cv2.putText(ink, "BOOK", (x, 112), 0, 2, 255, 4)
+    for x in (290, 310, 330, 420, 440, 460):
+        cv2.circle(ink, (x, 106), 3, 255, -1)
+    border = cv2.dilate(ink, dt._disc(15)) > 0
+    image[border] //= 2
+    image[ink > 0] = 250
+    image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    q = np.float32([[35,45],[690,45],[690,135],[35,135]]) * scale
+    t = dt.Track("BOOK ... ... BOOK", {0:q}, action="erase")
+    assert dt._outlined_caption(image, q) is not None
+    mask, _ = dt.removal_mask(image.shape, [t], 0, image)
+    assert not mask[:, int(355*scale):int(394*scale)].any()
+    expected = cv2.resize(border.astype(np.uint8), image.shape[1::-1]) > 0
+    assert (mask[expected] > 0).mean() > .98
+    assert all(mask[int(106*scale), int(x*scale)] for x in (290, 310, 330, 420, 440, 460))

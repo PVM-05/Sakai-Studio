@@ -79,7 +79,7 @@ class BaseTaskExecutor(QObject):
         del taskRef
 
     def cancelTask(self, fut: Future):
-        warnings.warn("BaseTaskExecutor.cancelTask: 目前好像不能正常工作...", DeprecationWarning)
+        warnings.warn("BaseTaskExecutor.cancelTask: hiện chưa hoạt động đúng", DeprecationWarning)
         self._taskCancel(fut)
 
 

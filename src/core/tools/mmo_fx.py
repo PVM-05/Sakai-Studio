@@ -1,3 +1,5 @@
+# EN: Optional video effects: horizontal flip, speed change and cropping.
+# VI: Hiệu ứng video tùy chọn: lật ngang, đổi tốc độ và cắt viền.
 import os
 import subprocess
 from pathlib import Path

@@ -1,3 +1,5 @@
+# EN: Checks that the installed library versions are supported.
+# VI: Kiểm tra phiên bản thư viện đã cài có được hỗ trợ hay không.
 """Runtime checks for dependency major-version ceilings."""
 
 from __future__ import annotations

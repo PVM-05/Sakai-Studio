@@ -1,3 +1,5 @@
+# EN: Icons added by the project, used in the same way as the built-in Fluent icons.
+# VI: Biểu tượng riêng của dự án, dùng giống biểu tượng Fluent có sẵn.
 import os
 from enum import Enum
 

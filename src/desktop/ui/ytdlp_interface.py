@@ -1,4 +1,8 @@
 # -*- coding: utf-8 -*-
+# EN: Download page: analyses a link with yt-dlp, shows the available formats and downloads
+# the chosen one.
+# VI: Trang tải video: phân tích liên kết bằng yt-dlp, hiện các định dạng có sẵn và tải định
+# dạng đã chọn.
 """
 @desc: YT-DLP Video Downloader Interface with Metadata Display, Action Links, Brand Logos, Download Queue, History, and Auto-Clipboard Paste
 """
@@ -19,35 +23,13 @@ try:
     import yt_dlp
 except ImportError:
     yt_dlp = None
-from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, Fold, PageHeader, set_tone,
+from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, Fold, PageHeader, StudioPanel, set_tone,
                                              show_when_enabled, show_with_rows)
-from src.core.config import config, tr, PROJECT_ROOT
+from src.core.config import config, tr
 from src.core.tools.folder_memory import FolderMemoryDialog
 
 SETTINGS_FILE = os.path.join(os.environ.get('SAKAI_CONFIG_DIR') or 'config', 'ytdlp_settings.json')
-ICON_DIR = os.path.join(PROJECT_ROOT, 'assets', 'icons')
 
-SVG_ICONS = {
-    'youtube.svg': '<svg viewBox="0 0 24 24" fill="#FF0000" xmlns="http://www.w3.org/2000/svg"><path d="M23.498 6.163a3.003 3.003 0 0 0-2.11-2.108C19.53 3.5 12 3.5 12 3.5s-7.53 0-9.388.555A3.003 3.003 0 0 0 .502 6.163C0 8.07 0 12 0 12s0 3.93.502 5.837a3.003 3.003 0 0 0 2.11 2.108C4.47 20.5 12 20.5 12 20.5s7.53 0 9.388-.555a3.003 3.003 0 0 0 2.11-2.108C24 15.93 24 12 24 12s0-3.93-.502-5.837zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg>',
-    'tiktok.svg': '<svg viewBox="0 0 24 24" fill="#010101" xmlns="http://www.w3.org/2000/svg"><path d="M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.02 1.59 4.23.99 1.18 2.37 1.93 3.86 2.14v3.83c-1.63-.09-3.21-.73-4.48-1.78-.17-.14-.33-.29-.48-.45v6.52c.01 1.76-.56 3.49-1.63 4.84a8.163 8.163 0 0 1-8.15 2.58A8.16 8.16 0 0 1 .535 14.1c-.69-2.31.06-4.88 1.84-6.52a8.15 8.15 0 0 1 7.7-1.87v3.91c-.81-.32-1.72-.25-2.47.19-.78.47-1.28 1.31-1.35 2.22-.09 1.22.65 2.36 1.77 2.76 1.09.39 2.33-.03 2.92-1.02.26-.44.39-.95.39-1.47V.02h.22z"/></svg>',
-    'facebook.svg': '<svg viewBox="0 0 24 24" fill="#1877F2" xmlns="http://www.w3.org/2000/svg"><path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/></svg>',
-    'instagram.svg': '<svg viewBox="0 0 24 24" fill="none" stroke="#E1306C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><rect x="2" y="2" width="20" height="20" rx="5" ry="5"/><path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"/><line x1="17.5" y1="6.5" x2="17.51" y2="6.5"/></svg>',
-    'twitter.svg': '<svg viewBox="0 0 24 24" fill="#0f1419" xmlns="http://www.w3.org/2000/svg"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>',
-    'twitch.svg': '<svg viewBox="0 0 24 24" fill="#9146FF" xmlns="http://www.w3.org/2000/svg"><path d="M11.571 4.714h1.715v5.143H11.57zm4.715 0H18v5.143h-1.714zM6 0L1.714 4.286v15.428h5.143V24l4.286-4.286h3.428L22.286 12V0zm14.571 11.143l-3.428 3.428h-3.429l-3 3v-3H6.857V1.714h13.714Z"/></svg>',
-    'bilibili.svg': '<svg viewBox="0 0 24 24" fill="#00A1D6" xmlns="http://www.w3.org/2000/svg"><path d="M17.87 2.05a.76.76 0 0 0-.69.07l-3.22 2.37H10l-3.2-2.37a.76.76 0 0 0-1.07.19.78.78 0 0 0 .19 1.07l2.87 2.13h-2.1a4.67 4.67 0 0 0-4.67 4.67v6.62a4.67 4.67 0 0 0 4.67 4.67h10.66a4.67 4.67 0 0 0 4.67-4.67v-6.62a4.67 4.67 0 0 0-4.67-4.67h-2.13l2.87-2.13a.78.78 0 0 0-.09-1.28l-.07-.05ZM5.68 7.21h12.64A2.39 2.39 0 0 1 20.7 9.6v6.62a2.39 2.39 0 0 1-2.39 2.39H5.68A2.39 2.39 0 0 1 3.3 16.22V9.6A2.39 2.39 0 0 1 5.68 7.21Zm2.3 3.61a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm8.04 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z"/></svg>'
-}
-
-def ensure_icons():
-    icon_dir = ICON_DIR
-    os.makedirs(icon_dir, exist_ok=True)
-    for fname, content in SVG_ICONS.items():
-        fpath = os.path.join(icon_dir, fname)
-        if not os.path.exists(fpath):
-            try:
-                with open(fpath, 'w', encoding='utf-8') as f:
-                    f.write(content)
-            except Exception as e:
-                print(f"Error writing icon {fname}:", e)
 
 def load_settings():
     if os.path.exists(SETTINGS_FILE):
@@ -309,6 +291,8 @@ def normalize_video_url(url):
         return f"https://www.douyin.com/video/{match.group(1)}"
     return url
 
+# EN: Background thread that reads the link's information without downloading the video.
+# VI: Luồng nền đọc thông tin của liên kết mà chưa tải video.
 class YtdlpAnalysisWorker(QThread):
     finished_sig = Signal(dict)
     error_sig = Signal(str)
@@ -361,6 +345,8 @@ class YtdlpAnalysisWorker(QThread):
             self.error_sig.emit("Không thể phân tích liên kết hoặc video không tồn tại / bị giới hạn truy cập.")
 
 
+# EN: Background thread that downloads and reports progress.
+# VI: Luồng nền tải tệp và báo tiến độ.
 class YtdlpWorker(QThread):
     progress_sig = Signal(float)       # Percentage (0.0 to 100.0)
     speed_sig = Signal(str)            # Speed (e.g. "1.2 MiB/s")
@@ -602,22 +588,25 @@ class YtdlpInterface(ScrollArea):
     def setup_ui(self):
         # 1. Title Label
         header = PageHeader("Tải video", "Dán liên kết, phân tích để xem các mức chất lượng, rồi tải.", self.scrollWidget)
-        self.titleLabel = header.title
+        self.titleLabel = header.heading
         self.main_layout.addWidget(header)
 
         # 2. Main Form Card
-        self.card = CardWidget(self.scrollWidget)
-        self.card.setObjectName("YtdlpFormCard")
+        self.card = StudioPanel(self.scrollWidget)
         self.card_layout = QVBoxLayout(self.card)
         self.card_layout.setSpacing(12)
         self.card_layout.setContentsMargins(16, 14, 16, 14)
 
         # URL Input with Paste & Analyze Buttons
-        self.url_label = BodyLabel(self.card)
         self.url_layout = QHBoxLayout()
         
         self.url_input = LineEdit(self.card)
         self.url_input.setClearButtonEnabled(True)
+        self.url_input.setToolTip("Ctrl+L để nhập liên kết • Enter để phân tích")
+        focus_url = QtGui.QShortcut(QtGui.QKeySequence("Ctrl+L"), self)
+        focus_url.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
+        focus_url.activated.connect(self.url_input.setFocus)
+        focus_url.activated.connect(self.url_input.selectAll)
         self.url_input.returnPressed.connect(self.start_analysis)
         self.url_input.setText(self.settings.get('last_url', ''))
         
@@ -633,31 +622,7 @@ class YtdlpInterface(ScrollArea):
         self.url_layout.addWidget(self.paste_btn)
         self.url_layout.addWidget(self.analyze_btn)
         
-        self.card_layout.addWidget(self.url_label)
         self.card_layout.addLayout(self.url_layout)
-
-        # Supported Platforms Icons Layout
-        self.platforms_layout = QHBoxLayout()
-        self.platforms_layout.setSpacing(8)
-        self.platforms_layout.setContentsMargins(0, 0, 0, 0)
-        
-        self.platforms_title = set_tone(CaptionLabel(self.card), "muted")
-        self.platforms_layout.addWidget(self.platforms_title)
-        
-        ensure_icons()
-        for name in ['youtube', 'tiktok', 'facebook', 'instagram', 'twitter', 'twitch', 'bilibili']:
-            fpath = os.path.join(ICON_DIR, f"{name}.svg")
-            if os.path.exists(fpath):
-                lbl = QtWidgets.QLabel(self.card)
-                lbl.setFixedSize(16, 16)
-                lbl.setScaledContents(True)
-                lbl.setPixmap(QtGui.QPixmap(fpath))
-                lbl.setToolTip(name.capitalize())
-                self.platforms_layout.addWidget(lbl)
-        self.platforms_layout.addStretch()
-        platforms = QtWidgets.QWidget(self.card)
-        platforms.setLayout(self.platforms_layout)
-        self.card_layout.addWidget(platforms)
 
         # Metadata Card (Thumbnail & Text Details)
         self.meta_card = SimpleCardWidget(self.card)
@@ -824,7 +789,9 @@ class YtdlpInterface(ScrollArea):
         cookies_column.addLayout(self.cookies_layout)
 
         # Save Directory and Preferred Container preferences
-        self.settings_row_layout = QHBoxLayout()
+        self.download_settings = QtWidgets.QWidget(self.card)
+        self.settings_row_layout = QHBoxLayout(self.download_settings)
+        self.settings_row_layout.setContentsMargins(0, 0, 0, 0)
         self.settings_row_layout.setSpacing(12)
         
         # Save folder sub-layout
@@ -895,7 +862,8 @@ class YtdlpInterface(ScrollArea):
         format_column.addWidget(self.format_combo)
         self.settings_row_layout.addLayout(format_column, 3)
         self.settings_row_layout.addWidget(self.save_dir_container, 3)
-        self.card_layout.addLayout(self.settings_row_layout)
+        self.card_layout.addWidget(self.download_settings)
+        self.download_settings.hide()
 
         options = QtWidgets.QWidget(self.card)
         options_row = QHBoxLayout(options)
@@ -931,6 +899,7 @@ class YtdlpInterface(ScrollArea):
         self.download_btn = PrimaryPushButton(self.card)
         self.download_btn.clicked.connect(self.start_download)
         self.download_btn.setEnabled(False)  # Require link analysis first!
+        show_when_enabled(self.download_btn)
         
         self.add_queue_btn = PushButton(self.card)
         self.add_queue_btn.setIcon(FluentIcon.ADD)
@@ -964,7 +933,7 @@ class YtdlpInterface(ScrollArea):
         self.main_layout.addWidget(self.card)
 
         # 3. Batch Download Queue Card
-        self.queue_card = CardWidget(self.scrollWidget)
+        self.queue_card = StudioPanel(self.scrollWidget)
         self.queue_card_layout = QVBoxLayout(self.queue_card)
         self.queue_card_layout.setContentsMargins(16, 14, 16, 14)
         self.queue_card_layout.setSpacing(12)
@@ -1014,14 +983,12 @@ class YtdlpInterface(ScrollArea):
         show_with_rows(self.queue_card, self.queue_table)
 
         # 4. Download History Card
-        self.history_card = CardWidget(self.scrollWidget)
+        self.history_card = StudioPanel(self.scrollWidget)
         self.history_card_layout = QVBoxLayout(self.history_card)
         self.history_card_layout.setContentsMargins(16, 14, 16, 14)
         self.history_card_layout.setSpacing(12)
         
         self.history_title_layout = QHBoxLayout()
-        self.history_title = StrongBodyLabel(self.history_card)
-        self.history_title_layout.addWidget(self.history_title)
         self.history_title_layout.addStretch()
         
         self.clear_history_btn = PushButton(self.history_card)
@@ -1043,8 +1010,9 @@ class YtdlpInterface(ScrollArea):
         
         self.history_card_layout.addLayout(self.history_title_layout)
         self.history_card_layout.addWidget(self.history_table)
-        self.main_layout.addWidget(self.history_card)
-        show_with_rows(self.history_card, self.history_table)
+        self.history = Fold("", self.history_card, self.scrollWidget)
+        self.main_layout.addWidget(self.history)
+        show_with_rows(self.history, self.history_table)
 
         # 5. Log Console
         self.log_console_label = BodyLabel(self.scrollWidget)
@@ -1060,12 +1028,11 @@ class YtdlpInterface(ScrollArea):
         self.url_input.textChanged.connect(self.on_url_changed)
 
     def retranslateUi(self):
-        self.titleLabel.setText(tr['Ytdlp']['Title'])
-        self.url_label.setText(tr['Ytdlp']['Url'])
+        self.titleLabel.setTitle(tr['Ytdlp']['Title'])
+        self.url_input.setAccessibleName(tr['Ytdlp']['Url'])
         self.url_input.setPlaceholderText(tr['Ytdlp']['UrlPlaceholder'])
         self.paste_btn.setText(tr['Ytdlp']['BtnPaste'])
         self.analyze_btn.setText(tr['Ytdlp']['BtnAnalyze'])
-        self.platforms_title.setText(tr['Ytdlp']['Platforms'])
         self.cookies_label.setText(tr['Ytdlp']['Cookies'])
         self.cookies_input.setPlaceholderText(tr['Ytdlp']['CookiesPlaceholder'])
         self.choose_cookies_btn.setText(tr['Ytdlp']['CookiesSelect'])
@@ -1099,7 +1066,7 @@ class YtdlpInterface(ScrollArea):
             tr['Ytdlp']['QueueColProgress']
         ])
         
-        self.history_title.setText(tr['Ytdlp']['HistoryCardTitle'])
+        self.history.button.setText(tr['Ytdlp']['HistoryCardTitle'])
         self.clear_history_btn.setText(tr['Ytdlp']['BtnClearHistory'])
         
         self.history_table.setHorizontalHeaderLabels([
@@ -1216,6 +1183,7 @@ class YtdlpInterface(ScrollArea):
         if text:
             text = normalize_url(text)
             self.url_input.setText(text)
+            self.url_input.setFocus()
 
     def check_clipboard_and_paste(self):
         """Auto clipboard monitoring: Triggered when user enters this tab"""
@@ -1312,6 +1280,7 @@ class YtdlpInterface(ScrollArea):
             return
         self.is_analyzed = False
         self.is_playlist = False
+        self.download_settings.hide()
         self.formats_list.clear()
         self.meta_card.hide()
         if hasattr(self, 'playlist_card') and self.playlist_card is not None:
@@ -1374,6 +1343,7 @@ class YtdlpInterface(ScrollArea):
         
         self.is_analyzed = False
         self.is_playlist = False
+        self.download_settings.hide()
         self.formats_list.clear()
         self.meta_card.hide()
         if hasattr(self, 'playlist_card') and self.playlist_card is not None:
@@ -1596,6 +1566,7 @@ class YtdlpInterface(ScrollArea):
             self.formats_list.reverse()
             
         self.is_analyzed = True
+        self.download_settings.show()
         
         self.format_label.setText(tr['Ytdlp']['FormatComboTitle'])
         self.format_combo.clear()

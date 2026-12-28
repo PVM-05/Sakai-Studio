@@ -1,12 +1,15 @@
+# EN: Advanced settings page: hardware, processing parameters, and import or export of the
+# configuration.
+# VI: Trang cài đặt nâng cao: phần cứng, tham số xử lý, nhập và xuất cấu hình.
 """
-@desc: 高级设置页面 - Chia sub-tab chuyên biệt (System, Video Editing, SRT Features) với các cải tiến cao cấp.
-- Ô tìm kiếm cài đặt thông minh
-- Thẻ giám sát GPU/VRAM & Công cụ Benchmark hiệu năng GPU
-- Bộ cấu hình mẫu 1-click (Fast, Ultra Quality, Balanced)
-- Xuất / Nhập file cấu hình JSON
+EN: Advanced settings: search, GPU monitor and benchmark, preset profiles, JSON import and
+export.
+VI: Cài đặt nâng cao: ô tìm kiếm, giám sát và đo tốc độ GPU, bộ cấu hình mẫu, xuất và nhập tệp
+JSON.
 """
 
 import json
+import unicodedata
 import time
 from PySide6 import QtWidgets, QtCore, QtGui
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QStackedWidget, QFileDialog
@@ -41,7 +44,7 @@ class AdvancedSettingInterface(QWidget):
         main_layout.setContentsMargins(*PAGE_MARGINS)
         main_layout.setSpacing(PAGE_SPACING)
 
-        header = PageHeader("Cài đặt nâng cao", "Thông số kỹ thuật dùng chung cho mọi công cụ.", self)
+        self.header = header = PageHeader("Cài đặt nâng cao", "Thông số kỹ thuật dùng chung cho mọi công cụ.", self)
         self.search_edit = SearchLineEdit(self)
         self.search_edit.setPlaceholderText("Tìm cài đặt")
         self.search_edit.setClearButtonEnabled(True)
@@ -98,7 +101,15 @@ class AdvancedSettingInterface(QWidget):
         self.pivot.setCurrentItem("system_tab")
         self.stackedWidget.setCurrentIndex(0)
 
+        self.no_results = QtWidgets.QLabel("Không tìm thấy cài đặt. Thử từ khóa khác hoặc xóa bộ lọc.", self)
+        self.no_results.setAlignment(QtCore.Qt.AlignCenter)
+        self.no_results.hide()
+        main_layout.addWidget(self.no_results, 1)
         main_layout.addWidget(self.stackedWidget, 1)
+        find = QtGui.QShortcut(QtGui.QKeySequence.StandardKey.Find, self)
+        find.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
+        find.activated.connect(self.search_edit.setFocus)
+        find.activated.connect(self.search_edit.selectAll)
 
     def _create_scroll_area(self) -> ScrollArea:
         """Tạo ScrollArea tiêu chuẩn đồng bộ giao diện Fluent"""
@@ -783,7 +794,12 @@ class AdvancedSettingInterface(QWidget):
 
     def _on_search_text_changed(self, text: str):
         """Tìm kiếm & lọc các thẻ cài đặt theo từ khóa"""
-        text = text.strip().lower()
+        def normalize(value):
+            value = unicodedata.normalize("NFD", value.casefold().replace("đ", "d"))
+            return "".join(c for c in value if not unicodedata.combining(c))
+
+        words = normalize(text).split()
+        text = text.strip()
 
         found_count = 0
         matching_tab_index = -1
@@ -798,7 +814,8 @@ class AdvancedSettingInterface(QWidget):
                     card_title = title.text().lower() if title else ""
                     card_content = content.text().lower() if content else ""
 
-                    if not text or (text in card_title or text in card_content):
+                    haystack = normalize(f"{card_title} {card_content}")
+                    if all(word in haystack for word in words):
                         card.show()
                         group_has_visible_card = True
                         found_count += 1
@@ -812,6 +829,12 @@ class AdvancedSettingInterface(QWidget):
                 else:
                     group.hide()
 
+            scroll_widget.verticalScrollBar().setValue(0)
+
+        empty = bool(text and not found_count)
+        self.no_results.setVisible(empty)
+        self.stackedWidget.setVisible(not empty)
+        self.pivot.setVisible(not empty)
         if text and matching_tab_index != -1 and matching_tab_index != self.stackedWidget.currentIndex():
             self.stackedWidget.setCurrentIndex(matching_tab_index)
             routes = ["system_tab", "video_tab", "srt_tab"]

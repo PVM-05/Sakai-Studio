@@ -1,3 +1,6 @@
+# EN: Optional step that narrows the erased area to the letter strokes, so more of the real
+# background is kept.
+# VI: Bước tùy chọn thu hẹp vùng xóa về đúng nét chữ để giữ lại nhiều nền thật hơn.
 """Mục Giữ chi tiết kỹ: dùng mô hình tách nét chữ để thu hẹp vùng xóa quanh từng nét."""
 from __future__ import annotations
 

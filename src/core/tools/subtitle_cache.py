@@ -1,3 +1,6 @@
+# EN: Stores detection results on disk, so running the same video again skips the slow OCR
+# step.
+# VI: Lưu kết quả tìm chữ xuống đĩa, để chạy lại cùng video thì bỏ qua bước OCR chậm.
 from __future__ import annotations
 
 import hashlib
@@ -32,6 +35,8 @@ def build_subtitle_cache_key(
     ocr_mode: str,
     ab_sections=None,
     tolerance=(),
+    language="auto",
+    filtering="balanced",
 ) -> Optional[str]:
     """Tạo khóa băm duy nhất theo tệp video, vùng chọn, phân đoạn A-B và cấu hình quét chữ."""
     if not video_path or not os.path.exists(video_path):
@@ -58,6 +63,8 @@ def build_subtitle_cache_key(
         "detect_mode": str(detect_mode),
         "mask_type": str(mask_type),
         "ocr_mode": str(ocr_mode),
+        "language": language,
+        "filtering": filtering,
         "tolerance": [int(v) for v in tolerance],
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")

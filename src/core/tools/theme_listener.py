@@ -1,3 +1,5 @@
+# EN: Follows the light or dark theme of Windows.
+# VI: Theo dõi giao diện sáng hoặc tối của Windows.
 """Đồng bộ giao diện bằng tín hiệu Qt, không giữ luồng nền sau khi đóng cửa sổ."""
 from PySide6 import QtCore, QtGui
 from qfluentwidgets import setTheme, qconfig, Theme

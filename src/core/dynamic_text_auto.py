@@ -1,4 +1,6 @@
-"""Automatic Chinese text removal using the moving text editor's renderer."""
+# EN: Automatic removal and translation of moving text, built on dynamic_text.py.
+# VI: Tự động xóa và Việt hóa chữ chuyển động, dựa trên dynamic_text.py.
+"""Automatic multilingual text removal using the moving text editor's renderer."""
 from copy import copy
 from difflib import SequenceMatcher
 from itertools import islice
@@ -28,13 +30,79 @@ def _flag_uncertain(tracks):
                 t.action = "keep"
 
 
+def _line_geometry(track):
+    """Sample the entire trajectory, including pans that return to the starting point."""
+    span = track.end - track.start
+    quads = np.stack([track.quad(track.start + round(span*k/6)) for k in range(7)])
+    centres = quads.mean(axis=1)
+    heights = np.linalg.norm(quads[:, 3] - quads[:, 0], axis=1)
+    widths = np.linalg.norm(quads[:, 1] - quads[:, 0], axis=1)
+    height = max(1., float(np.median(heights)))
+    motion = np.linalg.norm(np.ptp(centres, axis=0)) / height
+    scale = max(np.ptp(heights)/height, np.ptp(widths)/max(1., float(np.median(widths))))
+    return np.median(centres, axis=0), height, motion, scale
+
+
 def _keep_moving_signs(tracks):
-    """Subtitles stay in place. A line that travels with the scene is printed on something in it."""
     for t in tracks:
-        if t.action=="erase" and t.end-t.start >= 6:
-            a,b = (t.quad(t.start+round(share*(t.end-t.start))) for share in (0.2,0.8))
-            if np.linalg.norm(b.mean(0)-a.mean(0)) > min(dt._dimensions(a)):
+        if t.action == "erase" and t.end > t.start:
+            _, _, motion, scale = _line_geometry(t)
+            if motion > 0.6 or scale > 0.32:
                 t.action = "keep"
+
+
+def _caption_evidence(tracks, shape, fps, rows):
+    """Return reasons to hold back possible scene text. Never change manual actions."""
+    h, w = shape[:2]
+    fps = max(1., fps)
+    held = {}
+    candidates = []
+    for t in tracks:
+        centre, height, motion, scale = _line_geometry(t)
+        x, y = centre
+        duration = (t.end - t.start + 1) / fps
+        if motion > 0.6 or scale > 0.32:
+            held[id(t)] = "Chữ di chuyển hoặc đổi kích thước theo cảnh"
+        elif duration > 8:
+            held[id(t)] = "Cùng một nội dung trên 8 giây"
+        elif duration < 0.16:
+            held[id(t)] = "Chữ xuất hiện quá ngắn"
+        elif abs(x/w - 0.5) > 0.085:
+            held[id(t)] = "Chữ lệch giữa khung hình"
+        else:
+            key = "".join(c for c in t.text.casefold() if c.isalnum())
+            candidates.append((t, float(y), height, key))
+
+    # Require another sentence in the same place at a DIFFERENT time.
+    # Simultaneous lines, OCR spelling jitter and stationary signs are not evidence.
+    candidates.sort(key=lambda item: item[0].start)
+    confirmed = set()
+    for i, (t, y, height, key) in enumerate(candidates):
+        if any(abs(y - row*h) <= 0.3*height and 0.75 < height/(size*h) < 1.35
+               for row, size in rows):
+            confirmed.add(id(t))
+        for j in range(i + 1, len(candidates)):
+            other, cy, ch, text = candidates[j]
+            if other.start - t.end > 8*fps:
+                break
+            if other.start <= t.end or abs(cy-y) > 0.32*min(ch, height) or not 0.72 < ch/height < 1.4:
+                continue
+            if text == key or SequenceMatcher(None, key, text).ratio() >= 0.8:
+                continue
+            confirmed.update((id(t), id(other)))
+    for t, *_ in candidates:
+        if id(t) not in confirmed:
+            held[id(t)] = "Chưa thấy câu khác thay thế ở cùng vị trí"
+    return held
+
+
+def _guard_subtitles(tracks, shape, fps, rows):
+    pending = [t for t in tracks if t.action == "erase"]
+    held = _caption_evidence(pending, shape, fps, rows)
+    for t in pending:
+        if id(t) in held:
+            t.action = "keep"
+            t.review_reason = held[id(t)]
 
 
 def _keep_body_text(tracks, shape):
@@ -194,7 +262,7 @@ def mark_companions(tracks):
         t.companion = group.index(t) in companions
 
 
-def choose(tracks, shape, scope, protect_corner):
+def choose(tracks, shape, scope, protect_corner, *, fps=None, explain=False):
     """Rows of a finished scan that the automatic run would have processed."""
     picked,logos,rows = [],[],()
     total = max((t.end for t in tracks),default=0)+1
@@ -208,12 +276,21 @@ def choose(tracks, shape, scope, protect_corner):
         q = t.quad(t.start)
         return not _without_logos([(t.text,q)],logos) if logos else dt.logo_corner(q,shape)
 
+    # Only attached bilingual lines and split captions need neighbours.
+    # For plain per-box filtering, avoid comparing every pair of tracks.
+    grouped = scope == "chinese" or (scope == "subtitle" and bool(rows))
     for t in tracks:
-        group = [u for u in tracks if u.start<=t.start<=u.end]
+        group = [u for u in tracks if u.start<=t.start<=u.end] if grouped else [t]
         inside,_ = wanted([(u.text,u.quad(t.start)) for u in group],shape,scope,rows)
         if (group.index(t) in inside and t.action!="protect" and not dt.ambiguous_glyph(t.text)
                 and not (protect_corner and logo(t))):
             picked.append(t)
+    if scope == "subtitle" and fps:
+        held = _caption_evidence(picked, shape, fps, rows)
+        if explain:
+            for t in tracks:
+                t.review_reason = held.get(id(t), "")
+        picked = [t for t in picked if id(t) not in held]
     return picked
 
 
@@ -280,6 +357,10 @@ def locate_logos(readings, shape):
     return [tuple(float(v) for v in box) for box in found]
 
 
+# EN: First looks over the whole video to find channel logos and subtitle rows, which are
+# treated differently.
+# VI: Xem lướt toàn bộ video để tìm logo kênh và các hàng phụ đề, vì hai loại này được xử lý
+# khác nhau.
 def survey(source, stop, protect_corner, scope):
     """Channel names and subtitle rows of the whole video, whichever the choices call for."""
     if scope != "subtitle":
@@ -355,7 +436,7 @@ def _reader(protect_corner, stop, *, samples=None, scope="chinese", logos=None, 
         nonlocal secondary
         found = []
         engines = [primary,fine]
-        if index % 30 == 0:
+        if index % 30 == 0 and getattr(getattr(primary, "engine", None), "supports_dense", True):
             if secondary is None:
                 secondary = dt.read_ocr(832)
             engines.append(secondary)
@@ -367,6 +448,8 @@ def _reader(protect_corner, stop, *, samples=None, scope="chinese", logos=None, 
                 readings = _without_logos(readings,logos)
             elif corner:
                 readings = _split_logo(readings,names,frame.shape)
+            if scope == "subtitle":
+                readings = dt.join_caption_parts(readings, frame.shape)
             for i in sorted(wanted(readings,frame.shape,scope,rows)[0]):
                 text,q = readings[i]
                 if not cv2.isContourConvex(q):
@@ -440,7 +523,7 @@ def draft_path(destination):
     return path.with_name(f"{path.stem}-{uuid4().hex[:8]}.sakai.json")
 
 
-def review_segment(source,tracks,center,stop,progress,*,protect_corner=True,overlay=False):
+def review_segment(source,tracks,center,stop,progress,*,protect_corner=True,overlay=False,scope="chinese"):
     """Inspect every frame in a short window. Newly found text needs explicit review."""
     dt.check_stop(stop)
     _,fps,total = jobs.read_frame(source,0)
@@ -449,8 +532,13 @@ def review_segment(source,tracks,center,stop,progress,*,protect_corner=True,over
     reader = dt.read_ocr(1440)
 
     def detect(i,frame):
-        return [(text,q) for text,q in reader(frame) if dt.is_chinese(text)
-                and cv2.isContourConvex(q) and (not protect_corner or not dt.logo_corner(q,frame.shape))]
+        readings = reader(frame)
+        if scope == "subtitle":
+            readings = dt.join_caption_parts(readings, frame.shape)
+        picked, _ = wanted(readings, frame.shape, scope)
+        return [(text, q) for i, (text, q) in enumerate(readings) if i in picked
+                and not dt.ambiguous_glyph(text) and cv2.isContourConvex(q)
+                and (not protect_corner or not dt.logo_corner(q,frame.shape))]
 
     def report(n,found):
         progress(round(total*n/count),f"Đang rà khung {first+n} · {n}/{count} · {found} cụm")
@@ -626,7 +714,10 @@ def _style_tracks(tracks,shape,samples):
             t.outline = False
 
 
-def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_corner=True,overlay=False,stabilize=False,quality="compact",scope="chinese",careful=False,sharp=False):
+# EN: Finds, translates and replaces the text. If any translation is incomplete, no output
+# video is written.
+# VI: Tìm, dịch và thay chữ. Nếu bản dịch chưa đủ thì không ghi video kết quả.
+def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_corner=True,overlay=False,stabilize=False,quality="compact",scope="chinese",careful=False,sharp=False,audio_plan=None):
     """Translate before loading LaMa. An incomplete translation never replaces the destination."""
     dt.check_stop(stop)
     if Path(draft).exists() or Path(draft).resolve()==Path(destination).resolve():
@@ -634,7 +725,7 @@ def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_co
     if Path(source).resolve()==Path(destination).resolve():
         raise ValueError("Hãy chọn tệp khác video gốc.")
     mode = "overlay" if overlay else quality
-    first,_,total = jobs.read_frame(source,0)
+    first,fps,total = jobs.read_frame(source,0)
     result = [copy(t) for t in tracks]
     if not any(not t.shared for t in result):
         if overlay:
@@ -645,12 +736,15 @@ def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_co
             samples = {}
             logos,rows = survey(source,stop,protect_corner,scope)
             found = _scan(jobs.frames(cap,stop),_reader(protect_corner,stop,samples=samples,scope=scope,logos=logos,rows=rows),0,total,stop,update)
+            if scope == "subtitle":
+                found = dt.consolidate_captions(found, first.shape)
             detected = list(_new_tracks(found,0,result,stop))
             _flag_uncertain(detected)
-            if scope=="subtitle" and not rows:
-                _keep_moving_signs(detected)
+            if scope=="subtitle":
+                _guard_subtitles(detected, first.shape, fps, rows)
             _keep_body_text(detected,first.shape)
-            mark_companions(detected)
+            if scope == "chinese":
+                mark_companions(detected)
             _style_tracks(detected,first.shape,samples)
             result.extend(detected)
     selected = [t for t in result if t.action in ("erase","replace") and not t.companion and
@@ -678,11 +772,16 @@ def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_co
             raise ValueError(f"Còn {count} dòng chưa dịch được. Mở bản nháp để bổ sung trước khi xuất.")
     dt.check_stop(stop)
     jobs.export(source,destination,result,mode,stop,
-                lambda n,msg:progress((total+n)//2,msg),stabilize=stabilize,careful=careful,sharp=sharp)
+                lambda n,msg:progress((total+n)//2,msg),stabilize=stabilize,careful=careful,sharp=sharp,
+                **({"audio_plan":audio_plan} if audio_plan is not None else {}))
     return str(destination),str(draft),result
 
 
-def run(source, destination, tracks, stop, progress, *, protect_corner=True, batch_size=600, draft=None, quality="compact", scope="chinese", careful=False, sharp=False):
+# EN: Erases text in blocks of frames. A draft is saved after each block, so the detected text
+# is not lost when the job stops.
+# VI: Xóa chữ theo từng cụm khung hình. Bản nháp được lưu sau mỗi cụm để không mất kết quả tìm
+# chữ khi công việc bị dừng.
+def run(source, destination, tracks, stop, progress, *, protect_corner=True, batch_size=600, draft=None, quality="compact", scope="chinese", careful=False, sharp=False, stabilize=False,audio_plan=None):
     """Retain existing decisions and use translated geometry as erase-only anchors."""
     dt.check_stop(stop)
     path = Path(destination)
@@ -694,7 +793,7 @@ def run(source, destination, tracks, stop, progress, *, protect_corner=True, bat
         if anchor.action=="replace":
             anchor.action="erase"
     result = list(anchors)
-    opening,_,total = jobs.read_frame(source,0)
+    opening,fps,total = jobs.read_frame(source,0)
     shape = opening.shape
     furthest,notify = 0,progress
 
@@ -719,12 +818,15 @@ def run(source, destination, tracks, stop, progress, *, protect_corner=True, bat
                     progress(start+n//2, f"Đang quét {start+n}/{total} · {count} cụm trong đoạn")
 
                 detected = _scan(islice(stream,length),detect,start,length,stop,update)
+                if scope == "subtitle":
+                    detected = dt.consolidate_captions(detected, shape)
                 additions = list(_new_tracks(detected,start,existing,stop))
                 _flag_uncertain(additions)
-                if scope=="subtitle" and not rows:
-                    _keep_moving_signs(additions)
+                if scope=="subtitle":
+                    _guard_subtitles(additions, shape, fps, rows)
                 _keep_body_text(additions,shape)
-                mark_companions(additions)
+                if scope == "chinese":
+                    mark_companions(additions)
                 result.extend(additions)
                 dt.check_stop(stop)
                 jobs.save_draft(draft,source,result,mode=quality)
@@ -744,7 +846,8 @@ def run(source, destination, tracks, stop, progress, *, protect_corner=True, bat
 
     batches = groups()
     try:
-        jobs.export(source,path,[],quality,stop,report,batches=batches,careful=careful,sharp=sharp)
+        jobs.export(source,path,[],quality,stop,report,batches=batches,careful=careful,sharp=sharp,stabilize=stabilize,
+                    **({"audio_plan":audio_plan} if audio_plan is not None else {}))
     finally:
         batches.close()
     return str(path),str(draft),sorted(result,key=lambda t:t.start)

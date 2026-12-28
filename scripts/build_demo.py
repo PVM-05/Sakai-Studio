@@ -80,7 +80,7 @@ PROJECT_UPDATE_URLS = []"""
             return
 
         try:
-            # 获取所有待执行的任务
+            # Lấy mọi tác vụ đang chờ
             pending_tasks = self.task_list_component.get_pending_tasks()
             if not pending_tasks:
                 return
@@ -107,7 +107,7 @@ PROJECT_UPDATE_URLS = []"""
             return
 
         try:
-            # 获取所有待执行的任务
+            # Lấy mọi tác vụ đang chờ
             pending_tasks = self.task_list_component.get_pending_tasks()
             if not pending_tasks:
                 return
@@ -134,20 +134,20 @@ PROJECT_UPDATE_URLS = []"""
         patch_file('ui/home_interface.py', target_task_limit, replacement_task_limit)
 
         # Patch ui/home_interface.py - task completion increment
-        target_task_comp = """                            # 更新任务状态为已完成
+        target_task_comp = """                            # Cập nhật trạng thái tác vụ thành hoàn thành
                             task_obj = self.task_list_component.get_task(self.current_processing_task_index)
                             if process.exitcode == 0 and task_obj and task_obj.status == TaskStatus.PROCESSING:
                                 self.progress_signal.emit(100, True)
-                                # 任务完成, 更新输出路径为只读
+                                # Tác vụ hoàn thành, lưu đường dẫn kết quả
                                 task_obj.output_path = output_path
                                 self.task_status_signal.emit(self.current_processing_task_index, TaskStatus.COMPLETED)
                             else:
                                 self.task_status_signal.emit(self.current_processing_task_index, TaskStatus.FAILED)"""
-        replacement_task_comp = """                            # 更新任务状态为已完成
+        replacement_task_comp = """                            # Cập nhật trạng thái tác vụ thành hoàn thành
                             task_obj = self.task_list_component.get_task(self.current_processing_task_index)
                             if process.exitcode == 0 and task_obj and task_obj.status == TaskStatus.PROCESSING:
                                 self.progress_signal.emit(100, True)
-                                # 任务完成, 更新输出路径为只读
+                                # Tác vụ hoàn thành, lưu đường dẫn kết quả
                                 task_obj.output_path = output_path
                                 self.task_status_signal.emit(self.current_processing_task_index, TaskStatus.COMPLETED)
                                 # Increment usage count for trial limit

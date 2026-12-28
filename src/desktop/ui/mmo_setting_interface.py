@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+# EN: Settings for batch production: subtitle style, voice presets and video effects.
+# VI: Cấu hình sản xuất hàng loạt: kiểu phụ đề, mẫu giọng và hiệu ứng video.
 """
 Cấu hình sản xuất video tự động và lồng tiếng trí tuệ nhân tạo OmniVoice trên GPU.
 Tuân thủ nghiêm ngặt quy tắc thiết kế giao diện tiếng Việt chuẩn mực, tự động xuống dòng và không dùng từ tiếng Anh trong ngoặc đơn.

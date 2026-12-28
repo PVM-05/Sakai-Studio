@@ -1,3 +1,7 @@
+# EN: Video input and output for the command-line engine: probing files, reading frames ahead
+# and writing files safely.
+# VI: Đọc và ghi video cho bộ xử lý dòng lệnh: xem thông tin tệp, đọc trước khung hình và ghi
+# tệp an toàn.
 """Video I/O, ffprobe helpers, capture wrappers, and atomic file ops.
 
 Extracted from processor.py as part of RFP-L-1. Holds every helper that

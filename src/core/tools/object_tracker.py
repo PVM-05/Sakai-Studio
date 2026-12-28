@@ -1,3 +1,7 @@
+# EN: Tracks moving objects such as logos and scrolling subtitles, and reports when the track
+# needs a manual check.
+# VI: Bám theo vật chuyển động như logo và phụ đề cuộn, đồng thời báo khi quỹ đạo cần người
+# dùng kiểm tra.
 import cv2
 import math
 import numpy as np

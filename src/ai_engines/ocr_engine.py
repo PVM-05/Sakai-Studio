@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+# EN: Extracts subtitles from a video as timed lines of text.
+# VI: Trích xuất phụ đề từ video thành các câu có mốc thời gian.
 """
 Unified Video OCR Engine cho Sakai Studio.
 
@@ -90,6 +92,8 @@ def apply_typo_map(text: str) -> str:
     return text.strip()
 
 
+# EN: Shared by the extraction page and the automatic page.
+# VI: Dùng chung cho trang Trích xuất và trang Tự động.
 class VideoOcrEngine:
     """
     Unified OCR Engine dùng chung cho tất cả các tab UI.
@@ -183,6 +187,7 @@ class VideoOcrEngine:
             height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 720)
 
             # Normalize sub_areas (giữ toàn bộ các vùng chọn)
+            self._automatic_band = not sub_areas
             areas_list = self._normalize_sub_areas_list(sub_areas, width, height)
             ymin, ymax, xmin, xmax = areas_list[0]
 
@@ -314,7 +319,7 @@ class VideoOcrEngine:
             "ru": "ru",
             "es": "es",
         }
-        return lang_map.get(raw, "ch")
+        return lang_map.get(raw, raw if raw in ("pt", "id", "ar", "th") else "ch")
 
     def _load_ocr_engine(self):
         """Load OCR engine dựa trên cấu hình (RapidOCR, PaddleX hoặc PaddleOCR)."""
@@ -339,15 +344,11 @@ class VideoOcrEngine:
         elif mode_val not in (SubtitleDetectMode.RAPID_OCR.value, SubtitleDetectMode.NONE.value):
             # PaddleX (PP-OCRv5 Mobile hoặc Server)
             from src.ai_engines.paddle_compat import build_paddleocr
-            from src.core.tools.model_config import ModelConfig
-            model_config = ModelConfig()
+            from src.ai_engines.removal_ocr import paddle_options
             try:
-                paddle_engine = build_paddleocr(
-                    lang=paddle_lang,
-                    device="gpu" if config.hardwareAcceleration.value else "cpu",
-                    text_detection_model_dir=model_config.DET_MODEL_DIR,
-                    text_recognition_model_dir=model_config.REC_MODEL_DIR,
-                )
+                options = paddle_options(SubtitleDetectMode(mode_val), "de" if paddle_lang == "german" else paddle_lang,
+                                         config.hardwareAcceleration.value)
+                paddle_engine = build_paddleocr(**options)
                 logger.info(f"Main OCR khởi tạo với PaddleX (ngôn ngữ: {paddle_lang})")
                 return paddle_engine
             except Exception as e:
@@ -360,7 +361,7 @@ class VideoOcrEngine:
             logger.warning("RapidOCR không khả dụng. OCR sẽ bị bỏ qua.")
             return None
         from src.ai_engines.text_reader import TextReader
-        return TextReader()
+        return TextReader(language=paddle_lang)
 
     def _get_sample_step(self, fps: float) -> int:
         """Tính bước nhảy mẫu theo chế độ OCR."""
@@ -420,11 +421,15 @@ class VideoOcrEngine:
                 detected_text = apply_typo_map(detected_text)
 
             # Clustering logic with SequenceMatcher
-            max_end = min(total_frames, current_frame + sample_step) if total_frames > 0 else (current_frame + sample_step)
+            # The counter is one-based for progress. SRT starts are zero-based and ends exclusive.
+            frame_index = current_frame - 1
+            max_end = frame_index + sample_step
+            if total_frames > 0:
+                max_end = min(total_frames, max_end)
             if detected_text:
                 if not active_text:
                     active_text = detected_text
-                    start_frame = current_frame
+                    start_frame = frame_index
                     end_frame = max_end
                 elif self._text_similarity(active_text, detected_text) >= self.similarity_threshold:
                     end_frame = max_end
@@ -439,7 +444,7 @@ class VideoOcrEngine:
                         "source": "ocr"
                     })
                     active_text = detected_text
-                    start_frame = current_frame
+                    start_frame = frame_index
                     end_frame = max_end
             else:
                 if active_text:
@@ -462,6 +467,22 @@ class VideoOcrEngine:
 
         return items
 
+    def _caption_text(self, lines, boxes, width):
+        # Explicit regions may intentionally contain a corner title.
+        if getattr(self, "_automatic_band", False) and len(lines) > 1 and len(lines) == len(boxes):
+            bounds = []
+            for box in boxes:
+                points = np.asarray(box)
+                if points.shape != (4, 2):
+                    return " ".join(lines).strip()
+                bounds.append((points[:,0].min()/width, points[:,0].max()/width))
+            central = [(a,b) for a,b in bounds if a < .5 < b and b-a >= .2]
+            if central:
+                left, right = max(central, key=lambda pair:pair[1]-pair[0])
+                lines = [s for s,(a,b) in zip(lines,bounds)
+                         if not ((a+b < .3 and b < left-.035) or (a+b > 1.7 and a > right+.035))]
+        return " ".join(lines).strip()
+
     def _ocr_single_frame(self, ocr, crop: np.ndarray) -> str:
         """OCR trên một crop image duy nhất."""
         if ocr is None or crop.size == 0:
@@ -482,10 +503,15 @@ class VideoOcrEngine:
             except Exception:
                 conf_thresh = 0.5
 
+            boxes = []
             if mode_val != SubtitleDetectMode.RAPID_OCR.value and (hasattr(ocr, "predict") or hasattr(ocr, "ocr")):
                 from src.ai_engines.paddle_compat import extract_paddle_text
                 entries = extract_paddle_text(ocr, crop, threshold=conf_thresh)
-                lines = [txt.strip() for _, txt, _ in entries if txt and str(txt).strip()]
+                lines = []
+                for box, txt, _ in entries:
+                    if txt and str(txt).strip():
+                        lines.append(txt.strip())
+                        boxes.append(box)
             else:
                 res = ocr(crop)
                 lines = []
@@ -503,6 +529,9 @@ class VideoOcrEngine:
                                 except (TypeError, ValueError):
                                     pass
                             lines.append(str(txt).strip())
+                            coords = getattr(res, "boxes", None)
+                            if coords is not None and idx < len(coords):
+                                boxes.append(coords[idx])
                     elif isinstance(res, (list, tuple)) and len(res) > 0 and res[0]:
                         for item in res[0]:
                             if item and len(item) > 1 and item[1]:
@@ -513,8 +542,9 @@ class VideoOcrEngine:
                                     except (TypeError, ValueError):
                                         pass
                                 lines.append(str(item[1]).strip())
+                                boxes.append(item[0])
                             
-            return " ".join(lines).strip()
+            return self._caption_text(lines, boxes, crop.shape[1])
         except Exception as e:
             from src.ai_engines.text_reader import TextReader, out_of_memory
             if out_of_memory(e) and not isinstance(ocr, TextReader):

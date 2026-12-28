@@ -104,3 +104,24 @@ def test_backdrop_filter_never_borrows_outside_overlapping_quads():
     out = stabilize_backdrop(bg,cur,bg,[track],1)
     assert out[40,36,0] == out[40,114,0] == 110
     assert out[40,68,0] < 110
+
+
+def test_painted_window_only_modifies_common_hole_and_respects_cuts():
+    from src.core.tools.temporal_stability import stabilize_repair
+    frame = np.full((100, 180, 3), 110, np.uint8)
+    mask = np.zeros(frame.shape[:2], np.uint8)
+    mask[30:72, 40:120] = 255
+    mask[50:55, 75:84] = 0
+    prev = mask.copy()
+    prev[:, :50] = 0
+    cur = frame.copy()
+    cur[mask > 0] = 122
+    out = stabilize_repair((frame, prev), (cur, mask), (frame, mask))
+    assert out[43, 70, 0] == 116 and out[43, 45, 0] == 122
+    assert np.array_equal(cur[mask == 0], out[mask == 0])
+    assert cur[43, 70, 0] == 122
+    cut = frame + 60
+    assert np.array_equal(stabilize_repair((cut, mask), (cur, mask), (cut, mask)), cur)
+    assert np.array_equal(stabilize_repair((frame, mask), (cur, mask), (cut, mask)), cur)
+    cur[42:59, 68:71] = 90
+    assert stabilize_repair((frame, mask), (cur, mask), (frame, mask))[48, 69, 0] == 90

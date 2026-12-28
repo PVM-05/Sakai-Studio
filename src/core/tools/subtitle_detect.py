@@ -1,3 +1,5 @@
+# EN: Finds where and when text appears in a video.
+# VI: Tìm vị trí và thời điểm chữ xuất hiện trong video.
 import importlib.util
 import sys
 import logging
@@ -52,6 +54,17 @@ def overlaps_selected_region(box, roi, min_ratio=0.15):
     return center_inside or (overlap_ratio >= min_ratio)
 
 
+class _RecognizedPolygons:
+    """Use recognition scores and script filtering only when requested."""
+
+    def __init__(self):
+        from src.core.dynamic_text import read_ocr
+        self.read = read_ocr()
+
+    def predict(self, frame):
+        return [{"dt_polys": quad.tolist()} for _, quad in self.read(frame)]
+
+
 class _RapidPolygons:
     """Dùng RapidOCR với cùng kiểu kết quả của PaddleX khi máy không có PaddleOCR."""
 
@@ -64,12 +77,18 @@ class _RapidPolygons:
         return [{"dt_polys": line[0]} for line in lines or []]
 
 
+# EN: Produces a map from frame number to text boxes, then groups neighbouring frames that
+# share the same text.
+# VI: Tạo bảng ánh xạ từ số khung hình đến các hộp chữ, rồi gộp các khung liền nhau có cùng
+# dòng chữ.
 class SubtitleDetect:
     """
-    文本框检测类，用于检测视频帧中是否存在文本框
+    EN: Detects text boxes in video frames.
+    VI: Tìm các hộp chữ trong khung hình video.
     """
 
-    # 采样间隔，根据视频帧率在 _init_sample_step 中自适应设置
+    # EN: Frames between two OCR readings, set from the frame rate in _init_sample_step
+    # VI: Khoảng cách giữa hai lần OCR, tính theo tốc độ khung hình trong _init_sample_step
     SAMPLE_STEP = 3
 
     def __init__(self, video_path, sub_areas=None):
@@ -109,6 +128,9 @@ class SubtitleDetect:
         mode = config.subtitleDetectMode.value
         mode_val = mode.value if hasattr(mode, 'value') else str(mode)
         
+        if mode_val != SubtitleDetectMode.NONE.value and (
+                config.ocrLanguage.value != "auto" or config.ocrFilter.value != "balanced"):
+            return _RecognizedPolygons()
         if mode_val == SubtitleDetectMode.RAPID_OCR.value:
             return _RapidPolygons()
         elif importlib.util.find_spec("paddleocr") is None:
@@ -200,6 +222,9 @@ class SubtitleDetect:
                     if pts.ndim == 2 and pts.shape[0] >= 3:
                         polygons.append(pts)
         except Exception as e:
+            if config.ocrLanguage.value != "auto" or config.ocrFilter.value != "balanced":
+                # Never bypass an explicit language or confidence filter on a failed scan.
+                raise
             err_lower = str(e).lower()
             if isinstance(e, MemoryError) or "unable to allocate" in err_lower or "out of memory" in err_lower:
                 self._release_ocr_memory()
@@ -398,6 +423,9 @@ class SubtitleDetect:
         try:
             coordinate_list = self._get_coordinates_from_paddle(cropped_img)
         except Exception as e:
+            if config.ocrLanguage.value != "auto" or config.ocrFilter.value != "balanced":
+                # Never bypass an explicit language or confidence filter on a failed scan.
+                raise
             err_lower = str(e).lower()
             if isinstance(e, MemoryError) or "unable to allocate" in err_lower or "out of memory" in err_lower:
                 self._release_ocr_memory()
@@ -645,7 +673,10 @@ class SubtitleDetect:
         frame_count = video_cap.get(cv2.CAP_PROP_FRAME_COUNT)
         tbar = tqdm(total=int(frame_count), unit='frame', position=0, file=sys.__stdout__, desc='Subtitle Finding')
         current_frame_no = 0
-        # 阶段1：采样检测，仅对每隔 sample_step 帧执行 OCR, kết hợp bộ đệm vòng chốt biên chính xác
+        # EN: Stage 1: OCR every sample_step frames, with a ring buffer to find the exact
+        # boundaries
+        # VI: Giai đoạn 1: chỉ OCR cách mỗi sample_step khung, kết hợp bộ đệm vòng để chốt
+        # biên chính xác
         sampled_results = {}  # frame_no -> temp_list
         ocr_calls = 0
         last_reported_pct = -1
@@ -753,16 +784,15 @@ class SubtitleDetect:
             sub_remover.append_output(tr['Main']['ProcessingStartFindingSubtitles'])
         while video_cap.isOpened():
             ret, frame = video_cap.read()
-            # 如果读取视频帧失败（视频读到最后一帧）
             if not ret:
                 break
-            # 读取视频帧成功
             current_frame_no += 1
             ab_sections = getattr(sub_remover, 'ab_sections', None) if sub_remover is not None else None
             if not is_frame_number_in_ab_sections(current_frame_no - 1, ab_sections):
                 tbar.update(1)
                 continue
-            # 仅对采样帧执行 OCR 推理
+            # EN: Run OCR on sampled frames only
+            # VI: Chỉ chạy OCR trên các khung được lấy mẫu
             if (current_frame_no - 1) % self.SAMPLE_STEP == 0 or self.SAMPLE_STEP <= 1:
                 cur_roi = self._extract_dedup_roi(frame)
                 ref_roi = pending_batch[-1][2] if pending_batch else last_dedup_roi
@@ -850,31 +880,23 @@ class SubtitleDetect:
 
     @staticmethod
     def split_range_by_scene(intervals, points):
-        # 确保离散值列表是有序的
         points.sort()
-        # 用于存储结果区间的列表
         result_intervals = []
-        # 遍历区间
         for start, end in intervals:
-            # 在当前区间内的点
             current_points = [p for p in points if start <= p <= end]
 
-            # 遍历当前区间内的离散点
             for p in current_points:
-                # 如果当前离散点不是区间的起始点，添加从区间开始到离散点前一个数字的区间
                 if start < p:
                     result_intervals.append((start, p - 1))
-                # 更新区间开始为当前离散点
                 start = p
-            # 添加从最后一个离散点或区间开始到区间结束的区间
             result_intervals.append((start, end))
-        # 输出结果
         return result_intervals
 
     @staticmethod
     def get_scene_div_frame_no(v_path):
         """
-        获取发生场景切换的帧号
+        EN: Return the frames where the scene changes.
+        VI: Trả về các khung hình có chuyển cảnh.
         """
         scene_div_frame_no_list = []
         scene_list = scene_detect(v_path, ContentDetector())
@@ -1137,7 +1159,8 @@ class SubtitleDetect:
     @staticmethod
     def find_continuous_ranges(subtitle_frame_no_box_dict):
         """
-        获取字幕出现的起始帧号与结束帧号
+        EN: Return the first and last frame of each subtitle section.
+        VI: Trả về khung đầu và khung cuối của từng đoạn có phụ đề.
         """
         if not subtitle_frame_no_box_dict:
             return []
@@ -1145,16 +1168,15 @@ class SubtitleDetect:
         if not numbers:
             return []
         ranges = []
-        start = numbers[0]  # 初始区间开始值
+        start = numbers[0]
 
         for i in range(1, len(numbers)):
-            # 如果当前数字与前一个数字间隔超过1，
-            # 则上一个区间结束，记录当前区间的开始与结束
+            # EN: A gap larger than 1 ends the current section
+            # VI: Khoảng cách lớn hơn 1 thì kết thúc đoạn hiện tại
             if numbers[i] - numbers[i - 1] != 1:
-                end = numbers[i - 1]  # 则该数字是当前连续区间的终点
+                end = numbers[i - 1]
                 ranges.append((start, end))
-                start = numbers[i]  # 开始下一个连续区间
-        # 添加最后一个区间
+                start = numbers[i]
         ranges.append((start, numbers[-1]))
         return ranges
 
@@ -1179,41 +1201,43 @@ class SubtitleDetect:
         if not numbers:
             return []
         ranges = []
-        start = numbers[0]  # 初始区间开始值
+        start = numbers[0]
         for i in range(1, len(numbers)):
-            # 如果当前帧号与前一个帧号间隔超过1，
-            # 则上一个区间结束，记录当前区间的开始与结束
+            # EN: A gap larger than 1 ends the current section
+            # VI: Khoảng cách lớn hơn 1 thì kết thúc đoạn hiện tại
             if numbers[i] - numbers[i - 1] != 1:
-                end = numbers[i - 1]  # 则该数字是当前连续区间的终点
+                end = numbers[i - 1]
                 ranges.append((start, end))
-                start = numbers[i]  # 开始下一个连续区间
-            # 如果当前帧号与前一个帧号间隔为1，且当前帧号对应的坐标点与上一帧号对应的坐标点不一致
-            # 记录当前区间的开始与结束
+                start = numbers[i]
+            # EN: The frames are adjacent but the text boxes differ, so a new section starts
+            # VI: Khung liền nhau nhưng hộp chữ khác nhau thì bắt đầu đoạn mới
             if numbers[i] - numbers[i - 1] == 1:
                 if not SubtitleDetect._regions_equal(
                     subtitle_frame_no_box_dict[numbers[i]],
                     subtitle_frame_no_box_dict[numbers[i - 1]],
                 ):
-                    end = numbers[i - 1]  # 则该数字是当前连续区间的终点
+                    end = numbers[i - 1]
                     ranges.append((start, end))
-                    start = numbers[i]  # 开始下一个连续区间
-        # 添加最后一个区间
+                    start = numbers[i]
         ranges.append((start, numbers[-1]))
         return ranges
 
     @staticmethod
     def filter_and_merge_intervals(intervals, target_length):
         """
-        合并传入的字幕起始区间，确保区间大小最低为STTN_REFERENCE_LENGTH
-        复杂度 O(n log n)
+        EN: Merge short sections so each has at least STTN_REFERENCE_LENGTH frames.
+        Complexity: O(n log n).
+        VI: Gộp các đoạn ngắn để mỗi đoạn có ít nhất STTN_REFERENCE_LENGTH khung. Độ phức tạp:
+        O(n log n).
         """
         if not intervals:
             return []
         intervals = sorted(intervals, key=lambda x: x[0])
-        # 一次遍历：扩展单点区间，利用排序后的相邻关系 O(n)
+        # EN: First pass: extend sections of a single frame, O(n)
+        # VI: Lượt 1: mở rộng các đoạn chỉ có một khung, O(n)
         expanded = []
         for i, (start, end) in enumerate(intervals):
-            if start == end:  # 单点区间
+            if start == end:
                 prev_end = expanded[-1][1] if expanded else float('-inf')
                 next_start = intervals[i + 1][0] if i + 1 < len(intervals) else float('inf')
                 half = (target_length - 1) // 2
@@ -1224,7 +1248,8 @@ class SubtitleDetect:
                 expanded.append((new_start, new_end))
             else:
                 expanded.append((start, end))
-        # 一次遍历：合并重叠或相邻的短区间 O(n)
+        # EN: Second pass: merge short sections that touch or overlap, O(n)
+        # VI: Lượt 2: gộp các đoạn ngắn chạm hoặc chồng nhau, O(n)
         merged = [expanded[0]]
         for start, end in expanded[1:]:
             last_start, last_end = merged[-1]

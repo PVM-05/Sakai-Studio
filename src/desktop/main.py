@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
+# EN: Entry point of the desktop application. It builds the main window, the toolbar and all
+# pages, and passes files from one tool to the next.
+# VI: Điểm khởi đầu của ứng dụng máy tính. Tệp này dựng cửa sổ chính, thanh công cụ, các trang
+# và chuyển tệp từ công cụ này sang công cụ khác.
 """
-@Author  : Fang Yao（原作者） / 改写：Jason Eric
-@Time    : 2023/4/1 6:07 下午（原始时间）
-@FileName: gui.py
-@desc: 字幕去除器图形化界面（由 PySimpleGUI 改写为 PySide6）
+EN: Main window of the application.
+VI: Cửa sổ chính của ứng dụng.
 """
 import sys
 import os
@@ -18,18 +20,16 @@ if sys.platform.startswith('win'):
 import warnings
 warnings.filterwarnings('ignore', category=UserWarning, module='.*onnxruntime.*')
 warnings.filterwarnings('ignore', message='.*Unsupported Windows version.*')
-import configparser
 import cv2
 os.environ['OPENCV_FFMPEG_CAPTURE_OPTIONS'] = 'hwaccel;auto'
 import multiprocessing
-from PySide6.QtCore import Qt, QTranslator
+from PySide6.QtCore import Qt
 from PySide6 import QtCore, QtWidgets, QtGui
-from PySide6.QtWidgets import QApplication, QFrame, QStackedWidget, QHBoxLayout, QLabel
-from qfluentwidgets import (FluentWindow, PushButton, Slider, ProgressBar, PlainTextEdit,
-                          setTheme, Theme, FluentIcon, CardWidget, SettingCardGroup,
-                          ComboBoxSettingCard, SwitchSettingCard, setThemeColor, OptionsConfigItem,
-                          OptionsValidator, SubtitleLabel, HollowHandleStyle, qconfig, ConfigItem, QConfig,
-                          NavigationWidget, NavigationItemPosition, isDarkTheme, InfoBar)
+from PySide6.QtWidgets import QApplication
+from qfluentwidgets import (Action, CheckableMenu, FluentIcon, FluentTitleBar, InfoBar,
+                            MenuIndicatorType, RoundMenu, Theme, TransparentDropDownPushButton, TransparentToolButton,
+                            TransparentTogglePushButton, qconfig, setCustomStyleSheet, setTheme, setThemeColor)
+from qfluentwidgets.window.fluent_window import FluentWindowBase
 
 from src.core.config import config, tr, PROJECT_ROOT, VERSION
 from src.core.tools.theme_listener import SystemThemeListener
@@ -37,31 +37,42 @@ from src.core.tools.process_manager import ProcessManager
 from src.desktop.ui.auto_pipeline_interface import AutoPipelineInterface
 from src.desktop.ui.advanced_setting_interface import AdvancedSettingInterface
 from src.desktop.ui.tools_interface import TOOLS, ToolsInterface
-from src.desktop.ui.component.design import ACCENT, install_vietnamese
-from src.desktop.ui.home_interface import HomeInterface
-from src.desktop.ui.extractor_interface import ExtractorInterface
-from src.desktop.ui.ytdlp_interface import YtdlpInterface
+from src.desktop.ui.component.command_palette import CommandPalette
+from src.desktop.ui.component.quick import QuickSurface
+from src.desktop.ui.component.design import ACCENT, CHROME, DIVIDER, WORKSPACE, install_vietnamese
 from src.desktop.ui.mmo_setting_interface import MMOSettingInterface
-from src.desktop.ui.translation_interface import TranslationInterface
 from src.desktop.ui.omnivoice_interface import OmniVoiceInterface
 
 
-class SubtitleExtractorGUI(FluentWindow): 
+# EN: The main window. It holds one instance of each page, so switching pages keeps the user's
+# work.
+# VI: Cửa sổ chính. Mỗi trang chỉ có một đối tượng được giữ lại, nên chuyển trang không mất dữ
+# liệu đang làm.
+class SubtitleExtractorGUI(FluentWindowBase):
     def __init__(self):
         install_vietnamese()  # Trước khi tạo thành phần để chữ có sẵn cũng là tiếng Việt
         super().__init__()
-        # Bật hiệu ứng Mica (nếu Windows hỗ trợ) để tăng độ thẩm mỹ theo taste-skill
-        self.setMicaEffectEnabled(True)
-        setTheme(Theme.AUTO)
-        setThemeColor(ACCENT, save=True)
+        self.setTitleBar(FluentTitleBar(self))
+        self.hBoxLayout.setContentsMargins(0, self.titleBar.height(), 0, 0)
+        self.hBoxLayout.addWidget(self.stackedWidget)
+        self.titleBar.hBoxLayout.setContentsMargins(14, 0, 0, 0)
+        self.setMicaEffectEnabled(False)
+        setTheme(qconfig.themeMode.value)
+        setThemeColor(ACCENT)
+        self.setCustomBackgroundColor(*CHROME)
+        self.stackedWidget.setObjectName("studioWorkspace")
+        stack_rules = (f"#studioWorkspace {{ background: {fill}; border-top: 1px solid {line}; }}"
+                       for fill, line in zip(WORKSPACE, DIVIDER))
+        setCustomStyleSheet(self.stackedWidget, *stack_rules)
 
         # Khởi tạo hệ thống theme listener để đồng bộ nếu cần
         self.themeListener = SystemThemeListener(self)
         self.themeListener.start()
  
-        # 设置窗口图标
         self.setWindowIcon(QtGui.QIcon(os.path.join(PROJECT_ROOT, "design", "vsr.ico")))
         self.setWindowTitle("Sakai Studio v" + VERSION)
+        self.titleBar.titleLabel.setText("Sakai Studio")
+        self.titleBar.titleLabel.setToolTip(self.windowTitle())
         
         # Đặt kích thước tối thiểu an toàn hợp lệ
         self.setMinimumSize(960, 600)
@@ -71,13 +82,101 @@ class SubtitleExtractorGUI(FluentWindow):
             self.titleBar.raise_()
             self.titleBar.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents, False)
 
-        # 创建界面布局
         self._create_layout()
+        self._add_settings_menu()
         self._connectSignalToSlot()
         self._lazy_check_update()
         
         # Tự động mở toàn màn hình
         self.showMaximized()
+
+    def _add_settings_menu(self):
+        button = TransparentDropDownPushButton("Cài đặt", self.titleBar)
+        menu = RoundMenu(parent=button)
+        self.advanced_settings_action = Action(FluentIcon.SETTING, tr['Setting']['AdvancedSetting'], menu)
+        self.advanced_settings_action.triggered.connect(lambda: self.switchTo(self.advancedSettingInterface))
+        menu.addAction(self.advanced_settings_action)
+        mmo_action = Action(FluentIcon.MARKET, "Cấu hình MMO", menu)
+        mmo_action.triggered.connect(lambda: self.switchTo(self.mmoSettingInterface))
+        menu.addAction(mmo_action)
+        menu.addSeparator()
+        appearance = CheckableMenu("Giao diện", menu, MenuIndicatorType.RADIO)
+        group = QtGui.QActionGroup(appearance)
+        self.theme_actions = {}
+        for mode, text in ((Theme.DARK, "Tối"), (Theme.LIGHT, "Sáng"), (Theme.AUTO, "Theo hệ thống")):
+            action = Action(text, appearance, checkable=True)
+            group.addAction(action)
+            action.triggered.connect(lambda checked=False, mode=mode: setTheme(mode, save=True))
+            appearance.addAction(action)
+            self.theme_actions[mode] = action
+        self._sync_appearance(qconfig.themeMode.value)
+        qconfig.themeChanged.connect(self._sync_appearance)
+        menu.addMenu(appearance)
+        button.setMenu(menu)
+        layout = self.titleBar.hBoxLayout
+        self.command_button = TransparentToolButton(FluentIcon.SEARCH, self.titleBar)
+        self.command_button.setAccessibleName("Tìm lệnh")
+        self.command_button.setToolTip("Tìm lệnh (Ctrl+K)")
+        self.command_button.setFixedSize(30, 30)
+        self.command_button.clicked.connect(self._open_commands)
+        shortcut = QtGui.QShortcut(QtGui.QKeySequence("Ctrl+K"), self)
+        shortcut.activated.connect(self._open_commands)
+        layout.insertWidget(layout.count() - 1, self.command_button, 0, Qt.AlignVCenter)
+        layout.insertWidget(layout.count() - 1, button, 0, Qt.AlignVCenter)
+
+    def _open_commands(self):
+        commands = []
+        def add(button, label=None, tags=""):
+            if button.isEnabled() and button.isVisible():
+                commands.append((label or button.text(), tags, button.click))
+
+        home, sub = self.homeInterface, self.translationInterface
+        auto, voice = self.autoPipelineInterface, self.omnivoiceInterface
+        for player in self._players():
+            if player.video_slider.isEnabled() and player.transport.isVisible() and player.transport.scene.property("canSeek"):
+                commands.append(("Đi đến khung hình    Ctrl+G", "tua frame", player.go_to_frame))
+        add(home.file_button, "Thêm video hoặc ảnh    Ctrl+O", "nhap tep")
+        add(home.btn_preview_focus, home.btn_preview_focus.toolTip(), "toan man hinh")
+        add(home.timeline.zoom_in, "Phóng to timeline", "thuoc thoi gian")
+        add(home.timeline.zoom_fit, "Hiện toàn bộ clip", "timeline")
+        if home.isVisible():
+            self._sync_source_actions()
+            for action in (self.send_extract, self.send_auto):
+                if action.isEnabled():
+                    commands.append((action.text(), "nguon", action.click))
+        add(self.extractorInterface.btn_open, "Chọn video để trích phụ đề    Ctrl+O")
+        add(self.extractorInterface.btn_jump_translate, "Dịch SRT vừa trích xuất")
+        add(self.ytdlpInterface.paste_btn, "Dán liên kết video", "url")
+        add(sub.file_button, "Mở phụ đề    Ctrl+O", "srt ass vtt")
+        add(sub.restore_draft)
+        add(sub.review_btn, "Câu cần xem lại tiếp theo    F4")
+        add(sub.export_srt_button, "Lưu bản dịch    Ctrl+S", "xuat srt")
+        if sub.isVisible() and sub.subtitle_blocks:
+            commands.append(("Tìm trong phụ đề    Ctrl+F", "cau dich", sub._focus_search))
+            if sub.send_to_tts_button.isEnabled():
+                commands.append(("Chuyển bản dịch sang lồng tiếng", "giong doc", sub.send_to_tts_button.click))
+        add(voice.btn_load_srt, "Nạp phụ đề lồng tiếng    Ctrl+O")
+        add(voice.btn_load_video, "Chọn video nguồn lồng tiếng")
+        add(auto.btn_select_video, "Chọn video xử lý tự động    Ctrl+O")
+        add(auto.btn_view_queue, "Xem hàng đợi tự động")
+        add(auto.btn_side)
+        if self.back_shortcut.isEnabled():
+            commands.append(("Quay lại công cụ trước    Alt+←", "", self._return_to_workspace))
+        for index, (key, (label, name, callback)) in enumerate(self.workspace_routes.items(), 1):
+            if self.workspace_bar.scene.property("activeRoute") != key:
+                commands.append((f"{name}    Ctrl+{index}", label, callback))
+        for name, page in (("Cài đặt nâng cao", self.advancedSettingInterface),
+                           ("Cấu hình MMO", self.mmoSettingInterface)):
+            if not page.isVisible():
+                commands.append((name, "thiet lap", lambda target=page: self.switchTo(target)))
+        for mode, action in self.theme_actions.items():
+            if not action.isChecked():
+                commands.append(("Giao diện " + action.text().lower(), "theme", action.trigger))
+        self.command_palette = CommandPalette(self, commands)
+        self.command_palette.open()
+
+    def _sync_appearance(self, mode):
+        self.theme_actions[mode].setChecked(True)
 
     def _lazy_check_update(self):
         """Trì hoãn kiểm tra cập nhật phiên bản mới."""
@@ -109,14 +208,8 @@ class SubtitleExtractorGUI(FluentWindow):
                 if os.path.exists(fallback):
                     tr.read(fallback, encoding='utf-8-sig')
             
-            # 2. Cập nhật tiêu đề cửa sổ chính
-            self.setWindowTitle("Sakai Studio v" + VERSION)
-            
-            # 3. Cập nhật tiêu đề các tab phụ trong Navigation Bar
-            try:
-                self.navigationInterface.widget(self.advancedSettingInterface.objectName()).setText(tr['Setting']['AdvancedSetting'])
-            except Exception as e:
-                print("Lỗi đổi nhãn Navigation:", e)
+            # Cập nhật tên hành động trong menu cài đặt.
+            self.advanced_settings_action.setText(tr['Setting']['AdvancedSetting'])
             
             # 4. Gọi cập nhật giao diện nóng cho toàn bộ các thẻ thành phần
             for sub_view in [
@@ -182,65 +275,178 @@ class SubtitleExtractorGUI(FluentWindow):
         self.mmoSettingInterface = MMOSettingInterface(self)
         self.mmoSettingInterface.setObjectName("MMOSettingInterface")
         
-        # Thanh bên hiện tên từng mục khi cửa sổ đủ rộng và thu về biểu tượng khi hẹp.
-        # Mỗi công cụ là một mục riêng để mở được bằng một lần bấm.
-        nav = self.navigationInterface
-        nav.setReturnButtonVisible(False)
-        nav.setExpandWidth(212)
-        nav.setMinimumExpandWidth(1160)
-        nav.setAcrylicEnabled(False)
-        self.addSubInterface(self.autoPipelineInterface, FluentIcon.HOME, "Tự động")
-        # Fluent Widgets trước bản 1.10 chưa có tiêu đề nhóm, khi đó dùng đường kẻ để ứng dụng vẫn mở được.
-        header = getattr(nav, "addItemHeader", lambda text: nav.addSeparator())
-        header("Công cụ")
-        for index, (key, name, icon) in enumerate(TOOLS):
-            nav.addItem(key, icon, name, onClick=lambda _=False, i=index: self.open_tool(i), tooltip=name)
-        self.toolsInterface.setProperty("isStackedTransparent", False)
-        self.stackedWidget.addWidget(self.toolsInterface)
+        for page in (self.toolsInterface, self.omnivoiceInterface, self.autoPipelineInterface,
+                     self.mmoSettingInterface, self.advancedSettingInterface):
+            self.stackedWidget.addWidget(page)
+        self._add_workspace_toolbar()
+        self._connect_workspace_actions()
         self.toolsInterface.toolChanged.connect(self._sync_navigation)
-        header("Giọng nói")
-        self.addSubInterface(self.omnivoiceInterface, FluentIcon.MICROPHONE, "Lồng tiếng")
-        self.addSubInterface(self.mmoSettingInterface, FluentIcon.MARKET, "Cấu hình MMO", NavigationItemPosition.BOTTOM)
-        self.addSubInterface(self.advancedSettingInterface, FluentIcon.SETTING, tr['Setting']['AdvancedSetting'], NavigationItemPosition.BOTTOM)
+        self.stackedWidget.currentChanged.connect(self._sync_navigation)
+        self.open_tool(3)
+        self._sync_navigation()
+
+    def _players(self):
+        return (self.homeInterface.video_display_component, self.extractorInterface.video_display_component,
+                self.autoPipelineInterface.video_display)
+
+    def _go_to_frame(self):
+        for player in self._players():
+            if player.isVisible() and player.video_slider.isEnabled():
+                player.go_to_frame()
+                break
+
+    def _connect_workspace_actions(self):
+        self._last_workspace = "HomeSubInterface"
+        go = QtGui.QShortcut(QtGui.QKeySequence("Ctrl+G"), self)
+        go.activated.connect(self._go_to_frame)
+        for header in (self.advancedSettingInterface.header, self.mmoSettingInterface.title):
+            back = TransparentTogglePushButton(FluentIcon.LEFT_ARROW, "Quay lại", header)
+            back.setCheckable(False)
+            back.setToolTip("Quay lại công cụ vừa dùng (Alt+←)")
+            back.clicked.connect(self._return_to_workspace)
+            header.add(back)
+        self.back_shortcut = QtGui.QShortcut(QtGui.QKeySequence("Alt+Left"), self)
+        self.back_shortcut.activated.connect(self._return_to_workspace)
+
+        for page, button in ((self.extractorInterface, self.extractorInterface.btn_open),
+                             (self.translationInterface, self.translationInterface.file_button),
+                             (self.autoPipelineInterface, self.autoPipelineInterface.btn_select_video),
+                             (self.omnivoiceInterface, self.omnivoiceInterface.btn_load_srt)):
+            shortcut = QtGui.QShortcut(QtGui.QKeySequence.StandardKey.Open, page)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(button.click)
+            button.setToolTip(f"{button.toolTip() or button.text()} (Ctrl+O)")
+
+        home = self.homeInterface
+        self.send_extract = QtWidgets.QPushButton("Trích phụ đề từ video này", home)
+        self.send_auto = QtWidgets.QPushButton("Thêm video vào hàng đợi Tự động", home)
+        for action in (self.send_extract, self.send_auto):
+            action.setProperty("hideWhenUnavailable", True)
+        self.send_extract.clicked.connect(lambda: self._send_source(False))
+        self.send_auto.clicked.connect(lambda: self._send_source(True))
+        home.more_button.set_sources((self.send_extract, self.send_auto, *home.more_button.sources))
+        home.video_display_component.ab_state_changed.connect(self._sync_source_actions)
+
+    def _return_to_workspace(self):
+        self._activate_workspace(self._last_workspace)
+
+    def _sync_source_actions(self):
+        home = self.homeInterface
+        path = home.current_video_path
+        ready = bool(path and home.video_slider.maximum() > 1 and home.video_slider.isEnabled())
+        self.send_extract.setEnabled(ready and self.extractorInterface.btn_open.isEnabled())
+        self.send_auto.setEnabled(ready and self.autoPipelineInterface.btn_select_video.isEnabled())
+
+    def _send_source(self, automatic):
+        path = self.homeInterface.current_video_path
+        self._sync_source_actions()
+        action = self.send_auto if automatic else self.send_extract
+        if not action.isEnabled() or not path or not os.path.isfile(path):
+            InfoBar.warning("Chưa thể chuyển video", "Kiểm tra tệp nguồn và tác vụ đang chạy.", parent=self)
+            return
+        if automatic:
+            page = self.autoPipelineInterface
+            page.append_videos([path])
+            self.switchTo(page)
+        else:
+            page = self.extractorInterface
+            index = page.task_list_component.find_task_index_by_path(path)
+            if index < 0:
+                page._add_videos([path])
+            elif page.video_path != path:
+                page.task_list_component.select_task(index)
+            self.open_tool(1)
+
+    def _add_workspace_toolbar(self):
+        toolbar = self.workspace_bar = QuickSurface("WorkspaceBar.qml", self.titleBar)
+        toolbar.setAccessibleName("Công cụ dựng video")
+        toolbar.setFocusPolicy(Qt.StrongFocus)
+        self.workspace_routes = {}
+        compact = {"YtdlpSubInterface": "Tải", "ExtractorSubInterface": "Trích", "TranslationSubInterface": "Dịch"}
+        tools = []
+        routes = []
+        for index, label in ((3, "Xóa chữ"), (0, "Tải video"), (1, "Trích xuất"), (2, "Dịch phụ đề")):
+            key, name, icon = TOOLS[index]
+            routes.append((key, label, name, icon, lambda i=index: self.open_tool(i)))
+        routes.extend((
+            (self.omnivoiceInterface.objectName(), "Lồng tiếng", "Lồng tiếng", FluentIcon.MICROPHONE,
+             lambda: self.switchTo(self.omnivoiceInterface)),
+            (self.autoPipelineInterface.objectName(), "Tự động", "Xử lý tự động", FluentIcon.PLAY,
+             lambda: self.switchTo(self.autoPipelineInterface)),
+        ))
+        for number, (key, label, name, icon, open_page) in enumerate(routes, 1):
+            self.workspace_routes[key] = (label, name, open_page)
+            tools.append(dict(route=key, label=label, name=name, shortName=compact.get(key, label),
+                              lightIcon="qrc" + icon.path(Theme.DARK), darkIcon="qrc" + icon.path(Theme.LIGHT)))
+            shortcut = QtGui.QShortcut(QtGui.QKeySequence(f"Ctrl+{number}"), self)
+            shortcut.activated.connect(open_page)
+        toolbar.scene.activate.connect(self._activate_workspace)
+        toolbar.scene.setProperty("tools", tools)
+        toolbar.scene.implicitWidthChanged.connect(self._size_workspace_bar)
+        title_layout = self.titleBar.hBoxLayout
+        title_layout.insertSpacing(2, 18)
+        title_layout.insertWidget(3, toolbar, 0, Qt.AlignVCenter)
+        self._fit_workspace_toolbar()
+
+    def _activate_workspace(self, key):
+        self.workspace_routes[key][2]()
 
     def resizeEvent(self, event):
-        """Mở thanh bên khi cửa sổ vừa đủ rộng. Người dùng vẫn thu gọn được bằng nút ở đầu thanh."""
         super().resizeEvent(event)
-        nav = getattr(self, "navigationInterface", None)
-        if nav is None:
-            return
-        wide = self.width() >= nav.panel.minimumExpandWidth
-        if wide and not getattr(self, "_wide", False) and nav.panel.isCollapsed():
-            nav.expand(useAni=False)
-        self._wide = wide
+        if hasattr(self, "workspace_bar"):
+            self._fit_workspace_toolbar()
+
+    def _size_workspace_bar(self):
+        scene = self.workspace_bar.scene
+        self.workspace_bar.setFixedSize(round(scene.implicitWidth()), round(scene.implicitHeight()))
+
+    def _fit_workspace_toolbar(self):
+        self.workspace_bar.scene.setProperty("compact", self.width() < 1080)
+        self.workspace_bar.scene.layoutTabs()
+        self._size_workspace_bar()
 
     def open_tool(self, index):
-        """Mở một công cụ từ thanh bên."""
+        """Mở công cụ và giữ nguyên dữ liệu của các trang còn lại."""
         self.toolsInterface.switch_to_sub_tab(index)
         self.switchTo(self.toolsInterface)
 
     def _sync_navigation(self, *_):
-        """Đánh dấu đúng mục trên thanh bên, kể cả khi màn hình khác mở công cụ."""
+        """Đồng bộ thanh công cụ khi chuyển trang hoặc nhận tệp từ công cụ khác."""
         current = self.stackedWidget.currentWidget()
-        if current is self.toolsInterface:
-            self.navigationInterface.setCurrentItem(current.current_tool())
-
-    def _onCurrentInterfaceChanged(self, index):
-        super()._onCurrentInterfaceChanged(index)
-        self._sync_navigation()
+        route = current.current_tool() if current is self.toolsInterface else current.objectName()
+        self.workspace_bar.scene.setProperty("activeRoute", route)
+        self.back_shortcut.setEnabled(route not in self.workspace_routes)
+        if route in self.workspace_routes:
+            self._last_workspace = route
+        self._sync_source_actions()
+        for key, player in (("HomeSubInterface", self.homeInterface.video_display_component),
+                            ("ExtractorSubInterface", self.extractorInterface.video_display_component),
+                            ("AutoPipelineInterface", self.autoPipelineInterface.video_display)):
+            if key != route and player.playback_timer.isActive():
+                player.toggle_play_pause()
 
     def open_video_in_remover(self, filepath):
         """Chuyển sang Tab Công Cụ -> Sub-tab Xóa Phụ Đề và mở video đã tải"""
         self.switchTo(self.toolsInterface)
         self.toolsInterface.open_video_in_remover(filepath)
 
+    # EN: Hands the subtitles and the video over to the dubbing page.
+    # VI: Bàn giao phụ đề và video sang trang Lồng tiếng.
     def open_in_omnivoice(self, srt_path=None, video_path=None, blocks=None):
         """Chuyển sang Tab Lồng Tiếng và nạp thẳng dữ liệu phụ đề / video"""
+        if not self.omnivoiceInterface.btn_load_srt.isEnabled():
+            InfoBar.warning("Đang lồng tiếng", "Chờ tác vụ hiện tại kết thúc trước khi chuyển phụ đề.", parent=self)
+            return
         self.switchTo(self.omnivoiceInterface)
         self.omnivoiceInterface.load_subtitle_and_video(srt_path=srt_path, video_path=video_path, blocks=blocks)
 
+    # EN: Saves the window position and stops background work before the application exits.
+    # VI: Lưu vị trí cửa sổ và dừng các việc chạy nền trước khi thoát ứng dụng.
     def closeEvent(self, event):
         """Lưu vị trí cửa sổ và giải phóng tài nguyên luồng nền an toàn khi đóng ứng dụng"""
+        if not self.translationInterface.confirm_leave():
+            event.ignore()
+            return
         self.themeListener.stop()
         if hasattr(self, "check_update_timer"):
             self.check_update_timer.stop()
@@ -341,13 +547,4 @@ if __name__ == '__main__':
 
     app.setAttribute(Qt.AA_DontCreateNativeWidgetSiblings)
     window = SubtitleExtractorGUI()
-    # 先设置透明, 再显示, 否则会有闪烁的效果
-    window.setWindowOpacity(0.0)
-    window.showMaximized()
-    # 使用动画效果逐渐显示窗口
-    animation = QtCore.QPropertyAnimation(window, b"windowOpacity")
-    animation.setDuration(300)  # 300毫秒的动画
-    animation.setStartValue(0.0)
-    animation.setEndValue(1.0)
-    animation.start()
     app.exec()

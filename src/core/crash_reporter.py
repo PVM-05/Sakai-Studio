@@ -1,3 +1,5 @@
+# EN: Optional crash reporting. It does nothing unless enabled.
+# VI: Báo cáo sự cố, chỉ hoạt động khi được bật.
 """Opt-in crash reporting (RM-52).
 
 GlitchTip is a self-hosted Sentry-API-compatible service that runs in

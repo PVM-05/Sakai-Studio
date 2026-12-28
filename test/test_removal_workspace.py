@@ -8,6 +8,8 @@ import torch  # noqa: F401  Phải nạp trước PySide6
 import cv2
 import numpy as np
 import pytest
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from src.core import dynamic_text as dt
@@ -90,6 +92,93 @@ def test_one_timeline_drives_both_views(space, clips):
     view.video_slider.setValue(5)
     space.editor._seek()
     assert space.editor.index == 4 and view.video_slider.value() == 5
+
+
+def test_timeline_and_edit_tools_follow_current_source(space, clips):
+    home = space.home
+    timeline = home.timeline
+    assert not timeline.ruler.isVisible() and timeline.empty_hint.isVisible()
+    assert home.setting_interface.tools_card.isHidden() and home.mask_preview_button.isHidden()
+    home._add_and_select_media_files(clips[:1])
+    assert timeline.ruler.isVisible() and timeline.empty_hint.isHidden()
+    assert timeline.ruler.source_name == "mot.avi"
+    assert timeline.ruler.view.scene.property("clipName") == "mot.avi"
+    from PySide6.QtQuick import QQuickItem
+    assert timeline.ruler.view.scene.findChild(QQuickItem, "clipCover").property("loaded")
+    assert not timeline.ruler.thumbnail.isNull()
+    assert home.setting_interface.tools_card.isVisible() and home.mask_preview_button.isVisible()
+    home.task_list_component.delete_task(0, force=True)
+    assert not timeline.ruler.isVisible() and timeline.empty_hint.isVisible()
+    assert home.setting_interface.tools_card.isHidden() and home.mask_preview_button.isHidden()
+
+
+def test_timeline_zoom_preserves_frames_and_can_fit_clip(space, clips):
+    home = space.home
+    home._add_and_select_media_files(clips[:1])
+    home.video_slider.setValue(21)
+    timeline = home.timeline
+    timeline.zoom_in.click()
+    QApplication.processEvents()
+    scroll = timeline.track_scroll
+    assert scroll.zoom == 2
+    assert timeline.ruler.width() == 2 * scroll.viewport().width()
+    assert scroll.horizontalScrollBar().value() > 0
+    assert home.video_slider.value() == 21
+    timeline.zoom_in.click()
+    timeline.zoom_in.click()
+    QApplication.processEvents()
+    view = timeline.ruler.view
+    assert scroll.zoom == 8
+    assert view.width() == scroll.viewport().width()
+    assert view.scene.property("trackWidth") == 8 * view.width()
+    assert view.scene.property("offset") == scroll.horizontalScrollBar().value() == view.x()
+    assert view.scene.property("current") == 20
+    home.setting_interface.ab_start_btn.click()
+    assert home.video_display_component.current_ab_start == 20
+    assert view.scene.property("pending") == 20
+    timeline.zoom_fit.click()
+    QApplication.processEvents()
+    assert scroll.zoom == 1 and scroll.horizontalScrollBar().maximum() == 0
+    assert home.video_slider.value() == 21
+
+
+def test_preview_focus_restores_panels_and_closes_when_clip_is_removed(space, clips):
+    home = space.home
+    home._add_and_select_media_files(clips[:1])
+    assert home.media_panel.isVisible() and home.right_pane.isVisible()
+    home.btn_preview_focus.click()
+    assert not home.media_panel.isVisible() and not home.right_pane.isVisible()
+    assert home.status_bar_card.isHidden() and home.setting_interface.tools_card.isHidden()
+    home.resize(940, 560)
+    QApplication.processEvents()
+    assert not home.right_pane.isVisible()
+    home.btn_preview_focus.click()
+    assert home.inspector.isVisible() and home.status_bar_card.isVisible()
+    home.btn_preview_focus.click()
+    home.task_list_component.delete_task(0, force=True)
+    assert home.btn_preview_focus.isHidden() and not home.btn_preview_focus.isChecked()
+    assert home.right_pane.isVisible()
+
+
+def test_clicking_a_text_cue_selects_it_and_seeks_to_its_start(space, clips):
+    home, editor = space.home, space.editor
+    home._add_and_select_media_files(clips[:1])
+    space.goal.setCurrentIndex(rw.ERASE)
+    editor._show_tracks([
+        dt.Track("Chữ đầu", {0: box(), 7: box()}, action="erase"),
+        dt.Track("Chữ sau", {16: box(), 25: box()}, action="erase"),
+    ])
+    ruler = home.timeline.ruler
+    QApplication.processEvents()
+    assert len(ruler.cues) == 2 and ruler.selected_cue == 0
+    assert ruler.height() > ruler.SOURCE_HEIGHT
+    rect = ruler._cue_rect(16, 25)
+    QTest.mouseClick(ruler, Qt.LeftButton, pos=QPoint(round(rect.center().x()), round(rect.center().y())))
+    assert ruler.selected_cue == 1
+    assert ruler.view.scene.property("selection") == 1
+    assert home.video_slider.value() == 17
+    space.goal.setCurrentIndex(rw.REGION)
+    assert ruler.cues == [] and ruler.height() == ruler.SOURCE_HEIGHT
 
 
 def test_protected_regions_follow_into_text_goals(space, clips, monkeypatch):
@@ -203,6 +292,8 @@ def test_scan_marks_chinese_rows_for_current_goal(space, clips):
     space.home._add_and_select_media_files(clips[:1])
     space.goal.setCurrentIndex(rw.ERASE)
     editor = space.editor
+    from src.desktop.ui.dynamic_text_interface import SCOPES
+    editor.scope.setCurrentIndex(list(SCOPES).index("chinese"))
     editor.corner.setChecked(False)
     editor._finished("scan", [dt.Track("字幕", {0: box()}), dt.Track("12:30", {0: box()})], "")
     assert [t.action for t in editor.tracks] == ["erase", "keep"]
@@ -212,6 +303,8 @@ def test_removing_last_video_clears_text_view(space, clips):
     space.home._add_and_select_media_files(clips[:1])
     space.goal.setCurrentIndex(rw.ERASE)
     space.home.task_list_component.delete_task(0, force=True)
+    assert space.home.video_cap is None
+    assert not space.home._frame_cache
     assert not space.editor.path and not space.editor.canvas.isVisible()
     assert not space.editor.scan_btn.isEnabled()
 
@@ -228,3 +321,246 @@ def test_columns_fit_small_windows(space, clips, size):
         panel = space.editor.panel if goal else space.home.settings_container
         assert panel.width() <= panel.parentWidget().width()
         assert space.home.run_button.geometry().bottom() <= space.home.run_button.parentWidget().height()
+
+
+def test_media_queue_keeps_current_clip_when_switching_layouts(space, clips):
+    home = space.home
+    home._add_and_select_media_files(clips)
+    home.task_list_component.select_task(1)
+    assert home.main_splitter.widget(0) is home.media_panel
+
+    space.resize(940, 560)
+    QApplication.processEvents()
+    assert home.inspector.isVisible()
+    home.btn_media.click()
+    assert home.media_panel.isVisible()
+    assert home.task_list_component.get_current_task_index() == 1
+
+    space.resize(1280, 760)
+    QApplication.processEvents()
+    assert home.main_splitter.widget(0) is home.media_panel
+    assert home.media_panel.isVisible()
+    assert home.inspector.isVisible()
+    assert home.task_list_component.get_current_task_index() == 1
+
+
+def test_shift_drag_and_history_are_local_to_clip(space, clips):
+    home = space.home
+    home._add_and_select_media_files(clips[:1])
+    QApplication.processEvents()
+    timeline, player = home.timeline, home.video_display_component
+    ruler = timeline.ruler
+    a, b = QPoint(ruler.width() // 4, 28), QPoint(ruler.width() * 3 // 4, 28)
+    QTest.mousePress(ruler, Qt.LeftButton, Qt.ShiftModifier, b)
+    end = home.video_slider.value()
+    QTest.mouseRelease(ruler, Qt.LeftButton, Qt.ShiftModifier, a)
+    section = range(home.video_slider.value() - 1, end)
+    assert player.ab_sections == [section]
+    player.add_ab_range(0, section.start + 1)
+    assert player.ab_sections == [range(0, end)]
+    home.setting_interface.ab_clear_btn.click()
+    assert not player.ab_sections
+    timeline.undo.click()
+    assert player.ab_sections == [range(0, end)]
+    timeline.undo.click()
+    assert player.ab_sections == [section]
+    timeline.redo.click()
+    assert player.ab_sections == [range(0, end)]
+    home._add_and_select_media_files(clips[1:])
+    assert not player.ab_sections and not timeline.undo.isEnabled()
+    home.task_list_component.select_task(0)
+    assert player.ab_sections == [range(0, end)] and not timeline.undo.isEnabled()
+
+
+def test_ctrl_wheel_zooms_around_pointer_without_seeking(space, clips):
+    from PySide6.QtGui import QWheelEvent
+    home = space.home
+    home._add_and_select_media_files(clips[:1])
+    QApplication.processEvents()
+    home.video_slider.setValue(17)
+    ruler = home.timeline.ruler
+    scroll = home.timeline.track_scroll
+    point = QPoint(ruler.width() // 3, 20)
+    wheel = QWheelEvent(point, ruler.mapToGlobal(point), QPoint(), QPoint(0, 120), Qt.NoButton,
+                        Qt.ControlModifier, Qt.NoScrollPhase, False)
+    QApplication.sendEvent(ruler, wheel)
+    assert scroll.zoom == 2 and home.video_slider.value() == 17
+    assert abs(scroll.horizontalScrollBar().value() - point.x()) < 8
+
+def test_qml_modes_transport_and_library(space, clips):
+    home = space.home
+    space.resize(960, 600)
+    home._add_and_select_media_files(clips)
+    QTest.qWait(80)
+    goal = space.goal
+    assert goal.height() >= 145
+    QTest.mouseClick(goal, Qt.LeftButton, pos=QPoint(goal.width() // 2, 15))
+    assert goal.currentIndex() == rw.ERASE
+    QTest.mouseClick(goal, Qt.LeftButton, pos=QPoint(24, 15))
+    assert goal.currentIndex() == rw.REGION
+    display = home.video_display_component
+    bar = display.transport
+    from PySide6.QtQuick import QQuickItem
+    for name in ("play", "play", "mute", "mute"):
+        control = bar.scene.findChild(QQuickItem, name)
+        before = bar.scene.property("volume" if name == "mute" else "playing")
+        QTest.mouseClick(bar, Qt.LeftButton, pos=control.mapToScene(control.boundingRect().center()).toPoint())
+        assert bar.scene.property("volume" if name == "mute" else "playing") != before
+    queue = home.task_list_component
+    queue.select_task(0)
+    queue._move_task(0, 1)
+    assert queue.tasks[1].path == clips[0]
+    assert queue.library.scene.property("selected") == 1
+
+
+def test_ocr_picker_respects_installed_engines_and_thai(space, monkeypatch):
+    from src.core.config import config
+    from src.core.tools.constant import SubtitleDetectMode as Mode
+    from src.core.ocr_policy import LANGUAGES
+    goal = space.goal
+    monkeypatch.setattr(config.ocrLanguage, "value", "en")
+    monkeypatch.setattr(config.subtitleDetectMode, "value", Mode.RAPID_OCR)
+    monkeypatch.setattr(goal, "has_paddle", True)
+    goal._sync()
+    goal.scene.pick.emit("engine", list(goal.ENGINES).index(Mode.PP_OCRv5_SERVER))
+    assert config.subtitleDetectMode.value == Mode.PP_OCRv5_SERVER
+    goal.scene.pick.emit("language", list(LANGUAGES).index("th"))
+    assert config.subtitleDetectMode.value == Mode.RAPID_OCR
+    assert list(goal._fields["engine"][1]) == [Mode.RAPID_OCR, Mode.NONE]
+    goal.scene.pick.emit("language", list(LANGUAGES).index("vi"))
+    assert Mode.PP_OCRv5_MOBILE in goal._fields["engine"][1]
+    goal.has_paddle = False
+    goal._sync()
+    goal.scene.pick.emit("engine", 1)
+    assert config.subtitleDetectMode.value == Mode.NONE
+
+
+def test_manual_review_blocks_unseen_videos_and_requires_explicit_actions(space, clips, monkeypatch):
+    space.home._add_and_select_media_files(clips)
+    space.goal.setCurrentIndex(rw.ERASE)
+    editor = space.editor
+    editor.manual_review.setChecked(True)
+    assert editor.problem()
+    from src.desktop.ui.dynamic_text_interface import SCOPES
+    editor.scope.setCurrentIndex(list(SCOPES).index("all"))
+    editor.corner.setChecked(False)
+    tracks = [dt.Track("CAFE OPEN", {0: box()}), dt.Track("Hello", {0: box(80)})]
+    editor._finished("scan", tracks, "")
+    assert [t.action for t in tracks] == ["keep", "keep"] and editor.problem()
+    editor.table.scene.change.emit(1, 1)
+    assert not editor.problem()
+    assert [t.action for t in tracks] == ["keep", "erase"]
+    monkeypatch.setattr(space, "_next", lambda: None)
+    space.run()
+    assert len(space.queue) == 1 and space.queue[0].path == editor.source_path
+    editor.manual_review.setChecked(False)
+    monkeypatch.setattr(editor, "_confirm", lambda *_: False)
+    editor.manual_review.setChecked(True)
+    assert not editor.manual_review.isChecked() and tracks[1].action == "erase"
+    monkeypatch.setattr(editor, "_confirm", lambda *_: True)
+    editor.manual_review.setChecked(True)
+    assert editor.manual_review.isChecked() and tracks[1].action == "keep"
+
+
+def test_review_filters_keep_source_indices_and_undo(space, clips):
+    space.home._add_and_select_media_files(clips[:1])
+    space.goal.setCurrentIndex(rw.ERASE)
+    editor = space.editor
+    tracks = [dt.Track("Logo", {0: box()}, action="protect"),
+              dt.Track("CAFE", {3: box()}, review_reason="Nghi biển hiệu"),
+              dt.Track("Hello", {4: box()}, action="erase"),
+              dt.Track("SHOP", {8: box()}, review_reason="Chữ di chuyển")]
+    editor._show_tracks(tracks)
+    app = QApplication.instance()
+    app.processEvents()
+    bar = editor.review_bar
+    table = editor.table
+    assert not editor.setup_box.isVisible()
+    QTest.mouseClick(bar, Qt.LeftButton, pos=QPoint(bar.width()//2-10, 15))
+    assert table.model.order == [1, 3] and editor._rows() == [1]
+    table.scene.pick.emit(1, False, True, False)
+    assert editor._rows() == [1, 3]
+    QTest.keyClick(table, Qt.Key_B)
+    assert [t.action for t in tracks] == ["protect", "protect", "erase", "protect"]
+    assert editor.review_tab == 0
+    QTest.mouseClick(bar, Qt.LeftButton, pos=QPoint(bar.width()-16, 15))
+    assert editor._rows() == [1, 3] and tracks[1].review_reason and tracks[3].review_reason
+    bar.scene.filterRequested.emit(1)
+    table.scene.change.emit(0, 0)
+    assert tracks[1].action == "keep" and not tracks[1].review_reason
+    assert table.model.order == [3] and editor._rows() == [3]
+    editor.select_timeline_track(2)
+    assert editor.review_tab == 0 and editor.index == 4 and editor._rows() == [2]
+    table.selectAll()
+    editor.erase.click()
+    assert tracks[0].action == "protect"
+    editor._show_tracks([dt.Track("Next", {0: box()})])
+    assert not editor.decisions and table.model.order == [0]
+
+
+def test_review_protect_matching_text_across_filters_and_switch_translation(space, clips):
+    space.home._add_and_select_media_files(clips[:1])
+    space.goal.setCurrentIndex(rw.ERASE)
+    editor = space.editor
+    tracks = [dt.Track("Cafe Open", {0: box()}, action="erase"),
+              dt.Track("Cafe Open!", {6: box()}, action="keep"),
+              dt.Track("CAFE   OPEN", {9: box()}, review_reason="Chữ đứng yên"),
+              dt.Track("", {10: box()})]
+    editor._show_tracks(tracks)
+    editor._review_filter(1)
+    assert editor._matching_rows(0) == [0, 2]
+    editor.table.scene.protectMatches.emit(0)
+    assert [t.action for t in tracks] == ["protect", "keep", "protect", "keep"]
+    editor._undo_decision()
+    assert [t.action for t in tracks] == ["erase", "keep", "keep", "keep"]
+    assert tracks[2].review_reason and not editor._matching_rows(3)
+    editor.table.scene.change.emit(1, 2)
+    assert space.goal.currentIndex() == rw.TRANSLATE
+    assert tracks[1].action == "replace"
+    space.goal.setCurrentIndex(rw.ERASE)
+    assert editor.table.model.rows[1][2] == "Xóa"
+
+
+def test_review_timeline_omits_passive_logos_and_maps_back_to_source(space, clips):
+    space.home._add_and_select_media_files(clips[:1])
+    space.goal.setCurrentIndex(rw.ERASE)
+    editor = space.editor
+    tracks = [dt.Track("logo", {i:box()}) for i in range(10)]
+    tracks[5].action = "erase"
+    tracks[8].action = "erase"
+    editor._show_tracks(tracks)
+    ruler = space.home.timeline.ruler
+    assert editor.review_tab == 2 and sorted(c[0] for c in ruler.cues) == [5, 8]
+    editor._review_filter(0)
+    assert len(ruler.cues) == 10
+    editor._review_filter(2)
+    editor.select_timeline_track(8)
+    assert editor._rows() == [8] and editor.index == 8
+
+
+def test_linked_timeline_ignores_unrelated_sign_and_resets_audio(space, clips):
+    home, editor = space.home, space.editor
+    home._add_and_select_media_files(clips[:1])
+    space.goal.setCurrentIndex(rw.ERASE)
+    editor._show_tracks([
+        dt.Track("Hotel", {0: box(), 29: box()}, action="keep"),
+        dt.Track("Xin chào!", {11: box(), 18: box()}, action="erase"),
+    ])
+    rows = [(0, 0, 8, "Chỉ có tiếng"), (1, 10, 19, "Xin chào")]
+    space.attach_extraction(clips[0], rows, [(0, 9, "Chỉ có tiếng")], [.3,.7])
+    ruler = home.timeline.ruler
+    QApplication.processEvents()
+    assert len(ruler.cues) == 2
+    assert ruler._cue_rect(10,19).bottom() < ruler.SOURCE_HEIGHT
+    assert ruler.height() == ruler.SOURCE_HEIGHT + ruler.CUE_HEIGHT + ruler.AUDIO_HEIGHT
+    QTest.mouseClick(ruler, Qt.LeftButton, pos=ruler._cue_rect(10,19).center().toPoint())
+    assert editor.canvas.selected == 1 and editor.index == 11 and home.video_slider.value() == 12
+    QTest.mouseClick(ruler, Qt.LeftButton, pos=ruler._cue_rect(0,8).center().toPoint())
+    assert editor.canvas.selected == -1 and editor.index == 0
+    assert [t.action for t in editor.tracks] == ["keep", "erase"]
+    QTest.mouseClick(ruler, Qt.LeftButton, pos=QPoint(ruler.width()//2, ruler.height()-8))
+    assert abs(home.video_slider.value()-15) <= 1
+    home.timeline.lane_toggle.click()
+    assert ruler.cues[0][0] >= 0
+    home._add_and_select_media_files(clips[1:])
+    assert not ruler.speech and not ruler.cues and not ruler.view.scene.property("hasAudio")

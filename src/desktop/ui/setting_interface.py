@@ -1,3 +1,5 @@
+# EN: Settings panel of the subtitle removal page, such as the background restoration model.
+# VI: Bảng thiết lập của trang xóa phụ đề, ví dụ mô hình phục hồi nền.
 import os
 import json
 from pathlib import Path
@@ -11,6 +13,7 @@ from qfluentwidgets import (FluentWindow, PushButton, Slider, ProgressBar, Plain
                           BodyLabel, StrongBodyLabel, CaptionLabel, TransparentPushButton,
                           TransparentTogglePushButton)
 from PySide6.QtCore import Qt
+from src.core.ocr_policy import LANGUAGES
 from src.core.config import config, tr, HARDWARD_ACCELERATION_OPTION
 from src.desktop.ui.component.design import Fold, MoreToolButton, ToolFlow
 from src.core.tools.constant import InpaintMode, SubtitleDetectMode
@@ -65,13 +68,13 @@ class SettingInterface(QtWidgets.QVBoxLayout):
             return form
 
         # Hai lựa chọn ai cũng cần hiện sẵn, phần còn lại nằm trong mục Tinh chỉnh
-        basic_form = create_form()
+        self.basic_form = basic_form = create_form()
         ai_layout.addLayout(basic_form)
         fine_tuning = QtWidgets.QWidget(ai_card)
         fine_layout = QtWidgets.QVBoxLayout(fine_tuning)
         fine_layout.setContentsMargins(0, 0, 0, 0)
         fine_layout.setSpacing(12)
-        ai_form = create_form()
+        self.ai_form = ai_form = create_form()
         fine_layout.addLayout(ai_form)
 
         # Bộ cấu hình mẫu nhanh
@@ -116,7 +119,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         # OCR Language
         self.ocr_language_combo = ComboBox(parent)
         self.ocr_language_combo.setMinimumHeight(34)
-        self.ocr_language_combo.addItems(["Tự động phát hiện", "Tiếng Việt", "Tiếng Anh", "Tiếng Trung", "Tiếng Nhật", "Tiếng Hàn"])
+        self.ocr_language_combo.addItems(list(LANGUAGES.values()))
         self.ocr_language_combo.setCurrentIndex(get_idx(config.ocrLanguage.value, config.ocrLanguage.validator.options))
         self.ocr_language_combo.currentIndexChanged.connect(lambda idx: config.set(config.ocrLanguage, list(config.ocrLanguage.validator.options)[idx]))
         config.ocrLanguage.valueChanged.connect(lambda val: _set_combo_index_silent(self.ocr_language_combo, get_idx(val, config.ocrLanguage.validator.options)))
@@ -240,7 +243,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         # ==========================================
         # Khối 3: Công cụ và Tương tác
         # ==========================================
-        # Thẻ này được đặt ngay dưới trình phát để công cụ luôn hiện trước mắt.
+        # Thanh công cụ vùng xóa đặt cạnh khung xem.
         self.tools_card = CardWidget(parent)
         tools_layout = QtWidgets.QVBoxLayout(self.tools_card)
         tools_layout.setContentsMargins(10, 6, 10, 8)
@@ -269,18 +272,13 @@ class SettingInterface(QtWidgets.QVBoxLayout):
         self.ab_clear_btn = add_tool("Bỏ đoạn", FluentIcon.CANCEL, "Bỏ mọi đoạn đã đặt và xử lý toàn bộ video")
 
         self.more_tools = MoreToolButton("Công cụ khác", (
-            self.brush_mode_btn, self.clear_brush_btn, self.red_mask_btn, self.moving_subtitle_card,
-            self.ab_start_btn, self.ab_end_btn, self.ab_clear_btn), self.tools_card)
+            self.brush_mode_btn, self.clear_brush_btn, self.red_mask_btn, self.moving_subtitle_card), self.tools_card)
         self.tools_flow.addWidget(self.more_tools)
 
-        status_row = QtWidgets.QHBoxLayout()
         self.tool_mode_status_label = CaptionLabel("Chế độ: Khoanh hộp vùng xóa", self.tools_card)
         self.ab_status_label = CaptionLabel("Xử lý toàn bộ video", self.tools_card)
-        self.ab_status_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        status_row.addWidget(self.tool_mode_status_label)
-        status_row.addStretch(1)
-        status_row.addWidget(self.ab_status_label)
-        tools_layout.addLayout(status_row)
+        self.ab_status_label.hide()
+        tools_layout.addWidget(self.tool_mode_status_label)
 
         # ==========================================
         # Khối 4: Cài đặt nâng cao
@@ -438,6 +436,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
             config.inpaintMode,
             config.subtitleDetectMode,
             config.ocrLanguage,
+            config.ocrFilter,
             config.ocrMode,
             config.sam2Refine,
             config.maskType,
@@ -518,7 +517,7 @@ class SettingInterface(QtWidgets.QVBoxLayout):
             self.ocr_language_combo.blockSignals(True)
             current_ocr_idx = self.ocr_language_combo.currentIndex()
             self.ocr_language_combo.clear()
-            default_ocr_items = ["Tự động phát hiện", "Tiếng Việt", "Tiếng Anh", "Tiếng Trung", "Tiếng Nhật", "Tiếng Hàn"]
+            default_ocr_items = list(LANGUAGES.values())
             if 'OcrLanguage' in tr:
                 ocr_vals = list(tr['OcrLanguage'].values())
                 ocr_items = [

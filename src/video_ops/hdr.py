@@ -1,3 +1,5 @@
+# EN: Keeps the colour information of HDR and 10-bit videos.
+# VI: Giữ thông tin màu của video HDR và 10 bit.
 """HDR / 10-bit pipeline helpers (RM-73).
 
 The detector and inpainting models still consume 8-bit BGR working

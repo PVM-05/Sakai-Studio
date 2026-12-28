@@ -1,3 +1,6 @@
+# EN: Reads subtitle files and translates them. Every translation service has the same
+# interface, so they can be exchanged freely.
+# VI: Đọc tệp phụ đề và dịch. Mọi dịch vụ dịch có chung cách gọi nên thay thế cho nhau được.
 """Subtitle Translation Backend for Sakai Studio SRT Translation Tab.
 
 Supports:
@@ -62,6 +65,9 @@ def _normalize_timestamp_str(ts: str) -> str:
         return ts.replace(".", ",")
 
 
+# EN: One subtitle line: number, start and end time, text, translation and speaker.
+# VI: Một câu phụ đề: số thứ tự, thời gian bắt đầu và kết thúc, nội dung, bản dịch và người
+# nói.
 @dataclass
 class SubtitleBlock:
     """Represents a single subtitle block with index, timestamps, and text lines."""
@@ -254,6 +260,10 @@ def _apply_translation_batch(batch, translations):
         block.translated_text = text
 
 
+# EN: Common interface. Each service below only implements translate_blocks (Strategy
+# pattern).
+# VI: Giao diện chung. Mỗi dịch vụ bên dưới chỉ cần viết hàm translate_blocks (mẫu thiết kế
+# Strategy).
 class BaseTranslator:
     """Base class for all translation engines."""
 
@@ -268,6 +278,8 @@ class BaseTranslator:
         raise NotImplementedError
 
 
+# EN: Online translation that needs no API key.
+# VI: Dịch trực tuyến, không cần khóa API.
 class FreeGoogleTranslator(BaseTranslator):
     """Free Google Translate web API engine (No API Key required) with batching."""
 
@@ -669,6 +681,8 @@ def download_default_gguf_model(progress_callback=None) -> Path:
         raise RuntimeError(f"Không thể tự động tải Qwen2.5 GGUF: {e}")
 
 
+# EN: Translation on this computer, without internet once the model is downloaded.
+# VI: Dịch ngay trên máy, không cần mạng sau khi đã tải mô hình.
 class MarianNMTTranslator(BaseTranslator):
     """Local Offline NMT Translation using HuggingFace MarianMT with PyTorch / GPU CUDA acceleration."""
 
@@ -779,6 +793,8 @@ class MarianNMTTranslator(BaseTranslator):
         return blocks
 
 
+# EN: Translation with a large language model through an API.
+# VI: Dịch bằng mô hình ngôn ngữ lớn qua API.
 class LLMTranslator(BaseTranslator):
     """LLM Translation engine (OpenAI, Gemini, Ollama, DeepSeek)."""
 

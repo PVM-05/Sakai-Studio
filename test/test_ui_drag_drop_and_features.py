@@ -89,7 +89,13 @@ class TestUIDragDropAndFeatures(unittest.TestCase):
     def test_main_window_language_file_path(self):
         """Xác minh translation_file trong main.py trỏ đúng vào thư mục src/core/interface/."""
         from src.desktop.main import MainWindow
-        import src.core.config as cfg
+        from PySide6.QtTest import QTest
+        if sys.platform == "win32" and app.platformName() == "offscreen":
+            from unittest.mock import patch
+            from qframelesswindow.utils import win32_utils
+            maximized = patch.object(win32_utils, "isMaximized", return_value=False)
+            maximized.start()
+            self.addCleanup(maximized.stop)
 
         main_win = MainWindow()
         try:
@@ -106,7 +112,12 @@ class TestUIDragDropAndFeatures(unittest.TestCase):
             self.assertTrue(os.path.isfile(vi_ini))
 
             # Kiểm tra gọi change_language không gặp exception
+            main_win.showNormal()
+            QTest.qWait(220)
             main_win.change_language("vi")
+            # Qt khởi tạo thông báo đổi ngôn ngữ qua vòng lặp sự kiện.
+            QTest.qWait(300)
+            self.assertEqual(main_win.advanced_settings_action.text(), "Cài đặt nâng cao")
         finally:
             self._dispose(main_win)
 

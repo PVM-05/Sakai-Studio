@@ -1,3 +1,7 @@
+# EN: Text detector of the command-line engine. It tries several OCR engines in order until
+# one is available.
+# VI: Bộ tìm chữ của bản dòng lệnh. Bộ này thử lần lượt nhiều engine OCR cho đến khi có engine
+# dùng được.
 """Subtitle detector cascade (VLM > RapidOCR > PaddleOCR > Surya >
 EasyOCR > OpenCV fallback).
 

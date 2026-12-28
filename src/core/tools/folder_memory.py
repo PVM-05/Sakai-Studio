@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+# EN: File dialogs that remember the last folder used for each kind of file.
+# VI: Hộp thoại chọn tệp có ghi nhớ thư mục dùng gần nhất cho từng loại tệp.
 """
 Folder Memory Manager for Sakai Studio.
 Ghi nhớ vị trí thư mục mở gần nhất cho toàn bộ ứng dụng (QFileDialog Memory).

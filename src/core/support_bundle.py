@@ -1,3 +1,5 @@
+# EN: Collects diagnostic information for a bug report, with private data removed.
+# VI: Gom thông tin chẩn đoán để báo lỗi, đã lược bỏ dữ liệu riêng tư.
 """Redacted support bundle generation for bug reports."""
 
 from __future__ import annotations

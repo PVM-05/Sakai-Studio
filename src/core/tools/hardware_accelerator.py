@@ -1,3 +1,6 @@
+# EN: Detects the available graphics hardware (CUDA, DirectML, MPS) and chooses where models
+# run.
+# VI: Nhận biết phần cứng đồ họa đang có (CUDA, DirectML, MPS) và chọn nơi chạy mô hình.
 import sys
 
 
@@ -23,12 +26,14 @@ from src.core.config import tr
 
 class HardwareAccelerator:
 
-    # 类变量，用于存储单例实例
     _instance = None
 
     @classmethod
     def instance(cls):
-        """获取单例实例"""
+        """
+        EN: Return the single shared instance (Singleton pattern).
+        VI: Trả về đối tượng dùng chung duy nhất (mẫu Singleton).
+        """
         if cls._instance is None:
             cls._instance = HardwareAccelerator()
             cls._instance.initialize()
@@ -70,10 +75,15 @@ class HardwareAccelerator:
                 ]:
                     continue
                 if provider not in [
-                    "DmlExecutionProvider",         # DirectML，适用于 Windows GPU
+                    # EN: DirectML: any graphics card on Windows
+                    # VI: DirectML: mọi loại card đồ họa trên Windows
+                    "DmlExecutionProvider",
                     "ROCMExecutionProvider",        # AMD ROCm
                     "MIGraphXExecutionProvider",    # AMD MIGraphX
-                    "VitisAIExecutionProvider",     # AMD VitisAI，适用于 RyzenAI & Windows, 实测和DirectML性能似乎差不多
+                    # EN: AMD VitisAI: Ryzen AI on Windows, about as fast as DirectML in our
+                    # tests
+                    # VI: AMD VitisAI: Ryzen AI trên Windows, tốc độ đo được gần bằng DirectML
+                    "VitisAIExecutionProvider",
                     "OpenVINOExecutionProvider",    # Intel GPU
                     "MetalExecutionProvider",       # Apple macOS
                     "CoreMLExecutionProvider",      # Apple macOS
@@ -126,7 +136,10 @@ class HardwareAccelerator:
         self.__enabled = enable
 
     def get_available_vram_mb(self):
-        """获取可用 GPU 显存（MB），无 GPU 返回 0"""
+        """
+        EN: Free GPU memory in MB, or 0 without a GPU.
+        VI: Bộ nhớ đồ họa còn trống tính bằng MB, bằng 0 nếu không có GPU.
+        """
         if not self.__enabled:
             return 0
         if self.__cuda:
@@ -137,11 +150,14 @@ class HardwareAccelerator:
                 return 0
         if self.__mps:
             try:
-                # MPS 没有直接查询接口，使用系统内存作为参考
+                # EN: MPS cannot report its memory, so system memory is used as a guide
+                # VI: MPS không cho biết bộ nhớ, nên dùng bộ nhớ hệ thống để ước lượng
                 import subprocess
                 result = subprocess.run(['sysctl', '-n', 'hw.memsize'], capture_output=True, text=True)
                 total_mem = int(result.stdout.strip()) / (1024 * 1024)
-                return total_mem * 0.5  # 保守估计可用一半
+                # EN: Assume half of it is available
+                # VI: Ước lượng an toàn là dùng được một nửa
+                return total_mem * 0.5
             except Exception:
                 return 0
         return 0
@@ -149,14 +165,11 @@ class HardwareAccelerator:
     @property
     def device(self):
         """
-        onnxruntime-directml 1.21.1-1.22.0(往上未测试) 和 torch-directml 不能同时初始化, 会相互影响
-        提示site-packages/onnxruntime/capi/onnxruntime_inference_collection.py", line 266, in run
-                return self._sess.run(output_names, input_feed, run_options)
-                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-            UnicodeDecodeError: 'utf-8' codec can't decode byte 0xb2 in position 344: invalid start bn 344: invalid start byte
-        onnxruntime-directml 1.21.1 则正常, 但Win10跑不起来, Win11正常
-        为了避免冲突以及避免重写一个QPT智能部署流程, 这里采用延迟初始化的方式+继续使用onnxruntime-directml 1.20.1
-        当然SubtitleDetect放到一个独立进程去操作也是可以的
+        EN: onnxruntime-directml and torch-directml conflict when both start together, so this
+        one is initialised late. Version 1.20.1 is used because 1.21.1 does not run on Windows
+        10.
+        VI: onnxruntime-directml và torch-directml xung đột khi cùng khởi tạo, nên phần này
+        được khởi tạo muộn. Dùng bản 1.20.1 vì bản 1.21.1 không chạy trên Windows 10.
         """
         if self.__enabled:
             if self.__dml:

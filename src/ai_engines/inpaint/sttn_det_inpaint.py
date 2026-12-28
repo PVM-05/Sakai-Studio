@@ -1,3 +1,5 @@
+# EN: STTN variant that works on the text boxes found by the detector.
+# VI: Biến thể STTN làm việc trên các hộp chữ do bộ tìm chữ cung cấp.
 import gc
 import time
 
@@ -16,24 +18,26 @@ from src.ai_engines.inpaint.sttn.network_sttn import InpaintGenerator
 from src.ai_engines.inpaint.utils.sttn_utils import Stack, ToTorchFormatTensor
 from src.core.tools.inpaint_tools import get_inpaint_area_by_mask, blend_inpaint, detect_scene_cuts_in_frames
 
-# 定义图像预处理方式
+# EN: Preparation of images for the network
+# VI: Bước chuẩn bị ảnh cho mạng nơ-ron
 _to_tensors = transforms.Compose([
-    Stack(),  # 将图像堆叠为序列
-    ToTorchFormatTensor()  # 将堆叠的图像转化为PyTorch张量
+    Stack(),
+    ToTorchFormatTensor()
 ])
 
 class STTNDetInpaint:
     def __init__(self, device, model_path):
         self.device = device
-        # 1. 创建InpaintGenerator模型实例并装载到选择的设备上
+        # EN: Create the network, load its trained weights and switch to prediction mode
+        # VI: Tạo mạng, nạp trọng số đã huấn luyện và chuyển sang chế độ dự đoán
         self.model = InpaintGenerator().to(self.device)
-        # 2. 载入预训练模型的权重，转载模型的状态字典
         self.model.load_state_dict(torch.load(ensure_weight(model_path), map_location='cpu')['netG'])
-        # 3. # 将模型设置为评估模式
         self.model.eval()
-        # 模型输入用的宽和高
+        # EN: Input size expected by the network
+        # VI: Kích thước đầu vào mà mạng yêu cầu
         self.model_input_width, self.model_input_height = 432, 240
-        # 2. 设置相连帧数
+        # EN: How many neighbouring and reference frames are used
+        # VI: Số khung lân cận và khung tham chiếu được dùng
         self.neighbor_stride = config.sttnNeighborStride.value
         self.ref_length = config.sttnReferenceLength.value
 
@@ -70,8 +74,8 @@ class STTNDetInpaint:
 
     def __call__(self, input_frames: List[np.ndarray], input_mask):
         """
-        :param input_frames: 原视频帧
-        :param input_mask: 字幕区域mask (numpy array hoặc list các mask per-frame)
+        :param input_frames: input video frames / các khung hình đầu vào
+        :param input_mask: subtitle mask / mặt nạ vùng phụ đề (numpy array hoặc list các mask per-frame)
         """
         is_mask_list = isinstance(input_mask, (list, tuple))
         if is_mask_list:
@@ -161,39 +165,37 @@ class STTNDetInpaint:
     @staticmethod
     def read_mask(path):
         img = cv2.imread(path, 0)
-        # 转为binary mask
         ret, img = cv2.threshold(img, 127, 1, cv2.THRESH_BINARY)
         img = img[:, :, None]
         return img
 
     def get_ref_index(self, neighbor_ids, length):
         """
-        采样整个视频的参考帧
+        EN: Choose reference frames spread over the whole video.
+        VI: Chọn các khung tham chiếu trải đều trên video.
         """
-        # 初始化参考帧的索引列表
         ref_index = []
-        # 在视频长度范围内根据ref_length逐步迭代
         for i in range(0, length, self.ref_length):
-            # 如果当前帧不在近邻帧中
+            # EN: Skip frames that are already used as neighbours
+            # VI: Bỏ qua khung đã được dùng làm khung lân cận
             if i not in neighbor_ids:
-                # 将它添加到参考帧列表
                 ref_index.append(i)
-        # 返回参考帧索引列表
         return ref_index
 
     def inpaint(self, frames: List[np.ndarray], masks: List[np.ndarray]):
         """
-        使用STTN完成空洞填充（空洞即被遮罩的区域）
+        EN: Fill the masked area with STTN.
+        VI: Dùng STTN để lấp vùng bị che bởi mặt nạ.
         """
         frame_length = len(frames)
-        # 对帧进行预处理转换为张量，并进行归一化
+        # EN: Convert the frames to tensors and scale them to [-1, 1]
+        # VI: Đổi khung hình thành tensor và đưa về khoảng [-1, 1]
         feats = _to_tensors(frames).unsqueeze(0) * 2 - 1
 
         # Convert mask to float tensor in range [0.0, 1.0] manually to prevent 255 division bug in ToTorchFormatTensor
         soft_masks = [np.expand_dims(np.array(m).astype(np.float32), 2) for m in masks]
         masks_tensor = torch.from_numpy(np.stack(soft_masks, axis=0)).permute(0, 3, 1, 2).unsqueeze(0).contiguous()
 
-        # 把特征张量转移到指定的设备（CPU或GPU）
         feats, masks_tensor = feats.to(self.device), masks_tensor.to(self.device)
         # Tích lũy trung bình trọng số chuẩn hóa theo khoảng cách tới tâm cửa sổ
         accum_frames = [None] * frame_length
@@ -211,30 +213,31 @@ class STTNDetInpaint:
             except Exception:
                 amp_dtype = None
         ctx_amp = torch.amp.autocast('cuda', dtype=amp_dtype) if amp_dtype is not None else torch.inference_mode()
-        # 统一关闭梯度计算，用于推理阶段节省内存并加速
+        # EN: No gradients during prediction, which saves memory and time
+        # VI: Không tính gradient khi dự đoán để tiết kiệm bộ nhớ và thời gian
         with torch.no_grad(), ctx_amp:
-            # 将处理好的帧通过编码器，产生特征表示
+            # EN: The encoder turns frames into features
+            # VI: Bộ mã hóa chuyển khung hình thành đặc trưng
             feats = self.model.encoder((feats*(1-masks_tensor).float()).view(frame_length, 3, self.model_input_height, self.model_input_width))
-            # 获取特征维度信息
             _, c, feat_h, feat_w = feats.size()
-            # 调整特征形状以匹配模型的期望输入
             feats = feats.view(1, frame_length, c, feat_h, feat_w)
-            # 在设定的邻居帧步幅内循环处理视频
+            # EN: Move through the video in steps of neighbor_stride
+            # VI: Duyệt video theo bước neighbor_stride
             stride_denom = max(1, self.neighbor_stride)
             for f in range(0, frame_length, self.neighbor_stride):
-                # 计算邻近帧 the ID
                 neighbor_ids = [i for i in range(max(0, f - self.neighbor_stride), min(frame_length, f + self.neighbor_stride + 1))]
-                # 获取参考帧 the index
                 ref_ids = self.get_ref_index(neighbor_ids, frame_length)
-                # 通过模型推断特征并传递给解码器以生成完成的帧
+                # EN: The transformer fills the features, then the decoder turns them back
+                # into images
+                # VI: Transformer điền đặc trưng còn thiếu, sau đó bộ giải mã chuyển lại thành
+                # ảnh
                 pred_feat = self.model.infer(
                     feats[0, neighbor_ids + ref_ids, :, :, :], masks_tensor[0, neighbor_ids + ref_ids, :, :, :])
 
-                # 将预测的特征通过解码器生成图片，并应用激活函数tanh
                 pred_img = torch.tanh(self.model.decoder(pred_feat[:len(neighbor_ids), :, :, :]))
-                # 将结果张量重新缩放到0到255的范围内（图像像素值）
+                # EN: Back to pixel values from 0 to 255
+                # VI: Đưa về giá trị điểm ảnh từ 0 đến 255
                 pred_img = (pred_img + 1) / 2
-                # 将张量移动回CPU并转为NumPy数组
                 pred_img = pred_img.float().cpu().permute(0, 2, 3, 1).numpy() * 255
                 # Cộng dồn theo trọng số tam giác theo khoảng cách tới tâm f
                 for i in range(len(neighbor_ids)):

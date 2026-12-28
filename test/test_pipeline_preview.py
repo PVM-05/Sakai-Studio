@@ -93,7 +93,7 @@ def test_empty_preview_clears_time_and_saved_rect(ui, clip):
     display.selection_rect = (0.6, 0.8, 0.1, 0.9)
     ui._set_video_queue([])
     assert display.get_selection_coordinates() == []
-    assert display.time_display_label.text() == "00:00 / 00:00"
+    assert display.transport.scene.property("clock") == "00:00 / 00:00"
 
 
 def test_drag_decodes_only_one_frame_on_release(ui, clip, monkeypatch):
@@ -114,3 +114,37 @@ def test_drag_decodes_only_one_frame_on_release(ui, clip, monkeypatch):
     assert released.count() == 1
     assert calls == [clip]
     assert slider.value() == 2
+
+
+def test_append_preserves_order_preview_and_busy_lock(ui, clip, tmp_path):
+    ui._set_video_queue([clip])
+    ui.video_display.video_slider.setValue(2)
+    other = str(tmp_path / "next.avi")
+    ui.append_videos([clip, other, other])
+    assert ui.video_queue == [clip, other]
+    assert ui.video_display.video_slider.value() == 2
+    ui._set_pipeline_busy(True)
+    ui.append_videos([str(tmp_path / "third.avi")])
+    assert ui.video_queue == [clip, other]
+
+
+def test_exact_seek_confirm_and_cancel(ui, clip, monkeypatch):
+    from qfluentwidgets import MessageBoxBase, SpinBox
+    ui._set_video_queue([clip])
+    ui.resize(960, 600)
+    ui.show()
+    QApplication.processEvents()
+    display = ui.video_display
+    assert display.transport.scene.property("canSeek")
+    def choose_frame(dialog):
+        number = dialog.findChild(SpinBox)
+        assert number.minimum() == 1 and number.maximum() == 2
+        number.setValue(2)
+        return 1
+
+    monkeypatch.setattr(MessageBoxBase, "exec", choose_frame)
+    display.go_to_frame()
+    assert display.video_slider.value() == 2
+    monkeypatch.setattr(MessageBoxBase, "exec", lambda box: 0)
+    display.go_to_frame()
+    assert display.video_slider.value() == 2

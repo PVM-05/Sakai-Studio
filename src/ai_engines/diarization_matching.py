@@ -1,3 +1,5 @@
+# EN: Matches the speaker labels of two different methods with the Hungarian algorithm.
+# VI: Khớp nhãn người nói của hai phương pháp khác nhau bằng thuật toán Hungary.
 """Thuat toan anh xa danh tinh nguoi noi Hungarian va ty le bao phu."""
 
 from typing import Any, Dict, List, Tuple

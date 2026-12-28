@@ -1,3 +1,5 @@
+# EN: Tests which hardware video encoder works on this computer.
+# VI: Thử xem bộ mã hóa video phần cứng nào chạy được trên máy.
 """Hardware encoder probe.
 
 Extracted from processor.py as part of RFP-L-1. The per-codec ffmpeg

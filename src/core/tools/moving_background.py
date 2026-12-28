@@ -1,3 +1,7 @@
+# EN: Restores the background behind moving text with real pixels from other frames, where
+# that spot is not covered.
+# VI: Phục hồi nền sau chữ chuyển động bằng điểm ảnh thật ở khung hình khác, nơi vị trí đó
+# không bị che.
 """Phục hồi nền sau chữ chuyển động bằng điểm ảnh thật ở khung khác, phần còn lại giao cho mô hình."""
 from __future__ import annotations
 
@@ -390,6 +394,7 @@ def _soft_paste(target, clean, rest, hole):
     target[ys, xs] = np.rint(target[ys, xs]*(1-weight) + clean[ys, xs]*weight).astype(np.uint8)
 
 
+# EN: Fills what is still missing one frame at a time.
 class FramePainter:
     """Vẽ bù từng khung ngay lập tức, phù hợp với OpenCV và LaMa."""
 
@@ -409,6 +414,7 @@ class FramePainter:
         return iter(())
 
 
+# EN: Fills what is still missing with a video model, so neighbouring frames stay consistent.
 class VideoPainter:
     """Vẽ bù theo từng đoạn bằng mô hình video, để các khung liền nhau khớp với nhau."""
 

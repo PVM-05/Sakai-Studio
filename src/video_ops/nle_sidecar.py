@@ -1,3 +1,5 @@
+# EN: Reads and writes EDL and FCPXML files for exchange with video editing software.
+# VI: Đọc và ghi tệp EDL, FCPXML để trao đổi với phần mềm dựng phim.
 """NLE round-trip sidecar export.
 
 RM-76: when a user processes a file inside a DaVinci Resolve / Premiere

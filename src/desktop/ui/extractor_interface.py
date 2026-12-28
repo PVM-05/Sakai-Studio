@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+# EN: Subtitle extraction page: reads the text on screen with OCR and saves it as an SRT file.
+# VI: Trang trích xuất phụ đề: đọc chữ trên hình bằng OCR và lưu thành tệp SRT.
 import os
 import cv2
 import json
@@ -7,12 +9,15 @@ from pathlib import Path
 from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QGridLayout, QFileDialog, QSizePolicy
 from PySide6.QtCore import Slot, Signal, Qt, QThread, QTimer
 from PySide6 import QtWidgets
-from qfluentwidgets import (PushButton, PrimaryPushButton, CardWidget, ComboBox, FluentIcon, HyperlinkButton, InfoBar)
+from qfluentwidgets import (PushButton, PrimaryPushButton, ComboBox, FluentIcon, HyperlinkButton, InfoBar)
 
 from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ActionBar, Field, MoreButton, PageHeader,
-                                             caption, show_when_enabled, show_with_rows)
+                                             StudioPanel, caption, show_when_enabled, show_with_rows)
 from src.desktop.ui.component.video_display_component import VideoDisplayComponent
 from src.desktop.ui.component.task_list_component import TaskListComponent, TaskStatus, TaskOptions
+from src.desktop.ui.component.timeline import Timeline
+from src.ai_engines.whisper_fallback import parse_srt_segments
+from src.core.ocr_policy import LANGUAGES
 from src.core.config import config, tr
 from src.core.tools.subtitle_exporter import SubtitleExporter
 from src.core.tools.common_tools import is_video_file
@@ -22,6 +27,8 @@ SAME_FOLDER = "Đang lưu cạnh video gốc"
 READY = "Khoanh vùng chứa phụ đề để đọc nhanh và chính xác hơn. Bỏ qua cũng được."
 
 
+# EN: Background thread that runs the extraction.
+# VI: Luồng nền thực hiện việc trích xuất.
 class FastSrtExtractThread(QThread):
     progress_signal = Signal(float, str)
     finished_signal = Signal(str, bool, str)  # (output_path, success, message)
@@ -34,6 +41,9 @@ class FastSrtExtractThread(QThread):
         self.ocr_mode = ocr_mode
         self.ocr_lang = ocr_lang
         self._is_stopped = False
+        self.voice_only = False
+        self.peaks = []
+        self.speech = []
 
     def stop(self):
         self._is_stopped = True
@@ -71,7 +81,17 @@ class FastSrtExtractThread(QThread):
                 engine.stop()
             self.progress_signal.emit(pct, msg)
 
-        segments = engine.extract_subtitles(self.video_path, self.sub_areas, progress_callback)
+        if self.voice_only:
+            from src.ai_engines.speech_timeline import transcribe
+            from types import SimpleNamespace
+            self.speech, self.peaks = transcribe(self.video_path, engine._resolve_whisper_lang(),
+                                                 lambda: self._is_stopped, progress_callback)
+            segments = [SimpleNamespace(start_frame=round(a*fps), end_frame=round(b*fps), text=text)
+                        for a,b,text in self.speech]
+        else:
+            segments = engine.extract_subtitles(self.video_path, self.sub_areas, progress_callback)
+            self.speech = [(s.start_frame/fps, s.end_frame/fps, s.text) for s in segments or []
+                           if getattr(s, "source", "") == "whisper"]
 
         if self._is_stopped:
             self.finished_signal.emit("", False, "Đã hủy trích xuất.")
@@ -91,11 +111,11 @@ class FastSrtExtractThread(QThread):
 
         # Đường dẫn file SRT đầu ra
         video_p = Path(self.video_path)
-        srt_name = f"{video_p.stem}.srt"
+        srt_name = video_p.stem + (".voice.srt" if self.voice_only else ".srt")
         if self.save_dir and os.path.isdir(self.save_dir):
             out_srt_path = os.path.join(self.save_dir, srt_name)
         else:
-            out_srt_path = str(video_p.with_suffix('.srt'))
+            out_srt_path = str(video_p.with_name(srt_name))
 
         try:
             out_srt_path = SubtitleExporter.export_srt(out_srt_path, items, fps, keep_existing=True)
@@ -107,6 +127,8 @@ class FastSrtExtractThread(QThread):
 class ExtractorInterface(QWidget):
     """Thẻ chuyên biệt cho việc Trích xuất Phụ đề Video (Chuẩn VSE)."""
 
+    timelineReady = Signal(str, object, object, object)
+
     def __init__(self, parent=None):
         super().__init__(parent=parent)
         self.setObjectName("ExtractorInterface")
@@ -117,6 +139,8 @@ class ExtractorInterface(QWidget):
         self._next_task = QTimer(self)
         self._next_task.setSingleShot(True)
         self._next_task.timeout.connect(self._continue_queue)
+        self.audio_by_video = {}
+        self.rows = []
         self._init_ui()
 
     def _init_ui(self):
@@ -143,15 +167,14 @@ class ExtractorInterface(QWidget):
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(10)
 
-        settings_card = CardWidget(self)
+        settings_card = StudioPanel(self)
         settings_layout = QVBoxLayout(settings_card)
         settings_layout.setContentsMargins(14, 12, 14, 14)
         settings_layout.setSpacing(10)
 
         self.mode_card = self._option_field("Cách nhận diện", config.ocrMode, [
             "Tự động chọn mô hình tối ưu", "Ưu tiên tốc độ xử lý nhanh", "Ưu tiên độ chính xác cao nhất"], settings_card)
-        self.lang_card = self._option_field("Ngôn ngữ trong video", config.ocrLanguage, [
-            "Tự động phát hiện", "Tiếng Việt", "Tiếng Anh", "Tiếng Trung", "Tiếng Nhật", "Tiếng Hàn"], settings_card)
+        self.lang_card = self._option_field("Ngôn ngữ trong video", config.ocrLanguage, list(LANGUAGES.values()), settings_card)
         settings_layout.addWidget(self.mode_card)
         settings_layout.addWidget(self.lang_card)
 
@@ -174,7 +197,7 @@ class ExtractorInterface(QWidget):
         right_layout.addWidget(settings_card)
 
         # Danh sách tệp video xử lý hàng loạt
-        task_container = CardWidget(self)
+        task_container = StudioPanel(self)
         task_layout = QHBoxLayout(task_container)
         task_layout.setContentsMargins(0, 0, 0, 0)
         self.task_list_component = TaskListComponent(self, extraction=True)
@@ -182,8 +205,6 @@ class ExtractorInterface(QWidget):
         self.task_list_component.task_deleted.connect(self._on_task_deleted)
         # Chuyển thao tác thả về thẻ để chỉ nhận video và đồng bộ phần xem trước.
         self.task_list_component.setAcceptDrops(False)
-        self.task_list_component.table.setAcceptDrops(False)
-        self.task_list_component.table.viewport().setAcceptDrops(False)
         self.video_display_component.selections_changed.connect(self._store_areas)
         task_layout.addWidget(self.task_list_component)
         right_layout.addWidget(task_container, 1)
@@ -195,7 +216,14 @@ class ExtractorInterface(QWidget):
         right_layout.addWidget(self.btn_restore)
         right_layout.addStretch(0)
 
-        main_layout.addWidget(side)
+        from qfluentwidgets import ScrollArea
+        scroll = ScrollArea(self)
+        scroll.setWidget(side)
+        scroll.setFixedWidth(330)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.enableTransparentBackground()
+        main_layout.addWidget(scroll)
 
         self.btn_open = PushButton(FluentIcon.FOLDER, "Chọn video", self)
         self.btn_open.clicked.connect(self._open_file)
@@ -205,18 +233,37 @@ class ExtractorInterface(QWidget):
         self.more_button = MoreButton("Thêm", (self.btn_save_config,), self)
         header.add(self.more_button, self.btn_open)
 
-        self.status_label = caption(READY, self)
+        self.status_label = caption("Chọn video để trích xuất phụ đề.", self)
+        self.status_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.status_label.setMaximumHeight(38)
         self.btn_add_area = PushButton(FluentIcon.ADD, "Thêm vùng chọn", self)
         self.btn_add_area.clicked.connect(self._add_area)
+        self.btn_add_area.hide()
         self.btn_jump_translate = PushButton(FluentIcon.LANGUAGE, "Dịch phụ đề này", self)
         self.btn_jump_translate.setEnabled(False)
         show_when_enabled(self.btn_jump_translate)
         self.btn_jump_translate.clicked.connect(self._jump_to_translate)
-        self.btn_extract = PrimaryPushButton(FluentIcon.DOCUMENT, "Trích xuất phụ đề", self)
+        self.btn_extract = PrimaryPushButton(FluentIcon.DOCUMENT, "Nhận diện SRT", self)
         self.btn_extract.clicked.connect(self._start_extraction)
+        self.btn_extract.setEnabled(False)
+        self.timeline = Timeline(self.video_display_component, None, self)
+        self.timeline.hide()
+        self.timeline.cue_clicked.connect(self._pick_caption)
+        page.addWidget(self.timeline)
+        self.btn_voice = PushButton(FluentIcon.MICROPHONE, "Nhận diện giọng nói", self)
+        self.btn_voice.setToolTip("Nhận diện giọng nói bằng Whisper và hiện dạng sóng âm thanh")
+        self.btn_voice.setEnabled(False)
+        self.btn_voice.clicked.connect(lambda: self._start_extraction(voice=True))
+        self.btn_review = PushButton("Duyệt xóa", self)
+        self.btn_review.setToolTip("Mở video tại câu đã chọn và quét vùng chữ nếu chưa có kết quả OCR")
+        self.btn_review.setEnabled(False)
+        show_when_enabled(self.btn_review)
+        self.btn_review.clicked.connect(self._review_video)
         bar = ActionBar(self)
         bar.add(self.status_label, stretch=1)
-        bar.add(self.btn_add_area, self.btn_jump_translate, self.btn_extract)
+        self.btn_add_area.setText("Thêm vùng")
+        self.btn_jump_translate.setText("Dịch")
+        bar.add(self.btn_add_area, self.btn_jump_translate, self.btn_review, self.btn_voice, self.btn_extract)
         page.addWidget(bar)
 
         self.setAcceptDrops(True)
@@ -299,12 +346,42 @@ class ExtractorInterface(QWidget):
             tasks.select_task(min(index, len(tasks.tasks) - 1))
         else:
             self.video_path = None
+            self.timeline.hide()
+            self.timeline.set_source(None)
+            self.btn_voice.setEnabled(False)
             self.video_display_component.clear_display()
             self._set_subtitle(None)
+            self.btn_add_area.hide()
+            self.btn_extract.setEnabled(False)
+            self.status_label.setText("Chọn video để trích xuất phụ đề.")
+
+    def _pick_caption(self, row):
+        if 0 <= row < len(self.rows):
+            _, start, _, label = self.rows[row]
+            self.video_display_component.video_slider.setValue(start+1)
+            self.status_label.setText(label[:50])
+
+    def _review_video(self):
+        tools = getattr(self.window(), "toolsInterface", None)
+        if tools and self.video_path and self.rows:
+            tools.review_extraction(self.video_path, self.video_display_component.video_slider.value()-1)
 
     def _set_subtitle(self, path):
         valid = bool(path and os.path.isfile(path) and str(path).lower().endswith(".srt"))
         self.last_exported_srt_path = path if valid else None
+        fps = self.video_display_component.fps or 30
+        try:
+            segments = parse_srt_segments(Path(path).read_text(encoding="utf-8-sig")) if valid else []
+        except (OSError, UnicodeError):
+            segments = []
+        self.rows = [(i, round(a*fps), max(round(a*fps), round(b*fps)-1), text)
+                     for i,(a,b,text) in enumerate(segments)]
+        self.timeline.set_rows(self.rows)
+        speech, peaks = self.audio_by_video.get(self.video_path, ([], []))
+        self.timeline.set_audio(speech, peaks)
+        if self.video_path and self.rows:
+            self.timelineReady.emit(self.video_path, self.rows, speech, peaks)
+        self.btn_review.setEnabled(bool(self.rows and self.video_display_component.video_slider.isEnabled()))
         self.btn_jump_translate.setEnabled(valid)
         self.btn_jump_translate.setToolTip(path if valid else "Trích xuất phụ đề trước khi dịch")
 
@@ -312,8 +389,17 @@ class ExtractorInterface(QWidget):
         self.video_path = video_path
         tasks = self.task_list_component
         task = tasks.get_task(tasks.find_task_index_by_path(video_path))
+        preview_available = self.video_display_component.load_video_preview(video_path)
+        self.timeline.set_source(video_path, self.video_display_component.current_pixmap)
+        self.timeline.setVisible(preview_available)
+        self.btn_voice.setEnabled(preview_available and not self._extract_thread)
         self._set_subtitle(task.output_path if task and task.status == TaskStatus.COMPLETED else None)
-        if self.video_display_component.load_video_preview(video_path):
+        self.btn_add_area.setVisible(preview_available)
+        if not self._extract_thread:
+            self.btn_extract.setEnabled(True)
+            self.status_label.setText(READY if preview_available else "Không thể xem trước video nguồn.")
+        if preview_available:
+            tasks.set_cover(video_path, self.video_display_component.current_pixmap)
             if task:
                 areas = task.options.get(TaskOptions.SUB_AREAS.value, [])
                 self.video_display_component.set_selection_rects([tuple(area) for area in areas])
@@ -321,6 +407,8 @@ class ExtractorInterface(QWidget):
             InfoBar.warning("Không thể xem trước", os.path.basename(video_path), parent=self, duration=3000)
 
     def _set_busy(self, busy):
+        self.btn_voice.setEnabled(not busy and bool(self.video_path))
+        self.timeline.setEnabled(not busy)
         self.setAcceptDrops(not busy)
         for widget in (self.btn_open, self.btn_add_area, self.task_list_component, self.video_display_component):
             widget.setEnabled(not busy)
@@ -382,7 +470,7 @@ class ExtractorInterface(QWidget):
         if self._extract_thread is None and self.task_list_component.get_pending_tasks():
             self._start_extraction()
 
-    def _start_extraction(self):
+    def _start_extraction(self, checked=False, *, voice=False):
         self._next_task.stop()
         if self._extract_thread is not None:
             try:
@@ -402,7 +490,7 @@ class ExtractorInterface(QWidget):
         tasks = self.task_list_component
         pending = tasks.get_pending_tasks()
         target_idx = tasks.find_task_index_by_path(self.video_path)
-        if pending:
+        if pending and not voice:
             target_idx, target_task = pending[0]
             if self.video_path != target_task.path:
                 tasks.select_task(target_idx)
@@ -414,6 +502,7 @@ class ExtractorInterface(QWidget):
         if target_idx >= 0:
             tasks.update_task_status(target_idx, TaskStatus.PROCESSING)
             tasks.update_task_progress(target_idx, 0)
+        self._before_extraction = self.last_exported_srt_path
         self._set_subtitle(None)
         self._set_busy(True)
 
@@ -431,9 +520,10 @@ class ExtractorInterface(QWidget):
         self.btn_extract.setText("Hủy trích xuất")
         self.btn_extract.setIcon(FluentIcon.CANCEL)
 
-        InfoBar.info("Đang xử lý", "Đang bắt đầu nhận diện chữ và trích xuất phụ đề...", parent=self, duration=3000)
+        InfoBar.info("Đang xử lý", "Đang nhận diện giọng nói…" if voice else "Đang nhận diện chữ…", parent=self, duration=3000)
 
         worker = FastSrtExtractThread(self.video_path, sub_areas, save_dir, ocr_mode, ocr_lang, parent=self)
+        worker.voice_only = voice
         self._extract_thread = worker
         if hasattr(worker, "progress_signal"):
             worker.progress_signal.connect(self._on_extraction_progress)
@@ -466,6 +556,12 @@ class ExtractorInterface(QWidget):
         super().closeEvent(event)
 
     def _on_extraction_finished(self, out_srt_path: str, success: bool, message: str):
+        worker = self._extract_thread
+        voice = getattr(worker, "voice_only", False)
+        if success and getattr(worker, "speech", None) and os.path.isfile(out_srt_path):
+            fps = self.video_display_component.fps or 30
+            self.audio_by_video[self.video_path] = ([(round(a*fps), round(b*fps), text)
+                                                    for a,b,text in worker.speech], worker.peaks)
         self._extract_thread = None
         was_cancelling = getattr(self, "_is_cancelling", False)
         self._is_cancelling = False
@@ -476,13 +572,18 @@ class ExtractorInterface(QWidget):
             success = False
             message = "Không tìm thấy tệp phụ đề vừa xuất."
         self.btn_extract.setEnabled(True)
-        self.btn_extract.setText("Trích xuất phụ đề")
+        self.btn_extract.setText("Nhận diện SRT")
         self.btn_extract.setIcon(FluentIcon.DOCUMENT)
 
+        previous = getattr(self, "_before_extraction", None)
+        self._before_extraction = None
+        preserve = bool(previous and os.path.isfile(previous) and
+                        (not success or (voice and ".voice" not in Path(previous).stem)))
+        active_path = previous if preserve else (out_srt_path if success else None)
         cur_idx = getattr(self, "_current_extract_task_index", -1)
         if cur_idx >= 0 and hasattr(self, "task_list_component"):
-            if success and out_srt_path:
-                self.task_list_component.tasks[cur_idx].output_path = out_srt_path
+            if active_path:
+                self.task_list_component.tasks[cur_idx].output_path = active_path
                 self.task_list_component.update_task_progress(cur_idx, 100)
                 self.task_list_component.update_task_status(cur_idx, TaskStatus.COMPLETED)
             else:
@@ -491,13 +592,13 @@ class ExtractorInterface(QWidget):
                 self.task_list_component.update_task_progress(cur_idx, 0)
         self._current_extract_task_index = -1
 
-        self._set_subtitle(out_srt_path if success else None)
+        self._set_subtitle(active_path)
         if was_cancelling and not success:
             InfoBar.info("Đã hủy", "Bạn có thể bắt đầu lại khi sẵn sàng.", parent=self, duration=2500)
             return
         if not success:
             InfoBar.error("Trích xuất thất bại", message, parent=self, duration=3500)
-        if not was_cancelling and self.task_list_component.get_pending_tasks():
+        if not voice and not was_cancelling and self.task_list_component.get_pending_tasks():
             self._next_task.start(150)
         elif success:
             InfoBar.success("Hoàn thành trích xuất", f"{message}\nĐã lưu {os.path.basename(out_srt_path)}",

@@ -1,3 +1,5 @@
+# EN: Writes subtitles as SRT (plain) or ASS (with style and position).
+# VI: Ghi phụ đề ra dạng SRT (chữ thường) hoặc ASS (có kiểu dáng và vị trí).
 """
 Mô-đun xuất file phụ đề chuẩn định dạng SRT và ASS.
 """

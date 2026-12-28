@@ -1,4 +1,8 @@
 # -*- coding: utf-8 -*-
+# EN: Dubbing page: detects speakers, assigns a voice to each character, generates speech and
+# exports audio or video.
+# VI: Trang lồng tiếng: nhận diện người nói, gán giọng cho từng nhân vật, tạo giọng nói và
+# xuất âm thanh hoặc video.
 
 """
 
@@ -129,14 +133,15 @@ from qfluentwidgets import (
 
 )
 
-from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ROW_REVIEW, ROW_UNASSIGNED, MoreButton, PageHeader,
-                                             set_tone, show_when_enabled, style_step, tone_color)
+from src.desktop.ui.component.design import (PAGE_MARGINS, PAGE_SPACING, ROW_REVIEW, ROW_UNASSIGNED, Fold, MoreButton,
+                                             PageHeader, StudioPanel, set_tone, show_when_enabled, tone_color)
+from src.desktop.ui.component.stepper import StepperWidget
 from src.core.config import config, app_config, BASE_DIR
 
 from src.core.tools.folder_memory import FolderMemoryDialog
 from src.core.tools.common_tools import is_video_file
 
-from src.ai_engines.translator import SubtitleBlock, parse_srt
+from src.ai_engines.translator import SubtitleBlock, SubtitleTranslator, parse_srt
 
 from src.ai_engines.speaker_diarization import CharacterVoiceProfile, normalize_character_profile
 
@@ -533,6 +538,8 @@ def check_media_and_srt_duration(
 
     }
 
+# EN: Background thread for the long AI tasks of this page.
+# VI: Luồng nền cho các tác vụ AI chạy lâu của trang này.
 class OmniVoiceTaskWorker(QThread):
 
     """Luồng nền thực thi các tác vụ tổng hợp giọng nói, nhận diện đa người nói và lồng tiếng video trên GPU."""
@@ -1128,6 +1135,10 @@ class CastingProgressBarWidget(QWidget):
         self.bar_canvas.update()
 
 
+# EN: Page logic. Speech generation is in ai_engines/tts_engine.py and speaker detection in
+# ai_engines/speaker_diarization.py.
+# VI: Phần điều khiển của trang. Tạo giọng nằm trong ai_engines/tts_engine.py, nhận diện người
+# nói nằm trong ai_engines/speaker_diarization.py.
 class OmniVoiceInterface(ScrollArea):
 
     """
@@ -1200,6 +1211,9 @@ class OmniVoiceInterface(ScrollArea):
         self.setAcceptDrops(True)
 
     def dragEnterEvent(self, event):
+        if not self.acceptDrops():
+            event.ignore()
+            return
         mime = event.mimeData()
         if mime and hasattr(mime, 'hasUrls') and mime.hasUrls():
             for url in mime.urls():
@@ -1210,6 +1224,9 @@ class OmniVoiceInterface(ScrollArea):
         super().dragEnterEvent(event)
 
     def dragMoveEvent(self, event):
+        if not self.acceptDrops():
+            event.ignore()
+            return
         mime = event.mimeData()
         if mime and hasattr(mime, 'hasUrls') and mime.hasUrls():
             for url in mime.urls():
@@ -1220,6 +1237,9 @@ class OmniVoiceInterface(ScrollArea):
         super().dragMoveEvent(event)
 
     def dropEvent(self, event):
+        if not self.acceptDrops():
+            event.ignore()
+            return
         mime = event.mimeData()
         if mime and hasattr(mime, 'hasUrls') and mime.hasUrls():
             sub_file = None
@@ -1241,7 +1261,9 @@ class OmniVoiceInterface(ScrollArea):
 
             handled = False
             if sub_file:
-                self._load_subtitle_file_internal(sub_file)
+                if not self._load_subtitle_file_internal(sub_file):
+                    event.ignore()
+                    return
                 handled = True
             if vid_file:
                 self.current_video_path = vid_file
@@ -1301,20 +1323,20 @@ class OmniVoiceInterface(ScrollArea):
         root_layout.addWidget(header)
 
         # Năm bước theo thứ tự. Bước đang mở được tô màu, bước đã xong đổi màu chữ.
-        nav_card = CardWidget(self.container)
+        nav_card = StudioPanel(self.container)
         nav_layout = QHBoxLayout(nav_card)
         nav_layout.setContentsMargins(8, 8, 8, 8)
         nav_layout.setSpacing(4)
-        self.step_buttons = []
-        for idx, lbl in enumerate(("1. Nguồn", "2. Nhân vật", "3. Phụ đề", "4. Âm thanh", "5. Xuất")):
-            btn = TransparentPushButton(lbl, nav_card)
-            btn.setMinimumWidth(60)
-            btn.clicked.connect(lambda checked=False, i=idx: self._on_step_button_clicked(i))
-            self.step_buttons.append(btn)
-            nav_layout.addWidget(btn, 1)
+        self.steps = StepperWidget(["Nguồn", "Nhân vật", "Phụ đề", "Âm thanh", "Xuất"],
+                                   nav_card, interactive=True)
+        self.steps.scene.go.connect(self._on_step_button_clicked)
+        self.step_buttons = self.steps.buttons
+        nav_layout.addWidget(self.steps, 1)
         self.btn_prev_step = PushButton(FluentIcon.LEFT_ARROW, "Bước trước", nav_card)
         self.btn_prev_step.setEnabled(False)
         self.btn_next_step = PrimaryPushButton(FluentIcon.RIGHT_ARROW, "Bước tiếp theo", nav_card)
+        show_when_enabled(self.btn_prev_step)
+        show_when_enabled(self.btn_next_step)
         nav_layout.addSpacing(8)
         nav_layout.addWidget(self.btn_prev_step)
         nav_layout.addWidget(self.btn_next_step)
@@ -1367,6 +1389,7 @@ class OmniVoiceInterface(ScrollArea):
         self.btn_clear_video.setIcon(FluentIcon.DELETE)
 
         self.btn_clear_video.setEnabled(False)
+        show_when_enabled(self.btn_clear_video)
 
         self.lbl_sub_video_info = CaptionLabel("Chưa nạp tệp phụ đề và video nguồn.", sub_file_card)
 
@@ -1378,9 +1401,10 @@ class OmniVoiceInterface(ScrollArea):
 
         sub_file_btn_row.addWidget(self.btn_clear_video)
 
-        sub_file_btn_row.addWidget(self.lbl_sub_video_info, 1)
+        sub_file_btn_row.addStretch(1)
 
         sub_file_layout.addLayout(sub_file_btn_row)
+        sub_file_layout.addWidget(self.lbl_sub_video_info)
         p0_layout.addWidget(sub_file_card)
 
         # Các thuộc tính tương thích ngược cho kiểm thử tự động
@@ -1469,15 +1493,12 @@ class OmniVoiceInterface(ScrollArea):
 
         general_voice_layout.addLayout(mode_row)
 
+        voice_samples = QWidget(general_voice_card)
+        sample_layout = QVBoxLayout(voice_samples)
+        sample_layout.setContentsMargins(0, 0, 0, 0)
         vn_catalog_row = QHBoxLayout()
 
         vn_catalog_row.setSpacing(10)
-
-        lbl_vn_cat = BodyLabel("Giọng đọc mẫu tiếng Việt:", general_voice_card)
-
-        setFont(lbl_vn_cat, 14, QFont.DemiBold)
-
-        lbl_vn_cat.setWordWrap(True)
 
         self.combo_vn_catalog = ComboBox(general_voice_card)
 
@@ -1505,17 +1526,15 @@ class OmniVoiceInterface(ScrollArea):
 
         self.btn_use_vn_voice_as_ref.setEnabled(False)
 
-        vn_catalog_row.addWidget(lbl_vn_cat)
-
-        vn_catalog_row.addWidget(self.combo_vn_catalog)
-
-        vn_catalog_row.addWidget(self.edit_vn_sample_text, 1)
+        vn_catalog_row.addWidget(self.combo_vn_catalog, 1)
 
         vn_catalog_row.addWidget(self.btn_preview_vn_voice)
 
         vn_catalog_row.addWidget(self.btn_use_vn_voice_as_ref)
 
-        general_voice_layout.addLayout(vn_catalog_row)
+        sample_layout.addWidget(self.edit_vn_sample_text)
+        sample_layout.addLayout(vn_catalog_row)
+        general_voice_layout.addWidget(Fold("Nghe và chọn giọng mẫu tiếng Việt", voice_samples, general_voice_card))
 
         default_voice_layout.addWidget(general_voice_card)
 
@@ -2785,7 +2804,7 @@ class OmniVoiceInterface(ScrollArea):
 
         # =====================================================================
 
-        bottom_card = CardWidget(self.container)
+        bottom_card = StudioPanel(self.container)
 
         bottom_layout = QHBoxLayout(bottom_card)
 
@@ -3269,29 +3288,20 @@ class OmniVoiceInterface(ScrollArea):
         has_video = bool(self.current_video_path and os.path.exists(self.current_video_path))
         has_cast = len(self.speaker_profiles) > 0
         ms_mode = self._get_selected_multi_speaker_mode()
+        if hasattr(self, "btn_next_step"):
+            needs_source = self.current_step_index == 0 and not (has_subs or has_video or has_cast)
+            needs_subs = self.current_step_index in (1, 3) and not has_subs
+            self.btn_next_step.setText("Chọn phụ đề" if needs_source or needs_subs else "Bước tiếp theo")
+            self.btn_next_step.setIcon(FluentIcon.DOCUMENT if needs_source or needs_subs else FluentIcon.RIGHT_ARROW)
 
-        for idx, btn in enumerate(self.step_buttons):
-            if not self._is_valid_widget(btn):
-                continue
-            if idx == self.current_step_index:
-                style_step(btn, "current")
-            else:
-                is_completed = False
-                if idx == 0 and (has_subs or has_video):
-                    is_completed = True
-                elif idx == 1 and (has_cast or ms_mode == "single"):
-                    is_completed = True
-                elif idx == 2 and has_subs:
-                    is_completed = True
-                elif idx == 3 and getattr(self, "last_generated_audio_path", None):
-                    is_completed = True
-                elif idx == 4 and getattr(self, "last_exported_video_path", None):
-                    is_completed = True
-
-                if is_completed:
-                    style_step(btn, "done")
-                else:
-                    style_step(btn, "waiting")
+        if self.step_buttons:
+            completed = [has_subs or has_video, has_cast or (ms_mode == "single" and (has_subs or has_video)),
+                         has_subs, getattr(self, "last_generated_audio_path", None),
+                         getattr(self, "last_exported_video_path", None)]
+            self.steps.scene.setProperty("phases", [
+                "current" if idx == self.current_step_index else "done" if done else "waiting"
+                for idx, done in enumerate(completed)
+            ])
 
     def _on_step_button_clicked(self, step_idx: int):
 
@@ -3342,6 +3352,11 @@ class OmniVoiceInterface(ScrollArea):
         if self.current_step_index < self.step_stack.count() - 1:
 
             target = self.current_step_index + 1
+            if not self.subtitle_blocks and (target in (2, 4) or
+                    (target == 1 and not (self.current_video_path or self.speaker_profiles))):
+                self.btn_load_srt.click()
+                if not self.subtitle_blocks:
+                    return
 
             if self._can_switch_to_step(target):
 
@@ -6198,6 +6213,14 @@ class OmniVoiceInterface(ScrollArea):
 
         """
 
+        if not self.btn_load_srt.isEnabled():
+            InfoBar.warning("Đang xử lý", "Chờ tác vụ lồng tiếng hoàn tất trước khi đổi nguồn.", parent=self)
+            return
+        if blocks is None and srt_path:
+            blocks = self._read_subtitle_blocks(srt_path)
+            if not blocks:
+                return
+
         self.workspace_pivot.setCurrentItem("sub_dub_page")
 
         self.workspace_stack.setCurrentIndex(1)
@@ -6247,10 +6270,6 @@ class OmniVoiceInterface(ScrollArea):
             self._populate_subtitle_table()
             self._update_casting_table()
 
-        elif self.current_subtitle_path:
-
-            self._load_subtitle_file_internal(self.current_subtitle_path)
-
         else:
 
             self.subtitle_blocks = []
@@ -6259,6 +6278,8 @@ class OmniVoiceInterface(ScrollArea):
             self._update_casting_table()
 
         self._update_sub_video_status_label()
+        if hasattr(self, "step_stack"):
+            self._switch_to_step(0)
         if hasattr(self, 'casting_progress_bar'):
             self.casting_progress_bar.update_progress(self.subtitle_blocks)
 
@@ -6294,61 +6315,35 @@ class OmniVoiceInterface(ScrollArea):
 
             self._load_subtitle_file_internal(filepath)
 
-    def _load_subtitle_file_internal(self, filepath: str):
-
+    def _read_subtitle_blocks(self, filepath):
         try:
-
-            content = Path(filepath).read_text(encoding="utf-8", errors="ignore")
-
+            content = SubtitleTranslator._read_text_with_fallback(Path(filepath))
             blocks = parse_srt(content)
-
-            if not blocks and filepath.lower().endswith(".ass"):
-
+            if not blocks and str(filepath).lower().endswith(".ass"):
                 blocks = self._parse_ass_fallback(content)
-
-            self.subtitle_blocks = blocks
-
-            self.current_subtitle_path = filepath
-
-            self.speaker_profiles = {}
-
-            self.is_speakers_detected = False
-
-            self.lbl_speaker_summary.setText(
-
-                "Mẹo: Bấm Tự động nhận diện nhiều người nói để hệ thống tự tách giọng từng nhân vật từ video hoặc phân vai hội thoại từ tệp phụ đề."
-
-            )
-
-            self._populate_subtitle_table()
-
-            self._update_casting_table()
-
-            self._update_sub_video_status_label()
-
-            self._update_subtitle_action_buttons()
-
             if not blocks:
+                raise ValueError(f"{Path(filepath).name} không chứa câu thoại hợp lệ.")
+            return blocks
+        except (OSError, ValueError, IndexError) as exc:
+            InfoBar.error("Lỗi đọc phụ đề", str(exc), parent=self, duration=4000)
+            return None
 
-                InfoBar.error(
-
-                    "Không tìm thấy phụ đề hợp lệ",
-
-                    f"Tệp {os.path.basename(filepath)} không chứa câu thoại nào đúng định dạng SRT/VTT/ASS.",
-
-                    parent=self,
-
-                    duration=4000,
-
-                )
-
-            else:
-
-                InfoBar.success("Đã nạp phụ đề", f"{len(blocks)} câu thoại từ {os.path.basename(filepath)}", parent=self, duration=2500)
-
-        except Exception as e:
-
-            InfoBar.error("Lỗi đọc phụ đề", str(e), parent=self, duration=4000)
+    def _load_subtitle_file_internal(self, filepath: str):
+        if not self.btn_load_srt.isEnabled():
+            return False
+        blocks = self._read_subtitle_blocks(filepath)
+        if not blocks:
+            return False
+        self.subtitle_blocks = blocks
+        self.current_subtitle_path = filepath
+        self.speaker_profiles = {}
+        self.is_speakers_detected = False
+        self.lbl_speaker_summary.setText("Nhận diện người nói từ video hoặc phân vai theo câu thoại.")
+        self._populate_subtitle_table()
+        self._update_casting_table()
+        self._update_sub_video_status_label()
+        self._update_subtitle_action_buttons()
+        return True
 
     def _parse_ass_fallback(self, content: str) -> List[SubtitleBlock]:
 
@@ -6419,6 +6414,8 @@ class OmniVoiceInterface(ScrollArea):
             InfoBar.success("Đã chọn video nguồn", os.path.basename(filepath), parent=self, duration=2500)
 
     def _update_sub_video_status_label(self):
+        if hasattr(self, "step_buttons"):
+            self._update_step_navigation_states()
         sub_name = os.path.basename(self.current_subtitle_path) if self.current_subtitle_path else "Chưa chọn"
         vid_name = os.path.basename(self.current_video_path) if self.current_video_path else "Chưa chọn"
         self.lbl_sub_video_info.setText(f"Phụ đề: {sub_name} — {len(self.subtitle_blocks)} câu | Video: {vid_name}")
@@ -7775,6 +7772,7 @@ class OmniVoiceInterface(ScrollArea):
 
         """Quản lý tập trung trạng thái khóa/mở khóa bảng phụ đề và toàn bộ điều khiển khi luồng nền hoạt động."""
 
+        self.setAcceptDrops(not running)
         self.btn_studio_synth.setEnabled(not running)
 
         self.btn_preview_vn_voice.setEnabled(not running)
@@ -8473,7 +8471,7 @@ class OmniVoiceInterface(ScrollArea):
 
         if hasattr(self, "btn_next_step"):
 
-            self.btn_next_step.setText("Bước tiếp theo")
+            self._update_step_navigation_states()
 
         self.btn_preview_vn_voice.setText("Nghe thử tiếng Việt")
 

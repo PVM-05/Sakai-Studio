@@ -66,7 +66,7 @@ imageio-ffmpeg>=0.5.1
 # RapidOCR runs PP-OCR via ONNX Runtime by default, can use OpenVINO when
 # openvino is installed on CPU/Intel systems, and stays free of the upstream
 # paddlepaddle memory-leak issues.
-rapidocr>=2.0.0,<4.0.0; python_version>="3.10"
+rapidocr>=3.9.0,<4.0.0; python_version>="3.10"
 rapidocr-onnxruntime>=1.4.0,<2.0.0; python_version<"3.10"
 paddleocr>=3.0.0,<4.0.0
 # surya-ocr>=0.9.0  # Optional: fast layout-aware detection (GPL -- see license)
@@ -94,10 +94,10 @@ scipy>=1.11.0
 pyannote.audio==3.1.1
 
 # Desktop GUI (PySide6 & Fluent Widgets)
-PySide6>=6.5.0
+PySide6>=6.8.0
 PySide6-Fluent-Widgets>=1.10.0
 
 # YT-DLP Video Downloader
-yt-dlp
+yt-dlp[default]>=2026.11.23
 quickjs
 

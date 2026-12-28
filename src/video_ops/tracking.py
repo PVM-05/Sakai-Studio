@@ -1,3 +1,5 @@
+# EN: Smooths text boxes over time with a Kalman filter.
+# VI: Làm mượt vị trí hộp chữ theo thời gian bằng bộ lọc Kalman.
 """Kalman-based subtitle tracking + helpers.
 
 Extracted from processor.py as part of RFP-L-1. Provides:

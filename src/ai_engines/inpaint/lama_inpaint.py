@@ -1,3 +1,5 @@
+# EN: Wrapper of the LaMa model, which repairs each image on its own.
+# VI: Lớp bọc mô hình LaMa, phục hồi từng ảnh một cách độc lập.
 import os
 import gc
 from typing import Union, List
@@ -138,8 +140,8 @@ class LamaInpaint:
 
     def __call__(self, input_frames: List[np.ndarray], input_mask):
         """
-        :param input_frames: 原视频帧
-        :param input_mask: 字幕区域mask (numpy array hoặc list các mask per-frame)
+        :param input_frames: input video frames / các khung hình đầu vào
+        :param input_mask: subtitle mask / mặt nạ vùng phụ đề (numpy array hoặc list các mask per-frame)
         """
         is_mask_list = isinstance(input_mask, (list, tuple))
         is_dict_mask = isinstance(input_mask, dict)
@@ -185,14 +187,15 @@ class LamaInpaint:
         # Mở rộng ngữ cảnh nền 96px giúp tích chập tần số FFC đọc đủ cấu trúc xung quanh
         split_h = int(W_ori * 3 / 16)
         inpaint_area = get_inpaint_area_by_mask(W_ori, H_ori, split_h, calc_mask, multiple=8, padding=96)
-        # 高分辨率帧存储列表
+        # EN: High-resolution frames
+        # VI: Danh sách khung hình độ phân giải gốc
         frames_hr = [f.copy() for f in input_frames]
-        comps = {}  # 存放补全后帧的字典
-        # 存储最终的视频帧
+        comps = {}
         inpainted_frames = []
 
         for k in range(len(inpaint_area)):
-            # 收集该区域的所有裁剪帧和遮罩
+            # EN: Collect every cropped frame and mask of this region
+            # VI: Gom mọi khung đã cắt và mặt nạ của vùng này
             cropped_frames = []
             cropped_masks = []
             for j in range(len(frames_hr)):
@@ -232,7 +235,6 @@ class LamaInpaint:
                 comps[k] = out_k
             del cropped_frames, cropped_masks
 
-        # 如果存在去除部分
         if inpaint_area:
             feather_px = getattr(config.maskFeather, 'value', 4) if hasattr(config, 'maskFeather') else 4
             for j in range(len(frames_hr)):
@@ -257,7 +259,8 @@ class LamaInpaint:
                     frame[inpaint_area[k][0]:inpaint_area[k][1], inpaint_area[k][2]:inpaint_area[k][3], :] = blended
                 inpainted_frames.append(frame)
         else:
-            # 无需处理的区域，返回原始帧
+            # EN: Nothing to repair, return the original frames
+            # VI: Không có vùng cần sửa, trả lại khung gốc
             inpainted_frames = frames_hr
 
         if torch.cuda.is_available():

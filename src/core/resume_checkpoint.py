@@ -1,3 +1,7 @@
+# EN: Saves progress of a long job so it can continue later. Fingerprints of the file and
+# settings prevent resuming with different data.
+# VI: Lưu tiến độ của công việc dài để chạy tiếp sau. Dấu nhận dạng của tệp và thiết lập giúp
+# tránh chạy tiếp với dữ liệu khác.
 """Durable pause/resume checkpoints for long video runs."""
 
 from __future__ import annotations

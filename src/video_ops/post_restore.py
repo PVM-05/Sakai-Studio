@@ -1,3 +1,6 @@
+# EN: Optional steps after restoration: upscaling, watermark, subtitles and film grain.
+# VI: Các bước tùy chọn sau khi phục hồi nền: phóng to, đóng dấu, chèn phụ đề và thêm hạt
+# phim.
 """Optional post-restore passes that run after the inpaint stage.
 
 RM-78 Real-ESRGAN super-resolution and RM-80 film-grain re-synthesis

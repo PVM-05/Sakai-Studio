@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+# EN: Checks and cleans the voice sample before it is used for cloning.
+# VI: Kiểm tra và làm sạch mẫu giọng trước khi dùng để nhái giọng.
 """
 Mô-đun kiểm định chất lượng và chuẩn hóa âm thanh mẫu tham chiếu cho OmniVoice.
 Cung cấp thuật toán chuẩn hóa năng lượng âm thanh chuẩn LUFS, khử nhiễu quang phổ,

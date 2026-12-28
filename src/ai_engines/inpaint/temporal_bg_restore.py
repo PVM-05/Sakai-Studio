@@ -1,3 +1,5 @@
+# EN: Copies background pixels that become visible in other frames of the same scene.
+# VI: Lấy điểm ảnh nền lộ ra ở các khung hình khác trong cùng cảnh.
 from __future__ import annotations
 
 from typing import List, Tuple, Union

@@ -1,3 +1,4 @@
+# EN: Optional sharpening of each frame with the Real-ESRGAN model.
 """Mục Làm nét bằng AI: dựng lại từng khung bằng mô hình Real-ESRGAN cho video hoạt hình."""
 from __future__ import annotations
 

@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+# EN: Separates speech from music and noise.
 """
 Voice Separator — Tách giọng nói khỏi nhạc nền / tiếng ồn.
 

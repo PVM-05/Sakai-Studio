@@ -1,4 +1,8 @@
 # -*- coding: utf-8 -*-
+# EN: Finds out who speaks each line. Voices are converted to vectors, and similar vectors are
+# grouped into one speaker.
+# VI: Xác định ai nói từng câu. Giọng nói được chuyển thành vector, các vector giống nhau được
+# gom thành một người nói.
 """
 Bộ điều phối nhận diện và phân đoạn người nói (Tầng 2).
 Thực hiện phân cụm khoảng cách cosin, phân loại 3 mức độ tin cậy và gán danh tính nhân vật
@@ -37,6 +41,10 @@ class ConfidenceLevel(Enum):
     UNASSIGNED = "unassigned"
 
 
+# EN: Everything known about one character. When user_locked is set, automatic steps must not
+# change the profile.
+# VI: Toàn bộ thông tin về một nhân vật. Khi user_locked được bật, các bước tự động không được
+# sửa hồ sơ này.
 @dataclass
 class CharacterVoiceProfile:
     """Hồ sơ cấu hình giọng nói và danh tính nhân vật thống nhất theo đặc tả."""
@@ -600,6 +608,8 @@ def extract_chunk_f0(chunk: np.ndarray, sample_rate: int) -> Optional[float]:
     return float(np.median(frame_f0s))
 
 
+# EN: Estimates how many people speak in the video.
+# VI: Ước lượng số người nói trong video.
 def estimate_optimal_clusters(
     embeddings: np.ndarray,
     min_k: int = 1,
@@ -989,6 +999,8 @@ def agglomerative_cluster_embeddings(
     return labels
 
 
+# EN: Groups voices by cosine distance and grades how certain each result is.
+# VI: Gom nhóm giọng theo khoảng cách cosin và xếp mức tin cậy cho từng kết quả.
 def cosine_cluster_embeddings(
     embeddings: np.ndarray,
     valid_indices: List[int],
@@ -1286,6 +1298,10 @@ def _calculate_safe_audio_padding(
     return pad_before, pad_after
 
 
+# EN: Runs the full process: audio, voice vectors, grouping, optional visual check. Lines
+# locked by the user are kept.
+# VI: Chạy toàn bộ quy trình: âm thanh, vector giọng nói, gom nhóm, kiểm chứng bằng hình ảnh
+# nếu có. Câu do người dùng khóa được giữ nguyên.
 class SpeakerDiarizationCoordinator:
     """Bộ điều phối toàn diện cho quá trình nhận diện người nói và đối chiếu mốc phụ đề."""
 
