@@ -116,3 +116,8 @@ scratch/
 .superpowers/
 graphify-out/
 
+# Local development tools, plans and generated test output
+/.agents/
+/docs/superpowers/
+/test.ass
+/venv-ai/
