@@ -8,81 +8,39 @@ Item {
     property color accent
     property color surface
     property bool dark
-    property bool compact: false
-    property var tools: []
     property string activeRoute: ""
+    readonly property bool editing: activeRoute === "HomeSubInterface"
     signal activate(string route)
-    implicitHeight: 36
-    implicitWidth: row.implicitWidth
+    implicitHeight: 32
+    implicitWidth: 128
 
-    function layoutTabs(): void { row.forceLayout() }
-
-    Row {
-        id: row
-        objectName: "toolRow"
-        spacing: 3
-        Repeater {
-            model: bar.tools
-            delegate: Rectangle {
-                id: tab
-                required property var modelData
-                required property int index
-                readonly property bool selected: bar.activeRoute === modelData.route
-                objectName: modelData.route
-                width: Math.ceil(label.implicitWidth) + (bar.compact ? 39 : 47)
-                height: bar.height
-                radius: 7
-                color: area.pressed ? Qt.alpha(bar.accent, 0.28)
-                     : selected ? Qt.alpha(bar.accent, 0.16)
-                     : area.containsMouse ? Qt.alpha(bar.ink, 0.08) : "transparent"
-                border.width: activeFocus ? 1 : 0
-                border.color: bar.accent
-                Behavior on color { ColorAnimation { duration: 120 } }
-                activeFocusOnTab: true
-                Accessible.role: Accessible.PageTab
-                Accessible.name: modelData.name + " (Ctrl+" + (index + 1) + ")"
-                Accessible.selected: selected
-                Accessible.onPressAction: bar.activate(modelData.route)
-                Keys.onSpacePressed: bar.activate(modelData.route)
-                Keys.onReturnPressed: bar.activate(modelData.route)
-                Keys.onRightPressed: nextItemInFocusChain(true).forceActiveFocus()
-                Keys.onLeftPressed: nextItemInFocusChain(false).forceActiveFocus()
-                Image {
-                    x: bar.compact ? 9 : 12
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 15
-                    height: 15
-                    sourceSize: Qt.size(18, 18)
-                    source: bar.dark ? tab.modelData.lightIcon : tab.modelData.darkIcon
-                    opacity: tab.selected || area.containsMouse ? 1 : 0.78
-                }
-                Text {
-                    id: label
-                    x: bar.compact ? 30 : 34
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: tab.selected ? bar.accent : bar.ink
-                    text: bar.compact ? tab.modelData.shortName : tab.modelData.label
-                    textFormat: Text.PlainText
-                    font.pixelSize: 13
-                    font.weight: Font.DemiBold
-                }
-                Rectangle {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.bottom: parent.bottom
-                    width: tab.selected ? parent.width * 0.48 : 0
-                    height: 2
-                    radius: 1
-                    color: bar.accent
-                    Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                }
-                MouseArea {
-                    id: area
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: bar.activate(tab.modelData.route)
-                }
-            }
+    Rectangle {
+        anchors.fill: parent
+        color: area.pressed ? Qt.alpha(bar.accent, .25)
+             : area.containsMouse || bar.editing ? Qt.alpha(bar.accent, .15) : "transparent"
+        radius: 7
+        border.color: bar.accent
+        border.width: activeFocus ? 1 : 0
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Button
+        Accessible.name: label.text + " (Ctrl+1)"
+        Accessible.onPressAction: bar.activate("HomeSubInterface")
+        Keys.onSpacePressed: bar.activate("HomeSubInterface")
+        Keys.onReturnPressed: bar.activate("HomeSubInterface")
+        Text {
+            id: label
+            anchors.centerIn: parent
+            color: bar.editing ? bar.accent : bar.ink
+            text: bar.editing ? "Dựng video" : "←  Về bàn dựng"
+            font.pixelSize: 13
+            font.weight: Font.DemiBold
+        }
+        MouseArea {
+            id: area
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: bar.activate("HomeSubInterface")
         }
     }
 }

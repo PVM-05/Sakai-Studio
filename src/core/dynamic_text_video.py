@@ -384,6 +384,8 @@ def export(source, destination, tracks, use_lama, stop, progress, *, batches=Non
     if any(t.action == "replace" and not t.vi.strip() for t in active):
         raise ValueError("Còn cụm chữ cần Việt hóa chưa có bản dịch.")
     dt.check_stop(stop)
+    if active and all(t.caption_only or t.action == "protect" for t in active):
+        use_lama = "overlay"
     first, fps, total = read_frame(source, 0)
     h,w = first.shape[:2]
     manager = ProcessManager.instance()
@@ -392,15 +394,21 @@ def export(source, destination, tracks, use_lama, stop, progress, *, batches=Non
     dt.check_stop(stop)
     with tempfile.TemporaryDirectory(dir=path.parent, prefix=".sakai-") as tmp:
         target = Path(tmp)/"result.mp4"
+        from src.core.audio_stems import StemMix
         mapping = ["-map", "1:a?"]
-        if audio_plan is not None:
+        soundtrack = str(source)
+        if isinstance(audio_plan, StemMix):
+            progress(0,"Đang trộn lời thoại với nền gốc…")
+            soundtrack = audio_plan.render(Path(tmp)/"mix.wav",fps,total,stop)
+            audio = ["-c:a","aac","-b:a","192k"] + (audio[audio.index("-bsf:v"):] if "-bsf:v" in audio else [])
+        elif audio_plan is not None:
             graph = Path(tmp)/"audio.txt"
             graph.write_text(audio_filter(audio_plan, total, fps), encoding="ascii")
             mapping = ["-filter_complex_script", str(graph), "-map", "[edited]"]
             audio = ["-c:a", "aac", "-b:a", "192k"] + (audio[audio.index("-bsf:v"):] if "-bsf:v" in audio else [])
         cmd = [cli.ffmpeg_path, "-v", "error", "-nostdin",
                "-f", "rawvideo", "-pixel_format", "bgr24", "-video_size", f"{w}x{h}",
-               "-framerate", rate, "-i", "pipe:0", "-i", str(source),
+               "-framerate", rate, "-i", "pipe:0", "-i", soundtrack,
                "-map", "0:v:0", *mapping, *_encoder(use_lama in ("compact","overlay")),
                # The default conversion rounds down, which darkens every frame and tints it green.
                "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=flags=bicubic+accurate_rnd+full_chroma_int+full_chroma_inp",
@@ -465,8 +473,8 @@ def save_draft(path, source, tracks, *, mode=None, project=None):
         raise ValueError("Không ghi bản nháp vào video gốc.")
     data = {"version":1, "video":_identity(source), "tracks":[
         {"text":t.text, "vi":t.vi, "action":t.action, "review_reason":t.review_reason, "style":t.style, "light":t.light, "start":t.start, "end":t.end,
-         "fade_in":t.fade_in,"fade_out":t.fade_out,"touchup":t.touchup,"companion":t.companion,"face":t.face,"ink":t.ink,"outline":t.outline,
-         "windows":t.windows, "samples":{i:q.tolist() for i,q in t.samples.items()},
+         "fade_in":t.fade_in,"fade_out":t.fade_out,"touchup":t.touchup,"companion":t.companion,"face":t.face,"caption_only":t.caption_only,"font_scale":t.font_scale,"ink":t.ink,"outline":t.outline,
+         "windows":t.windows, "segment_text":t.segment_text, "samples":{i:q.tolist() for i,q in t.samples.items()},
          "corrections":{i:q.tolist() for i,q in t.corrections.items()}} for t in tracks]}
     if project is not None:
         data["project"] = project
@@ -498,6 +506,10 @@ def load_draft(path, source, total, *, with_mode=False):
                      bool(row["light"]),points(row["corrections"]),row.get("style","plain"),
                      row.get("touchup") is True,row.get("face","bold"),row.get("ink",""),
                      row.get("outline",True) is True)
+        t.caption_only = row.get("caption_only") is True
+        t.font_scale = row.get("font_scale",100)
+        if type(t.font_scale) is not int or not 50 <= t.font_scale <= 180:
+            raise ValueError("Cỡ chữ trong bản nháp không hợp lệ.")
         t.companion = row.get("companion") is True
         t.review_reason = str(row.get("review_reason") or "")[:180]
         for key in ("fade_in","fade_out"):
@@ -514,6 +526,7 @@ def load_draft(path, source, total, *, with_mode=False):
         if t.action not in ("keep","erase","replace","protect") or not t.start <= start <= end <= t.end:
             raise ValueError("Thời gian hoặc thao tác trong bản nháp không hợp lệ.")
         t.start,t.end = start,end
+        t.segment_text = {int(k):str(v) for k,v in row.get("segment_text",{}).items()}
         if row.get("windows") is not None:
             t.windows = []
             for a,b,src in row["windows"]:

@@ -14,6 +14,9 @@ from src.desktop.ui.component.quick import ClipCover, QuickSurface
 
 class _TimeRuler(QWidget):
     cue_clicked = Signal(int)
+    edit_requested = Signal(str, int, str, int)
+    clip_pressed = Signal(str, int)
+    translated_clicked = Signal(int)
     SOURCE_HEIGHT = 48
     CUE_HEIGHT = 24
     AUDIO_HEIGHT = 26
@@ -26,8 +29,12 @@ class _TimeRuler(QWidget):
         self.show_regions = True
         self.source_name = ""
         self.thumbnail = QPixmap()
+        self.editable = False
+        self.translations = {}
+        self.grabbed = None
         self.cues = []
         self.speech = []
+        self.bed_height = 0
         self.selected_cue = -1
         self.setFixedHeight(self.SOURCE_HEIGHT)
         self.setMouseTracking(True)
@@ -74,15 +81,17 @@ class _TimeRuler(QWidget):
                          if self.show_regions else [])
         root.setProperty("selection", self.selected_cue)
         root.setProperty("hasCues", bool(self.cues))
+        root.setProperty("hasTranslation", bool(self.translations))
+        root.setProperty("editable", self.editable)
         root.setProperty("cueHeight", self.CUE_HEIGHT)
         scale = max(1, self.width() - 12) / max(1, frames)
         left, right = (offset - 9) / scale, (offset + width - 6) / scale
         root.setProperty("cues", [
-            dict(row=row, start=max(0, start), stop=min(frames, end + 1), label=label)
+            dict(row=row, start=max(0, start), stop=min(frames, end + 1), label=label, translated=self.translations.get(row,""))
             for row, start, end, label in self.cues if start <= right and end + 1 >= left
         ])
-        root.setProperty("speech", [dict(start=a, stop=b, label=text)
-                                    for a,b,text in self.speech if a <= right and b >= left])
+        root.setProperty("speech", [dict(start=a, stop=b, label=text, row=i)
+                                    for i,(a,b,text) in enumerate(self.speech) if a <= right and b >= left])
         self.sync_position()
 
     def leaveEvent(self, event):
@@ -94,6 +103,14 @@ class _TimeRuler(QWidget):
         if event.button() == Qt.LeftButton and slider.isEnabled() and slider.maximum() > slider.minimum():
             if self.player.is_playing:
                 self.player.toggle_play_pause()
+            if self.editable:
+                hit = self.hit_clip(event.position())
+                if hit:
+                    lane, row, start, stop, edge, top = hit
+                    self.grabbed = (hit, event.position().x())
+                    self.clip_pressed.emit(lane, row)
+                    event.accept()
+                    return
             if self._pick_cue(event.position()):
                 event.accept()
                 return
@@ -106,6 +123,43 @@ class _TimeRuler(QWidget):
             event.accept()
             return
         super().mousePressEvent(event)
+
+    def hit_clip(self, pos):
+        bottom = self.height()-self.bed_height
+        if pos.y() >= bottom:
+            return
+        if self.speech and pos.y() >= bottom-self.AUDIO_HEIGHT:
+            items = ((i,a,b-1,t) for i,(a,b,t) in reversed(list(enumerate(self.speech))))
+            top, lane = bottom-self.AUDIO_HEIGHT, "audio"
+        else:
+            top = self.CUE_TOP
+            if not top <= pos.y() < top+self.CUE_HEIGHT*(1+bool(self.translations)):
+                return
+            if self.translations and pos.y() < top+self.CUE_HEIGHT:
+                lane = "translation"
+            else:
+                lane = "text"
+                top += self.CUE_HEIGHT*bool(self.translations)
+            items = reversed(self.cues)
+        for row,a,b,_ in items:
+            rect = self._cue_rect(a,b)
+            if rect.left() <= pos.x() < rect.right():
+                edge = min(6, rect.width()/4)
+                op = "left" if pos.x()-rect.left()<edge else "right" if rect.right()-pos.x()<edge else "move"
+                return lane,row,a,b+1,op,top
+
+    def _drag(self, x):
+        (lane,row,a,b,op,top),origin = self.grabbed
+        total = self.player.video_slider.maximum()
+        delta = round((x-origin)*(total-1)/max(1,self.width()-12))
+        if op == "left":
+            a = max(a, min(b-1, a+delta))
+        elif op == "right":
+            b = min(b, max(a+1,b+delta))
+        else:
+            shift = min(total-b,max(-a,delta))
+            a,b = a+shift,b+shift
+        return lane,row,a,b,op,top
 
     def _pick_cue(self, pos):
         if not self.CUE_TOP <= pos.y() < self.CUE_TOP+self.CUE_HEIGHT:
@@ -122,10 +176,17 @@ class _TimeRuler(QWidget):
         scale = max(1, self.width() - 12) / frames
         left = min(max(0, start), frames) * scale
         right = min(max(0, end + 1), frames) * scale
-        return QRectF(6 + left, self.CUE_TOP + 2, max(3, right - left), self.CUE_HEIGHT - 4)
+        return QRectF(6 + left, self.CUE_TOP + 2 + self.CUE_HEIGHT*bool(self.translations), max(3, right - left), self.CUE_HEIGHT - 4)
 
     def mouseMoveEvent(self, event):
         slider = self.player.video_slider
+        if self.editable:
+            if self.grabbed:
+                lane,row,a,b,op,top = self._drag(event.position().x())
+                self.view.scene.setProperty("ghost", dict(start=a,stop=b,y=top))
+            else:
+                hit = self.hit_clip(event.position())
+                self.setCursor(Qt.SizeHorCursor if hit and hit[4] != "move" else Qt.OpenHandCursor if hit else Qt.PointingHandCursor)
         fraction = max(0.0, min(1.0, (event.position().x() - 6) / max(1, self.width() - 12)))
         self.view.scene.setProperty("hoverY", int(event.position().y()))
         self.view.scene.setProperty("hoverFrame", round(fraction * (slider.maximum() - slider.minimum())))
@@ -137,6 +198,22 @@ class _TimeRuler(QWidget):
 
     def mouseReleaseEvent(self, event):
         slider = self.player.video_slider
+        if self.grabbed and event.button() == Qt.LeftButton:
+            lane,row,a,b,op,top = self._drag(event.position().x())
+            original, origin = self.grabbed
+            self.grabbed = None
+            self.view.scene.setProperty("ghost", None)
+            if abs(event.position().x()-origin) >= 3:
+                if (a,b) != original[2:4]:
+                    self.edit_requested.emit(lane,row,op,b if op == "right" else a)
+            elif lane == "audio":
+                slider.seek_at(event.position().x())
+            elif lane == "translation":
+                self.translated_clicked.emit(row)
+            else:
+                self.cue_clicked.emit(row)
+            event.accept()
+            return
         if slider.isSliderDown() and event.button() == Qt.LeftButton:
             start, self.drag_start = self.drag_start, None
             if start is not None and self.show_regions and slider.isEnabled():
@@ -221,6 +298,7 @@ class Timeline(StudioPanel):
         self.lane_toggle.setToolTip("Chuyển giữa câu SRT và các vùng chữ OCR")
         self.lane_toggle.hide()
         heading.addWidget(self.lane_toggle)
+        self.heading = heading
         self.readout = caption("", self)
         self.readout.setTextFormat(Qt.PlainText)
         self.readout.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -356,7 +434,8 @@ class Timeline(StudioPanel):
         voice = bool(ruler.speech)
         self.readout.setVisible(bool(ruler.cues or voice) and not self._region_mode)
         speech = ruler.view.scene.property("currentSpeech") or ""
-        detail = "  ·  ".join(filter(None, (text, "Giọng nói  " + speech if speech and speech != text else "")))
+        voice_text = speech if speech=="Âm thanh gốc" else "Giọng nói  "+speech
+        detail = "  ·  ".join(filter(None, (text, voice_text if speech and speech != text else "")))
         self.readout.setText(detail[:65])
         self.readout.setToolTip(detail)
 
@@ -378,6 +457,8 @@ class Timeline(StudioPanel):
         if path == self._source_path:
             return
         self._source_path = path
+        self.ruler.translations = {}
+        self.ruler.grabbed = None
         self.lane_toggle.setChecked(False)
         self.set_audio([], [])
         self.set_rows([])
@@ -395,7 +476,7 @@ class Timeline(StudioPanel):
         self._sync_controls()
 
     def set_cues(self, tracks, selected=-1, *, visible=None):
-        cues = [(row, track.start, track.end, (track.vi or track.text or "").partition("\n")[0])
+        cues = [(row, track.start, track.end, (track.text or "").partition("\n")[0])
                 for row, track in enumerate(tracks) if track.action != "protect" and (visible is None or row in visible)]
         self.set_rows(cues, selected)
 
@@ -415,8 +496,10 @@ class Timeline(StudioPanel):
 
     def _resize_lanes(self):
         height = self.ruler.SOURCE_HEIGHT + (self.ruler.CUE_HEIGHT if self.ruler.cues else 0)
+        if self.ruler.translations:
+            height += self.ruler.CUE_HEIGHT
         if self.ruler.view.scene.property("hasAudio"):
-            height += self.ruler.AUDIO_HEIGHT
+            height += self.ruler.AUDIO_HEIGHT + self.ruler.bed_height
         if height != self.ruler.height():
             self.ruler.setFixedHeight(height)
             self.track_scroll.sync_height()

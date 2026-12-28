@@ -328,7 +328,8 @@ class SubtitleExtractorGUI(FluentWindowBase):
         home.video_display_component.ab_state_changed.connect(self._sync_source_actions)
 
     def _return_to_workspace(self):
-        self._activate_workspace(self._last_workspace)
+        route = self.workspace_bar.scene.property("activeRoute")
+        self._activate_workspace("HomeSubInterface" if route in self.workspace_routes else self._last_workspace)
 
     def _sync_source_actions(self):
         home = self.homeInterface
@@ -362,10 +363,12 @@ class SubtitleExtractorGUI(FluentWindowBase):
         toolbar.setAccessibleName("Công cụ dựng video")
         toolbar.setFocusPolicy(Qt.StrongFocus)
         self.workspace_routes = {}
-        compact = {"YtdlpSubInterface": "Tải", "ExtractorSubInterface": "Trích", "TranslationSubInterface": "Dịch"}
-        tools = []
+        self.tool_button = TransparentDropDownPushButton("Công cụ", self.titleBar)
+        menu = self.tool_menu = RoundMenu(parent=self.tool_button)
+        self.tool_button.setMenu(menu)
+        self.tool_actions = {}
         routes = []
-        for index, label in ((3, "Xóa chữ"), (0, "Tải video"), (1, "Trích xuất"), (2, "Dịch phụ đề")):
+        for index, label in ((3, "Dựng video"), (0, "Tải video"), (1, "Trích xuất"), (2, "Dịch phụ đề")):
             key, name, icon = TOOLS[index]
             routes.append((key, label, name, icon, lambda i=index: self.open_tool(i)))
         routes.extend((
@@ -376,16 +379,20 @@ class SubtitleExtractorGUI(FluentWindowBase):
         ))
         for number, (key, label, name, icon, open_page) in enumerate(routes, 1):
             self.workspace_routes[key] = (label, name, open_page)
-            tools.append(dict(route=key, label=label, name=name, shortName=compact.get(key, label),
-                              lightIcon="qrc" + icon.path(Theme.DARK), darkIcon="qrc" + icon.path(Theme.LIGHT)))
+            if number > 1:
+                action = Action(icon, name, menu)
+                action.setShortcut(QtGui.QKeySequence(f"Ctrl+{number}"))
+                action.triggered.connect(lambda checked=False, fn=open_page: fn())
+                menu.addAction(action)
+                self.tool_actions[key] = action
             shortcut = QtGui.QShortcut(QtGui.QKeySequence(f"Ctrl+{number}"), self)
             shortcut.activated.connect(open_page)
         toolbar.scene.activate.connect(self._activate_workspace)
-        toolbar.scene.setProperty("tools", tools)
         toolbar.scene.implicitWidthChanged.connect(self._size_workspace_bar)
         title_layout = self.titleBar.hBoxLayout
         title_layout.insertSpacing(2, 18)
         title_layout.insertWidget(3, toolbar, 0, Qt.AlignVCenter)
+        title_layout.insertWidget(4, self.tool_button, 0, Qt.AlignVCenter)
         self._fit_workspace_toolbar()
 
     def _activate_workspace(self, key):
@@ -401,8 +408,6 @@ class SubtitleExtractorGUI(FluentWindowBase):
         self.workspace_bar.setFixedSize(round(scene.implicitWidth()), round(scene.implicitHeight()))
 
     def _fit_workspace_toolbar(self):
-        self.workspace_bar.scene.setProperty("compact", self.width() < 1080)
-        self.workspace_bar.scene.layoutTabs()
         self._size_workspace_bar()
 
     def open_tool(self, index):
@@ -415,7 +420,8 @@ class SubtitleExtractorGUI(FluentWindowBase):
         current = self.stackedWidget.currentWidget()
         route = current.current_tool() if current is self.toolsInterface else current.objectName()
         self.workspace_bar.scene.setProperty("activeRoute", route)
-        self.back_shortcut.setEnabled(route not in self.workspace_routes)
+        self.tool_button.setText(self.workspace_routes[route][0] if route in self.tool_actions else "Công cụ")
+        self.back_shortcut.setEnabled(route != "HomeSubInterface")
         if route in self.workspace_routes:
             self._last_workspace = route
         self._sync_source_actions()

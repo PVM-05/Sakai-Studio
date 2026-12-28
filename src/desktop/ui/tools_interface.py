@@ -21,7 +21,7 @@ TOOLS = (
     ("YtdlpSubInterface", "Tải video", FluentIcon.DOWNLOAD),
     ("ExtractorSubInterface", "Trích xuất phụ đề", FluentIcon.DOCUMENT),
     ("TranslationSubInterface", "Dịch phụ đề", FluentIcon.LANGUAGE),
-    ("HomeSubInterface", "Xóa phụ đề", FluentIcon.ERASE_TOOL),
+    ("HomeSubInterface", "Dựng video", FluentIcon.VIDEO),
 )
 
 

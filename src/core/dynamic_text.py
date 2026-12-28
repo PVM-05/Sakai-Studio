@@ -60,7 +60,9 @@ class Track:
     shared: bool = False  # Runtime link to the removal workspace, saved as a normal protection.
 
     windows: list | None = None
+    segment_text: dict[int,str] = field(default_factory=dict)
     caption_only: bool = False
+    font_scale: int = 100
     review_reason: str = ""  # Runtime explanation for the OCR review list.
 
     def __post_init__(self):
@@ -501,7 +503,11 @@ def _dimensions(quad):
 
 
 FACES = {"bold":"segoeuib.ttf","regular":"segoeui.ttf","serif":"timesbd.ttf",
-         "narrow":"arialnb.ttf","mono":"consolab.ttf","arial":"arialbd.ttf"}
+         "narrow":"arialnb.ttf","mono":"consolab.ttf","arial":"arialbd.ttf",
+         "italic":"segoeuii.ttf", "bold_italic":"segoeuiz.ttf", "times_italic":"timesi.ttf",
+         "georgia":"georgia.ttf", "tahoma":"tahomabd.ttf", "verdana":"verdana.ttf",
+         "calibri":"calibri.ttf", "cambria":"cambriab.ttf", "black":"seguibl.ttf",
+         "light":"segoeuil.ttf"}
 
 
 def sample_ink(frame,q):
@@ -587,6 +593,10 @@ def _lettering(text, w, h, light,face="bold",ink="",outline=True):
 
 
 def _paste(frame, q, text, light, style="plain", opacity=1.0, *, track=None):
+    # Scale only the typesetting area. The OCR removal polygon stays at source size.
+    if track is not None and track.font_scale != 100:
+        center = q.mean(0)
+        q = (q-center)*(track.font_scale/100)+center
     x, y, w, h = cv2.boundingRect(q)
     x0, y0 = max(x,0), max(y,0)
     if x+w <= x0 or y+h <= y0:
@@ -600,7 +610,7 @@ def _paste(frame, q, text, light, style="plain", opacity=1.0, *, track=None):
         options = (track.face,track.ink,track.outline)
         # Keep the glyph raster constant through minor changes in OCR dimensions.
         ref = track.quad((track.start+track.end)//2)
-        rw,rh = _dimensions(ref)
+        rw,rh = (v*track.font_scale/100 for v in _dimensions(ref))
         if style=="vertical":
             rw,rh = rh,rw
         if .8<qw/rw<1.25 and .8<qh/rh<1.25:

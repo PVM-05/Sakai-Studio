@@ -1,13 +1,32 @@
 # Xóa phụ đề trong Sakai Studio
 
+## Dựng video và chỉnh chữ
+
+Mở video trong **Dựng video**. Bấm **Văn bản** rồi **Thêm chữ tại đầu phát** để tạo một tiêu đề dài 3 giây hoặc đến cuối video nếu thời lượng còn lại ngắn hơn. Nhập nội dung, kéo khung trên hình để đặt vị trí. Tiêu đề mới không xóa chi tiết bên dưới và không dịch chuyển thoại. Bấm **Văn bản** lần nữa để về danh sách OCR.
+
+Với phụ đề đã dịch, bấm trực tiếp câu màu vàng trên timeline. Chọn mẫu **Phim**, **Nổi bật**, **Nghiêng** hoặc **Mảnh**, rồi chỉnh phông, cỡ (50–180%), viền, màu và hiệu ứng. Cỡ 100% vừa khung gốc. Các phần đã cắt từ cùng một dòng có thể dùng nội dung riêng và dùng chung kiểu chữ. **Áp dụng cho mọi dòng Việt hóa** sao chép kiểu sang các dòng ở chế độ Việt hóa, gồm cả dòng đang ẩn bởi bộ lọc. Bấm **Xem kết quả** để kiểm tra nền đã xử lý. Dùng **Ctrl+S** để lưu kiểu chữ vào dự án. Tệp SRT chỉ chứa lời và thời gian.
+
+Các công cụ tải video, trích xuất, dịch tệp, lồng tiếng và chạy tự động nằm trong **Công cụ**. Dùng **Về bàn dựng** hoặc **Ctrl+1** để trở lại dự án.
+
 ## Từ SRT và âm thanh đến vùng xóa
 
-1. Vào **Trích**, chọn video và ngôn ngữ rồi bấm **Nhận diện SRT**. Hàng trên timeline hiển thị các câu phụ đề. Bấm vào câu để tua đến đầu câu.
+1. Vào **Công cụ → Trích xuất phụ đề**, chọn video và ngôn ngữ rồi bấm **Nhận diện SRT**. Hàng trên timeline hiển thị các câu phụ đề. Bấm vào câu để tua đến đầu câu.
 2. Bấm **Nhận diện giọng nói** nếu cần đối chiếu lời thoại. Whisper lưu lời thoại vào tệp riêng có đuôi `.voice.srt`. Khi đã có SRT từ hình ảnh, hàng trên giữ nội dung OCR. Dạng sóng bên dưới video lấy từ âm thanh nguồn, bao gồm cả nhạc và tiếng nền. Rê chuột để đọc lời thoại, bấm hoặc kéo để tua theo thời gian.
 3. Bấm **Duyệt xóa**. Nếu video chưa có danh sách vùng chữ, ứng dụng quét OCR để tìm vị trí trên hình. Dùng nút **SRT** hoặc **OCR** bên cạnh tiêu đề Timeline để chuyển giữa câu trích xuất và vùng chữ. Bấm vào câu đã khớp để chọn vùng trong danh sách và xem khung hình có chữ. Một câu có thể bị chia thành nhiều vùng, nên kiểm tra cả hàng OCR khi cần.
 4. Bấm **Xem kết quả** để đối chiếu với ảnh gốc hoặc **Xem đoạn** để kiểm tra chuyển động. Nếu báo **Chưa khớp vùng chữ**, kiểm tra bằng mắt trước khi khoanh thêm. Lời thoại không tự tạo vùng xóa.
 
-Dạng sóng và liên kết giữa hai màn hình được giữ theo video trong phiên làm việc. Các tệp SRT vẫn được lưu trên đĩa.
+## Cắt và lưu dự án
+
+Sau khi **Duyệt xóa**, dùng timeline trong **Xóa chữ** hoặc **Việt hóa** để dựng. Trong **Việt hóa**, hàng màu vàng nằm trên chữ gốc. Chọn câu vàng để sửa bản dịch ở bảng bên phải. Với câu đã cắt đôi, chọn từng phần trên timeline để sửa riêng.
+
+- Kéo giữa đoạn để di chuyển. Kéo mép vào trong để rút ngắn. Phóng to nếu đoạn quá hẹp. Di chuyển phụ đề đổi mốc SRT và bản dịch. Vùng xóa vẫn bám chữ có sẵn trên hình. Đổi thao tác thành **Giữ** để bỏ xóa chữ gốc.
+- Chọn hàng cần chỉnh, đặt đầu phát bằng cách bấm lên video hoặc thước thời gian, rồi bấm kéo cắt hoặc **Ctrl+B**. Bấm biểu tượng thùng rác để bỏ đoạn đã chọn. Mũi tên bên trái nút cắt hoàn tác các chỉnh sửa đoạn trong phiên.
+- Để dời lời thoại riêng, chọn **Tách giọng** trong **Xóa chữ** hoặc **Việt hóa**. Lần đầu HDemucs tải khoảng 319 MB. Hàng **Thoại** màu xanh ngọc dùng mốc SRT, hoặc các dòng OCR cần xóa hay dịch nếu chưa có SRT. Hàng **Nền cố định** màu xanh dương giữ nhạc và âm thanh môi trường tại thời điểm gốc. Giọng hát, lời nói và hiệu ứng chồng nhau có thể còn lẫn giữa hai hàng.
+- Bấm vào sóng thoại để tua và chọn dòng OCR liên kết. Kéo giữa câu để dời, kéo mép để rút ngắn, dùng **Ctrl+B** để chia. Mốc phụ đề và bản dịch đi cùng thoại. Vùng xóa chữ vẫn ở khung hình gốc. Đoạn kéo tới sẽ thay phần thoại trùng tại đích. Dùng mũi tên hoàn tác nếu kéo nhầm.
+- Hai nút **Thoại** và **Nền** bật hoặc tắt từng hàng khi nghe và khi xuất. Nếu chỉ chỉnh âm thanh, bỏ chọn vùng xóa rồi bấm **Chạy**. Khi chưa tách giọng, nút nốt nhạc lấy âm thanh gốc và thao tác cắt sẽ ảnh hưởng cả nhạc nền.
+- Dự án đã tách giọng dùng hai tệp WAV lưu trên máy trong `%LOCALAPPDATA%/SakaiStudio/stems`. Nếu mất bộ nhớ đệm, tách giọng lại từ video gốc rồi mở lại dự án.
+- Bấm **Ctrl+S** lưu tệp `.sakai.json`. Bấm biểu tượng thư mục ở timeline hoặc **Ctrl+Shift+O** để mở dự án. Tệp lưu các đoạn, liên kết SRT với OCR, vùng chữ, bản dịch, dạng sóng, vị trí phát và mức thu phóng. Giữ video gốc và video nền (nếu có) ở đường dẫn ban đầu. Dự án không chứa dữ liệu video.
+- Nút tài liệu trên timeline xuất các câu đang hiển thị ra SRT. Ở **Việt hóa**, câu chưa có bản dịch sẽ dùng chữ gốc. Khi xem theo OCR, chọn **Tất cả** để xuất cả các dòng đang bị lọc.
 
 ## Quét và duyệt trước khi xuất
 

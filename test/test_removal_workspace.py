@@ -564,3 +564,131 @@ def test_linked_timeline_ignores_unrelated_sign_and_resets_audio(space, clips):
     assert ruler.cues[0][0] >= 0
     home._add_and_select_media_files(clips[1:])
     assert not ruler.speech and not ruler.cues and not ruler.view.scene.property("hasAudio")
+
+
+def test_project_roundtrip_and_drag_preserve_links(space,clips,tmp_path):
+    home, editor, project = space.home, space.editor, space.project
+    home._add_and_select_media_files(clips[:1])
+    space.goal.setCurrentIndex(rw.TRANSLATE)
+    editor._show_tracks([dt.Track("Hello", {3:box(),17:box()}, "Chào", "replace")])
+    space.attach_extraction(clips[0],[(0,3,17,"Hello")],[(1,9,"Hello")],[.2,.8])
+    ruler = home.timeline.ruler
+    QApplication.processEvents()
+    assert ruler.translations == {-2:"Chào"}
+    rect = ruler._cue_rect(3,17)
+    start = rect.center().toPoint()
+    end = start+QPoint(round(4*(ruler.width()-12)/29),0)
+    QTest.mousePress(ruler,Qt.LeftButton,pos=start)
+    QTest.mouseMove(ruler,end)
+    QTest.mouseRelease(ruler,Qt.LeftButton,pos=end)
+    assert project.session.subtitles[0].start == 7
+    assert editor.tracks[0].start == 3
+    editor._jump(10)
+    project.cut.click()
+    assert len(project.session.subtitles)==2
+    project.translate(-3)
+    editor._vi_changed("Xin chào")
+    assert ruler.translations == {-2:"Chào",-3:"Xin chào"}
+    project.change("audio",0,"move",10)
+    saved = tmp_path/"Dự án.sakai.json"
+    project.save_file(saved)
+    home._add_and_select_media_files(clips[1:])
+    assert not ruler.cues and editor.audio_plan is None
+    project.load_file(saved)
+    assert space._links == {-2:0,-3:0}
+    assert ruler.translations == {-2:"Chào",-3:"Xin chào"}
+    assert ruler.speech==[(10,18,"Hello")]
+    assert editor.audio_plan is not None
+    project.pick(-3)
+    assert editor.canvas.selected==0 and editor.index==10
+    assert editor.vi.text()=="Xin chào"
+    assert editor.table.model.rows[0][1]=="Xin chào"
+    assert editor.tracks[0].quad(5) is not None
+
+
+@pytest.mark.parametrize("separate_first", [True, False])
+def test_dialogue_follows_captions_bed_is_locked(space, clips, monkeypatch, separate_first):
+    home, editor, project = space.home, space.editor, space.project
+    home._add_and_select_media_files(clips[:1])
+    space.goal.setCurrentIndex(rw.TRANSLATE)
+    monkeypatch.setattr(project.timeline.player, "set_audio_edits", lambda plan: None)
+    result = (("voice.wav", "background.wav"), [.1, .5], [.6, .3])
+    if separate_first:
+        project.audio_ready("separate", result, "")
+    space.attach_extraction(clips[0], [(0, 3, 17, "Hello")], [(1, 9, "Hello")], [.2, .8])
+    editor._show_tracks([dt.Track("Hello", {3: box(), 17: box()}, "Chào", "replace")])
+    if not separate_first:
+        project.audio_ready("separate", result, "")
+    ruler = project.ruler
+    QApplication.processEvents()
+    assert ruler.bed_height > 0 and ruler.hit_clip(QPoint(ruler.width()//2, ruler.height()-10)) is None
+    assert project.session.peaks == [.1, .5]
+    project.select("audio", 0)
+    assert editor.canvas.selected == 0
+    project.change("audio", 0, "move", 6)
+    assert project.session.speech == project.session.subtitles
+    assert project.session.speech[0].start == 6 and editor.tracks[0].start == 3
+    project.change("text", -2, "split", 11)
+    assert [c.start for c in project.session.speech] == [6, 11]
+    assert ruler.translations == {-2: "Chào", -3: "Chào"}
+    project.restore()
+    assert [c.start for c in project.session.speech] == [6]
+    assert project.session.background == [.6, .3]
+
+
+def test_typography_panel_roundtrip(space, clips, tmp_path):
+    home, editor, project = space.home, space.editor, space.project
+    home._add_and_select_media_files(clips[:1])
+    space.goal.setCurrentIndex(rw.TRANSLATE)
+    tracks = [dt.Track("Hello", {3:box(),17:box()}, "Chào", "replace"),
+              dt.Track("Bye", {18:box(),24:box()}, "Tạm biệt", "replace"),
+              dt.Track("Cafe", {1:box()}, action="protect")]
+    editor._show_tracks(tracks)
+    project.translate(0)
+    assert space.type_button.isChecked() and editor.canvas.preview_type
+    editor.presets[1].click()
+    editor.font_size.setValue(135)
+    editor.apply_type.click()
+    assert [t.font_scale for t in tracks] == [135,135,100]
+    assert [t.face for t in tracks] == ["black","black","bold"]
+    assert tracks[0].ink.lower() == "#ffda54"
+    assert tracks[0].quad(3).tolist() == box().tolist()
+    QTest.qWait(100)
+    assert editor.canvas.picture.image != editor.canvas.image
+    space.type_button.click()
+    assert editor.canvas.picture.image == editor.canvas.image
+    saved = tmp_path / "style.sakai.json"
+    project.save_file(saved)
+    home._add_and_select_media_files(clips[1:])
+    project.load_file(saved)
+    assert editor.tracks[0].font_scale == 135
+    assert editor.tracks[0].face == "black"
+    assert editor.tracks[1].vi == "Tạm biệt"
+
+
+def test_title_without_ocr_survives_edits_and_keeps_background(space, clips, tmp_path):
+    from src.core.timeline_edit import expand_captions
+    home, editor, project = space.home, space.editor, space.project
+    home._add_and_select_media_files(clips[:1])
+    space.goal.setCurrentIndex(rw.REGION)
+    space.type_button.click()
+    assert space.type_button.isChecked() and space.type_scroll.isVisible()
+    space.new_text.click()
+    assert editor._current().caption_only and editor.vi.isVisible()
+    editor._vi_changed("Hồng Tuyến")
+    project.change("translation", 0, "left", 5)
+    project.change("translation", 0, "split", 12)
+    saved = tmp_path / "title.sakai.json"
+    project.save_file(saved)
+    home._add_and_select_media_files(clips[1:])
+    assert not space.type_button.isChecked()
+    project.load_file(saved)
+    assert editor.tracks[0].caption_only
+    layers = expand_captions(editor.tracks)
+    for frame in (0, 7, 15):
+        mask, _ = dt.removal_mask(editor.raw.shape, layers, frame)
+        assert not mask.any()
+        assert bool(np.any(dt.render(editor.raw, layers, frame) != editor.raw)) == (frame >= 5)
+    space.type_button.click()
+    space.type_button.click()
+    assert space.text_scroll.isVisible() and not space.type_scroll.isVisible()

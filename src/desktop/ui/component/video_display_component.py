@@ -164,6 +164,11 @@ class VideoDisplayComponent(QWidget):
         self.playback_timer.timeout.connect(self._on_playback_tick)
 
         # QMediaPlayer & QAudioOutput phát âm thanh đồng bộ + QVideoSink Hardware Decode
+        self.audio_plan = None
+        self.bed_player = None
+        self.stem_mix = None
+        self.edit_player = None
+        self.audio_offset = None
         self.media_player = QMediaPlayer(self)
         self.audio_output = QAudioOutput(self)
         self.media_player.setAudioOutput(self.audio_output)
@@ -493,6 +498,8 @@ class VideoDisplayComponent(QWidget):
         if hasattr(self, 'audio_output'):
             try:
                 self.audio_output.setVolume(vol_float)
+                if self.bed_player:
+                    self.bed_output.setVolume(vol_float)
             except Exception:
                 pass
         self.transport.scene.setProperty("volume", value)
@@ -563,6 +570,80 @@ class VideoDisplayComponent(QWidget):
                 self.media_player.setSource(QUrl())
             except Exception:
                 pass
+
+    def set_audio_edits(self, plan):
+        from src.core.audio_stems import StemMix
+        if self.stem_mix is None and self.audio_plan is plan:
+            return
+        if self.stem_mix is not None and self.stem_mix == plan:
+            return
+        if self.is_playing:
+            self.toggle_play_pause()
+        if self.edit_player:
+            self.edit_player.stop()
+            self.edit_player.setSource(QUrl())
+        if self.bed_player:
+            self.bed_player.stop()
+            self.bed_player.setSource(QUrl())
+        self.stem_mix = plan if isinstance(plan,StemMix) else None
+        if self.stem_mix:
+            if not self.bed_player:
+                self.bed_player = QMediaPlayer(self)
+                self.bed_output = QAudioOutput(self)
+                self.bed_player.setAudioOutput(self.bed_output)
+            self.bed_player.setSource(QUrl.fromLocalFile(plan.bed))
+            self.bed_output.setVolume(self.audio_output.volume())
+            self.bed_output.setMuted(plan.mute_bed)
+            plan = [] if plan.mute_voice else plan.parts
+        self.audio_plan = plan
+        self.audio_offset = None
+        if plan is None:
+            if self.edit_player:
+                self.edit_player.setAudioOutput(None)
+            self.media_player.setAudioOutput(self.audio_output)
+            return
+        if self.edit_player is None:
+            self.edit_player = QMediaPlayer(self)
+            self.media_player.playbackStateChanged.connect(self._follow_edit_state)
+            self.video_slider.valueChanged.connect(self._follow_edit_audio)
+        self.media_player.setAudioOutput(None)
+        self.edit_player.setAudioOutput(self.audio_output)
+        self.edit_player.setSource(QUrl.fromLocalFile(self.stem_mix.voice) if self.stem_mix
+                                   else self.media_player.source())
+
+    def _follow_edit_state(self, state):
+        if self.audio_plan is None:
+            return
+        self.audio_offset = None
+        if state == QMediaPlayer.PlayingState:
+            self._follow_edit_audio(self.video_slider.value())
+        else:
+            self.edit_player.pause()
+            if self.stem_mix:
+                self.bed_player.pause()
+
+    def _follow_edit_audio(self, value):
+        if self.audio_plan is None or self.media_player.playbackState() != QMediaPlayer.PlayingState:
+            return
+        frame = value-1
+        if self.stem_mix:
+            target = round(frame*1000/(self.fps or 30))
+            if (self.bed_player.playbackState()!=QMediaPlayer.PlayingState
+                    or abs(self.bed_player.position()-target)>160):
+                self.bed_player.setPosition(target)
+                self.bed_player.play()
+        clip = next((c for c in self.audio_plan if c.start<=frame<c.stop),None)
+        if clip is None:
+            self.audio_offset = None
+            self.edit_player.pause()
+            return
+        offset = clip.source-clip.start
+        target = round((frame+offset)*1000/(self.fps or 30))
+        if offset != self.audio_offset or abs(self.edit_player.position()-target)>160:
+            self.edit_player.setPosition(target)
+            self.audio_offset = offset
+        if self.edit_player.playbackState() != QMediaPlayer.PlayingState:
+            self.edit_player.play()
 
     def sync_audio_position(self, frame_no=None):
         """Đồng bộ vị trí phát âm thanh theo khung hình hiện tại"""

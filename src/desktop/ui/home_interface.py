@@ -570,7 +570,7 @@ class HomeInterface(QWidget):
         main_layout.setSpacing(7)
         left, top, right, bottom = PAGE_MARGINS
         main_layout.setContentsMargins(left, top - 2, right, bottom - 2)
-        self.header = PageHeader("Xóa phụ đề", parent=self)
+        self.header = PageHeader("Trình biên tập", parent=self)
         main_layout.addWidget(self.header)
 
         self.main_splitter = QSplitter(Qt.Horizontal, self)
@@ -594,7 +594,7 @@ class HomeInterface(QWidget):
         self.video_display_component.compare_mode_changed.connect(self._on_compare_mode_changed)
         self.video_display_component.set_empty_text("Bấm để thêm video hoặc ảnh\nBạn cũng có thể kéo thả tệp vào đây")
         self.video_display_component.enable_fit_to_space()
-        self.video_display_component.setMinimumHeight(182)
+        self.video_display_component.setMinimumHeight(155)
         self.video_display_component.open_requested.connect(self.open_file)
         left_layout.addWidget(self.video_display_component, 1)
 

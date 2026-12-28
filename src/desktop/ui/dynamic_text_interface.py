@@ -13,12 +13,12 @@ import torch  # noqa: F401
 import cv2
 import numpy as np
 from PySide6.QtCore import Qt, Signal, Slot, QTimer
-from PySide6.QtGui import QImage, QColor
+from PySide6.QtGui import QImage, QColor, QPixmap
 from PySide6.QtQuick import QQuickItem
 from src.desktop.ui.component.track_list import TrackList
 from src.desktop.ui.component.stage import FrameItem
 from src.desktop.ui.component.quick import QuickSurface
-from PySide6.QtWidgets import (QWidget, QFormLayout, QHBoxLayout, QVBoxLayout, QSizePolicy, QColorDialog)
+from PySide6.QtWidgets import (QWidget, QFormLayout, QHBoxLayout, QVBoxLayout, QSizePolicy, QColorDialog, QLabel)
 from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, CheckBox, ComboBox, FluentIcon,
                             InfoBar, LineEdit, MessageBox, ProgressBar, PushButton,
                             Slider, TransparentPushButton, TransparentToolButton)
@@ -76,6 +76,29 @@ class TextCanvas(QuickSurface):
         self.index = 0
         self.drag = self.draft = None
         self.drawing = self.result = False
+        self.preview_type = False
+        self.clean_layer = False
+        self.type_timer = QTimer(self)
+        self.type_timer.setSingleShot(True)
+        self.type_timer.timeout.connect(self._preview_caption)
+
+    def _preview_caption(self):
+        if self.result or not self.preview_type or self.image is None or self.drag is not None:
+            return
+        if not 0 <= self.selected < len(self.tracks):
+            return
+        track = self.tracks[self.selected]
+        if track.action != "replace" or not track.vi.strip():
+            return
+        from src.core.timeline_edit import expand_captions
+        layers = expand_captions([track]) + [t for t in self.tracks if t.action == "protect"]
+        try:
+            frame = dt.render(self.frame, layers, self.index, overlay_only=self.clean_layer)
+        except (ValueError, RuntimeError, cv2.error):
+            return
+        self.picture.image = QImage(frame.data,frame.shape[1],frame.shape[0],frame.strides[0],
+                                    QImage.Format_BGR888).copy()
+        self.picture.update()
 
     def display(self, frame, result=False):
         self.frame = frame
@@ -118,6 +141,8 @@ class TextCanvas(QuickSurface):
             if self.drawing and self.draft is not None:
                 regions.append(dict(points=self.draft.tolist(), color="#37ebc3", focused=True))
         self.scene.setProperty("regions", regions)
+        if self.preview_type and not self.result and self.drag is None:
+            self.type_timer.start(45)
 
     def mousePressEvent(self, event):
         if self.frame is None or self.result or event.button() != Qt.LeftButton:
@@ -191,6 +216,7 @@ class DynamicTextInterface(QWidget):
         self.translating = True
         self._busy = False
         self.audio_plan = None
+        self.segment_source = None
         self.review_tab = 0
         self.decisions = []
         self._build()
@@ -409,12 +435,48 @@ class DynamicTextInterface(QWidget):
         look = QVBoxLayout(style_box)
         look.setContentsMargins(0, 0, 0, 0)
         look.setSpacing(8)
-        c.addWidget(Fold("Kiểu chữ", style_box, self))
+        self.style_fold = Fold("Kiểu chữ", style_box, self)
+        c.addWidget(self.style_fold)
+        self.sample_text = QLabel(style_box)
+        self.sample_text.setFixedHeight(54)
+        self.sample_text.setAlignment(Qt.AlignCenter)
+        self.sample_text.setStyleSheet("background:#181a23; color:#ddd; border-radius:6px")
+        self.sample_text.setMinimumWidth(0)
+        self.sample_text.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        look.addWidget(self.sample_text)
+        presets = row(look)
+        self.presets = []
+        for title, face, ink, outline in (
+            ("Phim","bold","#ffffff",True), ("Nổi bật","black","#ffda54",True),
+            ("Nghiêng","times_italic","#fff1d3",True), ("Mảnh","light","#ffffff",False)
+        ):
+            btn = button(presets,title,lambda _, f=face, i=ink, o=outline: self._preset(f,i,o))
+            btn.setMinimumWidth(0)
+            btn.setToolTip(title)
+            btn.setStyleSheet("PushButton { padding: 2px; }")
+            btn.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            self.presets.append(btn)
         styles = row(look)
         self.style = combo(styles, list(STYLES.values()),
                            "Chỉ chèn chữ, giữ nền cảnh. Dùng dấu | có khoảng trắng hai bên để xuống dòng.")
         self.style.currentIndexChanged.connect(self._graphic_changed)
-        self.face = combo(styles, ["Segoe đậm","Segoe thường","Times đậm","Arial hẹp","Consolas","Arial đậm"])
+        self.face = combo(styles, ["Segoe đậm","Segoe thường","Times đậm","Arial hẹp","Consolas","Arial đậm",
+                                  "Segoe nghiêng","Đậm nghiêng","Times nghiêng","Georgia","Tahoma đậm",
+                                  "Verdana","Calibri","Cambria đậm","Segoe Black","Segoe Light"])
+        self.face.setToolTip("Phông chữ")
+        styles.insertWidget(0,self.face,1)
+        sizes = row(look)
+        sizes.addWidget(CaptionLabel("Cỡ chữ",self))
+        self.font_size = Slider(Qt.Horizontal,self)
+        self.font_size.setRange(50,180)
+        self.font_size.setValue(100)
+        self.font_size.setToolTip("Tỉ lệ so với vùng chữ gốc · 100% vừa khung")
+        sizes.addWidget(self.font_size,1)
+        self.size_label = CaptionLabel("100%",self)
+        sizes.addWidget(self.size_label)
+        self.font_size.valueChanged.connect(self._scale_changed)
+        self.vi.textChanged.connect(self._render_type)
+        self.style_fold.button.clicked.connect(self._render_type)
         self.face.currentIndexChanged.connect(self._face_changed)
         colors = row(look)
         self.color = combo(colors, ["Chữ trắng", "Chữ đen"])
@@ -436,6 +498,8 @@ class DynamicTextInterface(QWidget):
         self.backdrop.setToolTip("Mở video đã xóa cùng thời lượng và kích thước, giữ lại vị trí và bản dịch.")
         self.use_output = button(backs, "Dùng kết quả xóa", self._use_output)
         self.use_output.hide()
+        self.apply_type = button(row(look),"Áp dụng cho mọi dòng Việt hóa", self._apply_type)
+        self.edit_layout = edit
         edit.addWidget(self.translation_box)
         b.addStretch(1)
 
@@ -536,6 +600,9 @@ class DynamicTextInterface(QWidget):
         self.sharp.setEnabled(loaded and not overlay and not self.no_sharp)
         self.touchup.setVisible(overlay)
         self.touchup.setEnabled(bool(t))
+        if self.canvas.preview_type:
+            self.canvas.clean_layer = overlay
+            self.translate.setVisible(bool(t and not t.vi and t.text))
         if overlay:
             active = sum(t.action=="replace" or (t.action=="erase" and t.touchup) for t in self.tracks)
         for widget in (self.keep,self.erase,self.replace,self.protect_btn):
@@ -544,6 +611,8 @@ class DynamicTextInterface(QWidget):
                                                  for i in rows))
         for widget in (self.source,self.vi,self.style,self.start_btn,self.end_btn,self.face,self.outline,self.ink_btn):
             widget.setEnabled(bool(t))
+        for control in (*self.presets,self.font_size,self.apply_type):
+            control.setEnabled(bool(t and t.action != "protect"))
         self.sample_btn.setEnabled(bool(t and t.start<=self.index<=t.end))
         self.color.setEnabled(bool(t))
         self.undo.setEnabled(bool(t and self.index in t.corrections))
@@ -697,14 +766,18 @@ class DynamicTextInterface(QWidget):
         review = t.review_reason if t.action == "keep" else ""
         stamp = timecode(t.start, self.fps) + (" · Cần xem" if review else "")
         action = "erase" if not self.translating and t.action == "replace" else t.action
-        return (stamp, t.vi if action == "replace" and t.vi else t.text,
+        vi = t.vi
+        if t.segment_text and self.segment_source is not None and self._current() is t:
+            vi = t.segment_text.get(self.segment_source) or t.vi
+        return (stamp, vi if action == "replace" and vi else t.text,
                 "Xóa sót" if t.touchup and action == "erase" else ACTIONS[action],
-                f"{t.text} · {review}" if review else (f"{t.text} → {t.vi}" if t.vi else t.text))
+                f"{t.text} · {review}" if review else (f"{t.text} → {vi}" if vi else t.text))
 
     def _populate_row(self, i):
         self.table.model.update_row(i, self._track_row(self.tracks[i]))
 
     def _show_tracks(self, tracks):
+        self.segment_source = None
         self.tracks = self.canvas.tracks = tracks
         self.decisions.clear()
         self.review_tab = 0
@@ -773,12 +846,22 @@ class DynamicTextInterface(QWidget):
 
     def _selection(self):
         rows = self._rows()
+        previous = self.canvas.selected
         self.canvas.selected = rows[0] if len(rows)==1 else -1
         t = self._current()
         self.source.setText(t.text if t else "")
+        self.segment_source = None
+        if 0 <= previous < len(self.tracks) and self.tracks[previous].segment_text:
+            self._populate_row(previous)
+        self.vi.setPlaceholderText("Nhập văn bản" if t and t.caption_only else "Bản dịch · dùng dấu | để ngắt dòng")
         self.vi.setText(t.vi if t else "")
         self.touchup.setChecked(bool(t and t.touchup))
         self.outline.setChecked(bool(t and t.outline))
+        self.font_size.blockSignals(True)
+        self.font_size.setValue(t.font_scale if t else 100)
+        self.size_label.setText(f"{self.font_size.value()}%")
+        self.font_size.blockSignals(False)
+        self._render_type()
         self.face.blockSignals(True)
         self.face.setCurrentIndex(list(dt.FACES).index(t.face) if t else 0)
         self.face.blockSignals(False)
@@ -803,7 +886,62 @@ class DynamicTextInterface(QWidget):
             self._select(row)
             self._jump(self.tracks[row].start)
 
+    def _render_type(self, *_):
+        t = self._current()
+        if not t:
+            self.sample_text.setText("Chọn một câu trên timeline")
+            return
+        text = self.vi.text().strip() or "Sakai · Tiếng Việt"
+        scale = min(1.0,t.font_scale / 100)
+        try:
+            rgba = dt._lettering(text,round(272*scale),round(48*scale),t.light,t.face,t.ink,t.outline)
+        except ValueError:
+            self.sample_text.setText("Hãy rút gọn nội dung")
+            return
+        h,w = rgba.shape[:2]
+        image = QImage(rgba.data,w,h,rgba.strides[0],QImage.Format_RGBA8888)
+        pixmap = QPixmap.fromImage(image)
+        self.sample_text.setPixmap(pixmap)
+
+    def _preset(self,face,ink,outline):
+        t = self._current()
+        if not t:
+            return
+        t.face,t.outline = face,outline
+        dt.set_ink(t,QColor(ink).getRgb()[:3])
+        self._refresh_style()
+
+    def _refresh_style(self):
+        source = self.segment_source
+        frame = self.index
+        self._selection()
+        if frame != self.index:
+            self._jump(frame)
+        self.segment_source = source
+        t = self._current()
+        if t and source is not None:
+            self.vi.setText(t.segment_text.get(source) or t.vi)
+        self._modified()
+
+    def _scale_changed(self,value):
+        if self._current():
+            self._current().font_scale = value
+            self.size_label.setText(f"{value}%")
+            self._modified()
+
+    def _apply_type(self):
+        t = self._current()
+        if not t:
+            return
+        targets = [other for other in self.tracks if other.action == "replace" and other is not t]
+        for other in targets:
+            for name in ("face","ink","light","font_scale","outline","style"):
+                setattr(other,name,getattr(t,name))
+        self._modified()
+        self.status.setText(f"Đã áp dụng kiểu chữ cho {len(targets)} dòng khác.")
+
     def _modified(self):
+        self._render_type()
         self.dirty = True
         if self.canvas.result:
             self._original()
@@ -821,7 +959,13 @@ class DynamicTextInterface(QWidget):
 
     def _vi_changed(self, text):
         t = self._current()
-        t.vi = text
+        if self.segment_source is not None and t.windows and len(t.windows)>1:
+            t.segment_text[self.segment_source] = text
+            if not t.vi:
+                t.vi = text
+        else:
+            t.vi = text
+            t.segment_text.clear()
         t.action,t.companion = "replace",False
         self._modified()
 
@@ -845,8 +989,7 @@ class DynamicTextInterface(QWidget):
         color = QColorDialog.getColor(QColor(t.ink or ("white" if t.light else "black")),self,"Chọn màu chữ")
         if color.isValid():
             dt.set_ink(t,color.getRgb()[:3])
-            self._selection()
-            self._modified()
+            self._refresh_style()
 
     def _sample(self):
         t = self._current()
@@ -868,8 +1011,7 @@ class DynamicTextInterface(QWidget):
             self._notice("Khó phân biệt màu chữ và nền. Hãy chọn màu thủ công.")
             return
         dt.set_ink(t,rgb)
-        self._selection()
-        self._modified()
+        self._refresh_style()
         self.status.setText(f"Đã lấy màu {t.ink} cho cả cụm chữ.")
 
     def _graphic_changed(self,index):
@@ -1109,7 +1251,13 @@ class DynamicTextInterface(QWidget):
                 t.action = "erase"
         return tracks
 
+    def audio_only(self):
+        return self.audio_plan is not None and not any(
+            t.action in ("erase","replace") for t in self.tracks)
+
     def problem(self):
+        if self.audio_only():
+            return ""
         """Lý do chưa thể chạy với danh sách hiện có, hoặc chuỗi rỗng."""
         if self.manual_review.isChecked() and not self.tracks:
             return "Đang duyệt thủ công. Quét chữ rồi chọn các dòng cần xử lý trước khi chạy."
@@ -1122,7 +1270,7 @@ class DynamicTextInterface(QWidget):
         return ""
 
     def needs_translation(self):
-        return self.translating and (not self.tracks or any(
+        return self.translating and not self.audio_only() and (not self.tracks or any(
             not t.companion and t.text.strip() and not t.vi.strip() and (t.action=="replace" or (t.action=="erase" and not t.touchup))
             for t in self.tracks))
 
@@ -1141,6 +1289,11 @@ class DynamicTextInterface(QWidget):
         overlay,protect,quality = self._model()=="overlay",self.corner.isChecked(),self._model()
         scope,careful,sharp = self._scope(),self._careful(),self._sharp()
         stabilize = self.stabilize.isChecked()
+        if self.audio_only():
+            from src.core.timeline_edit import export_audio_edit
+            plan, total, fps = self.audio_plan, self.total, self.fps
+            self._run("export",lambda stop,report:export_audio_edit(path,destination,plan,total,fps,stop,report))
+            return
         extra = {"audio_plan": self.audio_plan} if self.audio_plan is not None else {}
         if self.translating:
             self.auto_draft = draft = auto.draft_path(destination)
@@ -1165,7 +1318,7 @@ class DynamicTextInterface(QWidget):
         self.stop = stop = threading.Event()
         self.bar.setRange(0,100 if task=="translate" else self.total)
         self.bar.setValue(0)
-        self.status.setText({"review":"Đang rà từng khung quanh vị trí hiện tại…",
+        self.status.setText({"separate":"Đang tách thoại và nhạc nền…","sound":"Đang đọc dạng sóng âm thanh…","review":"Đang rà từng khung quanh vị trí hiện tại…",
                              "localize":"Đang chuẩn bị bản dịch và vị trí chữ…",
                              "auto":"Đang chuẩn bị quét hai chiều và xóa…",
                              "scan":"Đang nạp nhận diện chữ…", "translate":"Đang dịch…",

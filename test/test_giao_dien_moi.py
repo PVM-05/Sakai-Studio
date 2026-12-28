@@ -11,7 +11,6 @@ if sys.platform == "win32":
 import torch  # noqa: F401  Phải nạp trước PySide6
 import pytest
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from qfluentwidgets import SettingCard, Theme, isDarkTheme, qconfig, setTheme
@@ -52,25 +51,23 @@ def test_editor_first_and_configuration_is_in_the_settings_menu(window):
     assert window.workspace_bar.scene.property("activeRoute") == window.advancedSettingInterface.objectName()
 
 
-def workspace_tab(bar, route):
-    row = bar.scene.findChild(QQuickItem, "toolRow")
-    return next(item for item in row.childItems() if item.objectName() == route)
-
-
-def test_each_tool_opens_from_toolbar_and_stays_marked(window):
+def test_tools_share_a_single_editor_return_button(window):
     bar = window.workspace_bar
+    assert set(window.tool_actions) == set(window.workspace_routes) - {"HomeSubInterface"}
     for index, (key, _name, _icon) in enumerate(TOOLS):
-        tab = workspace_tab(bar, key)
-        QTest.mouseClick(bar, Qt.LeftButton, pos=tab.mapToScene(tab.boundingRect().center()).toPoint())
+        if key == "HomeSubInterface":
+            continue
+        window.tool_actions[key].trigger()
         assert window.stackedWidget.currentWidget() is window.toolsInterface
         assert window.toolsInterface.stacked_widget.currentIndex() == index
         assert bar.scene.property("activeRoute") == key
-    window.switchTo(window.omnivoiceInterface)
-    window.open_tool(1)
-    assert bar.scene.property("activeRoute") == "ExtractorSubInterface"
+        assert not bar.scene.property("editing")
+        QTest.mouseClick(bar, Qt.LeftButton)
+        assert bar.scene.property("editing")
+        assert window.toolsInterface.current_tool() == "HomeSubInterface"
 
 
-def test_workspace_shortcuts_select_the_corresponding_qml_tab(window):
+def test_workspace_shortcuts_select_the_corresponding_tool(window):
     bar = window.workspace_bar
     window.activateWindow()
     QTest.qWait(80)
@@ -78,7 +75,7 @@ def test_workspace_shortcuts_select_the_corresponding_qml_tab(window):
         QTest.keyClick(window, getattr(Qt, f"Key_{number}"), Qt.ControlModifier)
         QTest.qWait(230)
         assert bar.scene.property("activeRoute") == route
-        assert workspace_tab(bar, route).property("selected")
+        assert bar.scene.property("editing") == (route == "HomeSubInterface")
 
 
 @pytest.mark.parametrize("width", [960, 1080, 1600])
@@ -88,10 +85,9 @@ def test_toolbar_fits_between_brand_and_window_controls(window, width):
     bar = window.workspace_bar
     assert bar.isVisible() and bar.visibleRegion().boundingRect() == bar.rect()
     assert bar.mapTo(window, QPoint(bar.width(), 0)).x() <= window.command_button.mapTo(window, QPoint()).x()
-    for route in window.workspace_routes:
-        tab = workspace_tab(bar, route)
-        assert tab.isVisible() and tab.width() >= 40
-        assert tab.mapToScene(tab.boundingRect().topRight()).x() <= bar.width()
+    button = window.tool_button
+    assert button.isVisible() and button.visibleRegion().boundingRect() == button.rect()
+    assert button.mapTo(window, QPoint(button.width(), 0)).x() <= window.command_button.mapTo(window, QPoint()).x()
 
 
 def test_download_settings_follow_link_analysis(window):

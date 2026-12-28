@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QVBoxLayout, QWidget
-from qfluentwidgets import CaptionLabel, InfoBar, MessageBox, ScrollArea
+from qfluentwidgets import CaptionLabel, InfoBar, MessageBox, ScrollArea, TogglePushButton, PushButton
 
 from src.core.config import config
 from src.core.dynamic_text import Track
@@ -41,7 +41,7 @@ class RemovalWorkspace(QWidget):
         self.results = []
         self.api = None
 
-        card = StudioPanel(home)
+        self.goal_card = card = StudioPanel(home)
         body = QVBoxLayout(card)
         body.setContentsMargins(10, 8, 10, 8)
         body.setSpacing(4)
@@ -61,6 +61,27 @@ class RemovalWorkspace(QWidget):
         self.text_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.text_scroll.enableTransparentBackground()
         home.right_layout.insertWidget(2, self.text_scroll, 2)
+
+        self.type_button = TogglePushButton("Văn bản",home)
+        self.type_button.setEnabled(False)
+        self.type_button.setToolTip("Sửa chữ, phông, màu và hiệu ứng của câu đang chọn")
+        home.header.actions.insertWidget(0,self.type_button)
+        self.type_scroll = ScrollArea(home)
+        self.type_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.type_scroll.setWidgetResizable(True)
+        self.type_scroll.enableTransparentBackground()
+        self.type_panel = StudioPanel(home)
+        self.type_layout = QVBoxLayout(self.type_panel)
+        self.type_layout.setContentsMargins(10,8,10,8)
+        self.new_text = PushButton("Thêm chữ tại đầu phát",self.type_panel)
+        self.new_text.clicked.connect(self._insert_title)
+        self.type_layout.addWidget(self.new_text)
+        self.type_layout.addStretch()
+        self.type_scroll.setWidget(self.type_panel)
+        self.type_scroll.hide()
+        home.right_layout.insertWidget(2,self.type_scroll,2)
+        self.type_button.toggled.connect(self._toggle_type)
+        home.toggle_buttons_signal.connect(lambda enabled: self.type_button.setEnabled(enabled and bool(self.home.current_video_path)))
 
         view = home.video_display_component
         view.set_overlay(editor.canvas)
@@ -100,6 +121,8 @@ class RemovalWorkspace(QWidget):
         home.toggle_buttons_signal.connect(self.goal.setEnabled)
         home.preview_focus_changed.connect(self._sync_clip_tools)
         editor.taskEnded.connect(self._task_ended)
+        from src.desktop.ui.component.timeline_project import TimelineProject
+        self.project = TimelineProject(self)
         self._goal_changed()
 
     # Mục tiêu và phần hiển thị
@@ -108,13 +131,73 @@ class RemovalWorkspace(QWidget):
     def text_goal(self):
         return self.goal.currentIndex() != REGION
 
+    def _insert_title(self):
+        e = self.editor
+        if not e.path or e.stop is not None:
+            return
+        import numpy as np
+        h,w = e.raw.shape[:2]
+        start = e.index
+        end = min(e.total-1, start+max(1,round(3*e.fps))-1)
+        q = np.float32([[.26*w,.43*h],[.74*w,.43*h],[.74*w,.57*h],[.26*w,.57*h]])
+        title = Track("",{start:q,end:q.copy()},"Văn bản mới","replace",caption_only=True)
+        e._show_tracks([*e.tracks,title])
+        row = len(e.tracks)-1
+        e._select(row)
+        e._jump(start)
+        e.translation_box.show()
+        e._modified()
+        self.project.focus = ("translation",row)
+        e.status.setText("Kéo chữ để đặt vị trí · Kéo mép đoạn trên timeline để rút ngắn.")
+        self.type_scroll.verticalScrollBar().setValue(0)
+        e.vi.setFocus()
+        e.vi.selectAll()
+
+    def _toggle_type(self, show):
+        e = self.editor
+        if show:
+            self.goal.setCurrentIndex(TRANSLATE)
+            if not e.path:
+                self.type_button.setChecked(False)
+                e.status.setText("Quét chữ hoặc khoanh thêm vùng chữ trước khi chọn kiểu.")
+                return
+            if e.tracks and not e._current():
+                current = next((i for i,t in enumerate(e.tracks) if t.start <= e.index <= t.end and t.action == "replace"),None)
+                if current is None:
+                    current = next((i for i,t in enumerate(e.tracks) if t.action == "replace"),0)
+                e._select(current)
+            self.type_layout.insertWidget(0,e.translation_box)
+            e.translation_box.setVisible(bool(e.tracks))
+            e.style_fold.set_open(True)
+            e._render_type()
+        else:
+            e.edit_layout.addWidget(e.translation_box)
+        e.translate.setVisible(not show or e.translate.isEnabled())
+        e.canvas.preview_type = show
+        e.canvas.clean_layer = e._model() == "overlay"
+        e.canvas.refresh()
+        e.style_fold.button.setVisible(not show)
+        e.translation_box.setVisible(self.goal.currentIndex()==TRANSLATE and (not show or bool(e.tracks)))
+        self.goal_card.setVisible(not show)
+        self.text_scroll.setVisible(not show and self.text_goal)
+        self.type_scroll.setVisible(show)
+        if show:
+            e.status.setText("Xem nhanh kiểu chữ · Bấm Xem kết quả để kiểm tra nền và toàn bộ phụ đề.")
+            self.type_scroll.verticalScrollBar().setValue(0)
+            if e.tracks:
+                e.vi.setFocus()
+            else:
+                e.status.setText("Thêm chữ ở vị trí hiện tại hoặc quét phụ đề từ video.")
+
     def _goal_changed(self, *_):
         goal = self.goal.currentIndex()
         text = goal != REGION
         home = self.home
         view = home.video_display_component
         home.settings_scroll.setVisible(not text)
-        self.text_scroll.setVisible(text)
+        if goal != TRANSLATE:
+            self.type_button.setChecked(False)
+        self.text_scroll.setVisible(text and not self.type_button.isChecked())
         home.timeline.show_region_tools(not text)
         home.more_button.set_sources((home.btn_toggle_log,) if text else (home.btn_toggle_log, home.btn_save_config))
         view.set_regions_enabled(not text)
@@ -126,6 +209,7 @@ class RemovalWorkspace(QWidget):
     def _sync_clip_tools(self):
         home, editor = self.home, self.editor
         source = home.current_video_path if home.current_frame is not None else None
+        self.type_button.setEnabled(bool(source and not is_image_file(source) and editor.stop is None and not home._is_processing))
         region = not self.text_goal
         home.set_preview_available(bool(source))
         editing = not home.btn_preview_focus.isChecked()
@@ -149,6 +233,8 @@ class RemovalWorkspace(QWidget):
             return
         path = home.current_video_path
         usable = bool(self.text_goal and path and not is_image_file(path))
+        if self.type_scroll.isVisible() and (not usable or not editor.source_path or Path(path) != Path(editor.source_path)):
+            self.type_button.setChecked(False)
         if usable and not (editor.source_path and Path(path) == Path(editor.source_path)):
             frame = home.video_display_component.video_slider.value()-1
             usable = bool(editor.load_video(path))
@@ -173,11 +259,14 @@ class RemovalWorkspace(QWidget):
         reviewing = self.height() < 660 and self.text_goal and bool(self.editor.tracks)
         self.goal.scene.setProperty("reviewing", reviewing)
         if reviewing and self.home.timeline.ruler.speech:
-            self.editor.table.setFixedHeight(44 * min(2, max(1, len(self.editor.table.model.order))))
+            ruler = self.home.timeline.ruler
+            limit = 1 if ruler.bed_height and ruler.translations else 2
+            self.editor.table.setFixedHeight(44 * min(limit, max(1, len(self.editor.table.model.order))))
 
     def attach_extraction(self, path, rows, speech, peaks):
         key = Path(path)
         self.extractions[key] = (rows, speech, peaks)
+        self.project.attach(key,rows,speech,peaks)
         if self.home.current_video_path and Path(self.home.current_video_path) == key:
             self._audio_source = None
             self._sync_timeline_cues()
@@ -208,20 +297,7 @@ class RemovalWorkspace(QWidget):
             return
         if not self.text_goal:
             self.goal.setCurrentIndex(ERASE)
-        if row >= 0:
-            editor.select_timeline_track(row)
-            return
-        data = self.extractions.get(Path(self.home.current_video_path))
-        if data and 0 <= -row-2 < len(data[0]):
-            _, start, _, text = data[0][-row-2]
-            linked = self._links.get(row)
-            if linked is None:
-                editor.table.select_rows([])
-                editor._jump(start)
-                editor.status.setText("Chưa khớp vùng chữ · " + text[:48])
-            else:
-                editor._select(linked)
-                editor._jump(max(start, editor.tracks[linked].start))
+        self.project.pick(row)
 
     @staticmethod
     def _link_captions(rows, tracks):
@@ -229,7 +305,7 @@ class RemovalWorkspace(QWidget):
         def normal(text):
             return "".join(c for c in text.casefold() if c.isalnum())
         candidates = sorted((t.start, i, t.end, normal(t.text)) for i,t in enumerate(tracks)
-                            if t.action != "protect" and t.text)
+                            if t.action != "protect" and not t.caption_only and t.text)
         active, linked, cursor = [], {}, 0
         for index, (_, start, end, label) in sorted(enumerate(rows), key=lambda pair: pair[1][1]):
             while cursor < len(candidates) and candidates[cursor][0] <= end:
@@ -255,22 +331,12 @@ class RemovalWorkspace(QWidget):
         self._fit_inspector()
         editor = self.editor
         visible = editor.table.model.positions if editor.review_tab else None
-        timeline = self.home.timeline
-        path = self.home.current_video_path
-        data = self.extractions.get(Path(path)) if path else None
-        if self._audio_source != path:
-            timeline.set_audio(*(data[1:] if data else ([], [])))
-            self._audio_source = path
         tracks = editor.tracks if self.text_goal and editor.path else ()
-        toggle = timeline.lane_toggle
-        toggle.setVisible(bool(data and tracks))
-        toggle.setText("OCR" if toggle.isChecked() else "SRT")
-        if data and not (tracks and toggle.isChecked()):
-            self._links = self._link_captions(data[0], tracks)
-            timeline.set_rows([(-i-2, a, b, label) for i,(_,a,b,label) in enumerate(data[0])])
-        else:
-            self._links = {}
-            timeline.set_cues(tracks, editor.canvas.selected, visible=visible)
+        if self.type_button.isChecked():
+            editor.translate.setVisible(editor.translate.isEnabled())
+            editor.translation_box.setVisible(bool(tracks))
+        self.project.sync(self.home.current_video_path,tracks,visible)
+        self._fit_inspector()
 
     def _show_canvas(self):
         view = self.home.video_display_component
@@ -321,10 +387,13 @@ class RemovalWorkspace(QWidget):
         if busy and view.is_playing:
             view.toggle_play_pause()
         home._toggle_buttons(not busy)
+        home.timeline.setEnabled(not busy)
         home.progress_detail_widget.hide()
         home.pause_resume_button.hide()
         home.stop_button.setEnabled(busy or home._is_processing)
         self.goal.setEnabled(not busy)
+        self.new_text.setEnabled(not busy)
+        self.type_button.setEnabled(not busy and bool(self.editor.path))
         self.started = time.monotonic()
         self.remaining.hide()
         if busy:
