@@ -179,6 +179,7 @@ class VideoDisplayComponent(QWidget):
         self.video_sink.videoFrameChanged.connect(self._on_video_frame_changed)
         
         self.media_player.positionChanged.connect(self._on_audio_position_changed)
+        self.cut_preview = None
         self.video_source_path = None
 
         #  Red Mask Overlay & ️ Freehand Brush Masking
@@ -678,6 +679,9 @@ class VideoDisplayComponent(QWidget):
             fps_val = self.fps if hasattr(self, 'fps') and self.fps and self.fps > 0 else 30
             interval_ms = max(10, int(1000 / fps_val))
 
+            if self.cut_preview and self.cut_preview.active():
+                self.video_slider.setValue(self.cut_preview.next_frame(self.video_slider.value())
+                                           or self.cut_preview.shots[0].start+1)
             current_frame = self.video_slider.value()
             current_ms = int((current_frame - 1) / fps_val * 1000)
             try:
@@ -802,9 +806,27 @@ class VideoDisplayComponent(QWidget):
         frames_to_advance = int(elapsed * fps_val)
         
         if frames_to_advance >= 1:
+            if self.cut_preview and self.cut_preview.sequence.engaged:
+                seq = self.cut_preview.sequence
+                if current_val + frames_to_advance > seq.current.stop:
+                    seq.advance()
+                    return
+                self.video_slider.setValue(current_val + frames_to_advance)
+                self._last_frame = self.video_slider.value()
+                self._last_tick_time += frames_to_advance / fps_val
+                return
             new_val = min(max_val, current_val + frames_to_advance)
             self._last_tick_time += (frames_to_advance / fps_val)
             
+            if self.cut_preview and self.cut_preview.active():
+                target = self.cut_preview.next_frame(new_val)
+                if target is None:
+                    self.stop_playback()
+                    self.video_slider.setValue(self.cut_preview.shots[0].start+1)
+                    return
+                if target != new_val:
+                    self.sync_audio_position(target)
+                    new_val = target
             if new_val < max_val:
                 self.video_slider.setValue(new_val)
                 self._last_frame = new_val
@@ -1183,7 +1205,7 @@ class VideoDisplayComponent(QWidget):
             return
 
         pixmap_copy = self.current_pixmap.copy()
-        if not draw_selection:
+        if not draw_selection or self.video_display.frame.shot is not None:
             self.video_display.setPixmap(pixmap_copy)
             return
             

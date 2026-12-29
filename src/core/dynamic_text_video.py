@@ -471,6 +471,14 @@ def save_draft(path, source, tracks, *, mode=None, project=None):
     from PySide6.QtCore import QSaveFile, QIODevice
     if Path(path).resolve() == Path(source).resolve() or (Path(path).exists() and Path(path).samefile(source)):
         raise ValueError("Không ghi bản nháp vào video gốc.")
+    data = pack_draft(source,tracks,mode=mode,project=project)
+    buf = json.dumps(data,ensure_ascii=False,separators=(",",":")).encode()
+    file = QSaveFile(str(path))
+    if not file.open(QIODevice.WriteOnly) or file.write(buf)!=len(buf) or not file.commit():
+        raise OSError(file.errorString())
+
+
+def pack_draft(source, tracks, *, mode=None, project=None):
     data = {"version":1, "video":_identity(source), "tracks":[
         {"text":t.text, "vi":t.vi, "action":t.action, "review_reason":t.review_reason, "style":t.style, "light":t.light, "start":t.start, "end":t.end,
          "fade_in":t.fade_in,"fade_out":t.fade_out,"touchup":t.touchup,"companion":t.companion,"face":t.face,"caption_only":t.caption_only,"font_scale":t.font_scale,"ink":t.ink,"outline":t.outline,
@@ -480,14 +488,15 @@ def save_draft(path, source, tracks, *, mode=None, project=None):
         data["project"] = project
     if mode is not None:
         data["mode"] = mode
-    buf = json.dumps(data,ensure_ascii=False,separators=(",",":")).encode()
-    file = QSaveFile(str(path))
-    if not file.open(QIODevice.WriteOnly) or file.write(buf)!=len(buf) or not file.commit():
-        raise OSError(file.errorString())
+    return data
 
 
 def load_draft(path, source, total, *, with_mode=False):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
+    return unpack_draft(data,source,total,with_mode=with_mode)
+
+
+def unpack_draft(data, source, total, *, with_mode=False):
     if data.get("version") != 1 or data.get("video") != _identity(source):
         raise ValueError("Bản nháp không khớp với video đang mở.")
 

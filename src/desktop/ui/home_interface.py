@@ -906,16 +906,18 @@ class HomeInterface(QWidget):
         self.timeline.fit_editor(event.size().height())
         if wide == self._show_media_sidebar:
             return
+        editing_video = self.right_pane.currentWidget() not in (self.inspector, self.media_panel, self.details)
         self._show_media_sidebar = wide
         focus = self.btn_preview_focus.isChecked()
-        self.status_bar_card.setVisible(not focus and (not wide or self.current_frame is not None))
+        self.status_bar_card.setVisible(not editing_video and not focus and (not wide or self.current_frame is not None))
         self.btn_media.setVisible(not wide and not focus)
         if wide:
             self.header.heading.setTitle("Trình phát")
             self.left_layout.insertWidget(0,self.header)
             self.main_splitter.insertWidget(0, self.media_panel)
             self.media_panel.setVisible(not focus)
-            self.right_pane.setCurrentWidget(self.inspector if self.current_frame is not None else self.details)
+            if not editing_video:
+                self.right_pane.setCurrentWidget(self.inspector if self.current_frame is not None else self.details)
             for index, weight in enumerate((0, 2, 1)):
                 self.main_splitter.setStretchFactor(index, weight)
             width = event.size().width()
@@ -924,7 +926,8 @@ class HomeInterface(QWidget):
             self.header.heading.setTitle("Bàn dựng")
             self.layout().insertWidget(0,self.header)
             self.right_pane.addWidget(self.media_panel)
-            self._show_compact_media(self.btn_media.isChecked())
+            if not editing_video:
+                self._show_compact_media(self.btn_media.isChecked())
             self.main_splitter.setStretchFactor(0, 2)
             self.main_splitter.setStretchFactor(1, 1)
         self._sync_import_button()
@@ -955,7 +958,11 @@ class HomeInterface(QWidget):
             files = [os.path.abspath(os.path.normpath(u.toLocalFile())) for u in mime.urls() if u.toLocalFile()]
             valid_files = [f for f in files if is_video_file(f) or is_image_file(f)]
             if valid_files:
-                self._add_and_select_media_files(valid_files)
+                sequence = getattr(self.timeline, "sequence", None)
+                if sequence and self.timeline.geometry().contains(event.position().toPoint()) and all(is_video_file(f) for f in valid_files):
+                    sequence.add(valid_files)
+                else:
+                    self._add_and_select_media_files(valid_files)
                 event.acceptProposedAction()
                 return
         super().dropEvent(event)
@@ -1144,6 +1151,16 @@ class HomeInterface(QWidget):
 
         revision = getattr(self, '_clip_revision', 0)
 
+        def publish(image, target):
+            from shiboken6 import isValid
+            if not isValid(self) or revision != getattr(self, "_clip_revision", 0):
+                return
+            try:
+                self.async_seek_signal.emit((revision, image), target)
+            except (RuntimeError, TypeError):
+                if isValid(self):
+                    raise
+
         def _bg_seek_worker():
             try:
                 while True:
@@ -1157,7 +1174,7 @@ class HomeInterface(QWidget):
                         with self._cache_lock:
                             cached_hit = self._frame_cache.get(cur_target)
                         if cached_hit is not None:
-                            self.async_seek_signal.emit((revision, cached_hit), cur_target)
+                            publish(cached_hit, cur_target)
                             if getattr(self, '_pending_seek_value', None) == cur_target:
                                 break
                             continue
@@ -1178,7 +1195,7 @@ class HomeInterface(QWidget):
                                 ret = False
                                 # Tua ngắn (1-60 frames) dùng read() siêu tốc <4ms per batch
                                 if 0 <= diff <= 60:
-                                    for step in range(1, max(1, diff + 1)):
+                                    for step in range(1, diff + 2):
                                         ret, read_frame = self.video_cap.read()
                                         if not ret:
                                             break
@@ -1201,7 +1218,7 @@ class HomeInterface(QWidget):
                         pass
 
                     # Gửi frame giải mã về UI thread để hiển thị lập tức
-                    self.async_seek_signal.emit((revision, frame), cur_target)
+                    publish(frame, cur_target)
 
                     # Nếu con trỏ chuột dừng kéo (vị trí target không đổi) -> Hoàn tất tua, thoát luồng
                     if getattr(self, '_pending_seek_value', None) == cur_target:

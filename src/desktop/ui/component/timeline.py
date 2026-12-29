@@ -47,10 +47,17 @@ class _Filmstrip(QRunnable):
                 return
             tiles = []
             count = min(24, frames)
+            previous = -1
             for i in range(count):
                 if self.cancel.is_set():
                     return
-                cap.set(cv2.CAP_PROP_POS_FRAMES, int((i+.5)*frames/count))
+                target = int((i+.5)*frames/count)
+                if frames < count*24:
+                    for _ in range(target - previous - 1):
+                        cap.grab()
+                else:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, target)
+                previous = target
                 ok, image = cap.read()
                 if not ok:
                     return
@@ -578,6 +585,8 @@ class Timeline(StudioPanel):
         self._sync_tool_buttons()
 
     def _sync_tool_buttons(self):
+        if hasattr(self,"sequence"):
+            self.sequence.zoom()
         zoom = self.track_scroll.zoom
         self.zoom_out.setEnabled(zoom > 1)
         self.zoom_fit.setEnabled(zoom > 1)
@@ -668,7 +677,7 @@ class Timeline(StudioPanel):
         self.empty_hint.setText("00:00:00")
         self.empty_hint.setVisible(not has_video)
         self.empty_tracks.setVisible(not has_video)
-        self.track_scroll.setVisible(has_video)
+        self.track_scroll.setVisible(has_video and not getattr(getattr(self,"sequence",None),"engaged",False))
         for button in (self.zoom_out, self.zoom_in, self.zoom_fit):
             button.setVisible(has_video)
         self._sync_tool_buttons()

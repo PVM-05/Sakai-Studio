@@ -150,6 +150,8 @@ class RemovalWorkspace(QWidget):
         editor.taskEnded.connect(self._task_ended)
         from src.desktop.ui.component.timeline_project import TimelineProject
         self.project = TimelineProject(self)
+        from src.desktop.ui.component.video_inspector import VideoInspector
+        self.video = VideoInspector(self)
         home.shelf.scene.choose.connect(self._choose_tool)
         home.details.scene.openProject.connect(self.project.open.click)
         home.details.scene.configure.connect(lambda: home.right_pane.setCurrentWidget(home.inspector))
@@ -338,6 +340,7 @@ class RemovalWorkspace(QWidget):
         home.status_summary_label.setVisible(region or not editor.path)
         tasks = home.task_list_component.get_all_tasks()
         home.run_button.setEnabled(bool(tasks) if region else any(not task.is_image for task in tasks))
+        self.video.sync(source if source and not is_image_file(source) else None)
         home.timeline.set_source(source, home.video_display_component.current_pixmap if source else None)
 
     def _sync_video(self):
@@ -451,11 +454,15 @@ class RemovalWorkspace(QWidget):
             editor.translate.setVisible(editor.translate.isEnabled())
             editor.translation_box.setVisible(bool(tracks))
         self.project.sync(self.home.current_video_path,tracks,visible)
+        if self.text_goal and self.video.sequence.items:
+            self.home.run_button.setText("Xuất timeline")
+        elif not self.home._is_processing:
+            self.home.run_button.setText("Xuất video" if self.type_button.isChecked() else self.run_label)
         self._fit_inspector()
 
     def _show_canvas(self):
         view = self.home.video_display_component
-        view.show_overlay(bool(self.text_goal and self.editor.path and not view.is_playing))
+        view.show_overlay(bool(not self.video.active() and self.text_goal and self.editor.path and not view.is_playing))
 
     def _inherit_protection(self):
         home, editor = self.home, self.editor
@@ -530,6 +537,16 @@ class RemovalWorkspace(QWidget):
         home, editor = self.home, self.editor
         if not self.text_goal:
             home.run_button_clicked()
+            return
+        if self.video.sequence.items or self.video.edited():
+            seq = self.video.sequence
+            if seq.items:
+                seq.pick(seq.index)
+                if not seq.engaged:
+                    return
+            else:
+                self.video.select(self.video.index)
+            self.video.choose()
             return
         tasks = home.task_list_component
         current = tasks.get_task(tasks.get_current_task_index())

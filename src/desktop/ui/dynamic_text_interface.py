@@ -54,6 +54,7 @@ def timecode(i, fps):
 # coordinates.
 # VI: Vẽ khung video kèm đường viền chữ và đổi vị trí chuột sang tọa độ video.
 class TextCanvas(QuickSurface):
+    backgroundClicked = Signal()
     picked = Signal(int)
     editRequested = Signal()
     changed = Signal()
@@ -210,6 +211,7 @@ class TextCanvas(QuickSurface):
                 self.picked.emit(row)
                 self.drag = (point, q.copy(), corner)
                 return
+        self.backgroundClicked.emit()
 
     def mouseMoveEvent(self, event):
         if self.drag is None:
