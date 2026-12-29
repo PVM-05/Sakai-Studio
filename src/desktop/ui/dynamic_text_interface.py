@@ -55,6 +55,7 @@ def timecode(i, fps):
 # VI: Vẽ khung video kèm đường viền chữ và đổi vị trí chuột sang tọa độ video.
 class TextCanvas(QuickSurface):
     picked = Signal(int)
+    editRequested = Signal()
     changed = Signal()
     added = Signal(object)
     hidden = Signal()
@@ -82,18 +83,56 @@ class TextCanvas(QuickSurface):
         self.type_timer.setSingleShot(True)
         self.type_timer.timeout.connect(self._preview_caption)
 
+    def _quad(self, track):
+        # Timeline windows use destination time, while geometry is keyed in source time.
+        if track.caption_only and track.windows is not None:
+            for start, stop, source in track.windows:
+                if start <= self.index < stop:
+                    return track.quad(max(track.start, min(track.end, source+self.index-start)))
+            return None
+        return track.quad(self.index)
+
+    def playback_image(self, image, index):
+        """Paint only added titles. Existing burned-in text needs the processed preview."""
+        if not self.preview_type or self.frame is None:
+            return image
+        from src.core.timeline_edit import expand_captions
+        titles = [t for t in self.tracks if t.caption_only and t.action == "replace" and t.vi.strip()]
+        active = [t for t in expand_captions(titles) if t.action == "replace" and t.start <= index <= t.end]
+        if not active or (image.height(), image.width()) != self.frame.shape[:2]:
+            return image
+        active.extend(t for t in self.tracks if t.action == "protect")
+        source = image.convertToFormat(QImage.Format_BGR888)
+        pixels = np.ndarray((source.height(), source.width(), 3), np.uint8, source.constBits(),
+                            strides=(source.bytesPerLine(), 3, 1))
+        try:
+            result = dt.render(pixels, active, index, overlay_only=True)
+        except (ValueError, RuntimeError, cv2.error):
+            return image
+        return QImage(result.data, result.shape[1], result.shape[0], result.strides[0],
+                      QImage.Format_BGR888).copy()
+
     def _preview_caption(self):
-        if self.result or not self.preview_type or self.image is None or self.drag is not None:
-            return
-        if not 0 <= self.selected < len(self.tracks):
-            return
-        track = self.tracks[self.selected]
-        if track.action != "replace" or not track.vi.strip():
+        if self.result or not self.preview_type or self.image is None:
             return
         from src.core.timeline_edit import expand_captions
-        layers = expand_captions([track]) + [t for t in self.tracks if t.action == "protect"]
+        layers = []
+        for row, track in enumerate(self.tracks):
+            if track.action == "protect":
+                layers.append(track)
+            elif track.action == "replace" and track.vi.strip() and (track.caption_only or row == self.selected):
+                if track.caption_only and self._quad(track) is None:
+                    continue
+                if row == self.selected and self.draft is not None and not self.drawing and track.caption_only:
+                    track = copy(track)
+                    track.samples = {k: self.draft for k in track.keys}
+                    track.corrections = {}
+                layers.extend(expand_captions([track]))
+        if not layers:
+            return
         try:
-            frame = dt.render(self.frame, layers, self.index, overlay_only=self.clean_layer)
+            titles_only = all(t.caption_only or t.action == "protect" for t in layers)
+            frame = dt.render(self.frame, layers, self.index, overlay_only=self.clean_layer or titles_only)
         except (ValueError, RuntimeError, cv2.error):
             return
         self.picture.image = QImage(frame.data,frame.shape[1],frame.shape[0],frame.strides[0],
@@ -131,7 +170,7 @@ class TextCanvas(QuickSurface):
         if self.image is not None and not self.result:
             colors = {"keep":"#bfc9db", "erase":"#ffb25a", "replace":"#37ebc3", "protect":"#62bbff"}
             for row, track in enumerate(self.tracks):
-                quad = track.quad(self.index)
+                quad = self._quad(track)
                 if quad is None:
                     continue
                 focus = row == self.selected
@@ -141,8 +180,17 @@ class TextCanvas(QuickSurface):
             if self.drawing and self.draft is not None:
                 regions.append(dict(points=self.draft.tolist(), color="#37ebc3", focused=True))
         self.scene.setProperty("regions", regions)
-        if self.preview_type and not self.result and self.drag is None:
-            self.type_timer.start(45)
+        if self.preview_type and not self.result:
+            if self.drag is None:
+                self.type_timer.start(35)
+            elif self.selected >= 0 and self.tracks[self.selected].caption_only:
+                self._preview_caption()
+
+    def mouseDoubleClickEvent(self, event):
+        self.mousePressEvent(event)
+        if self.drag is not None and not self.drawing:
+            self.drag = self.draft = None
+            self.editRequested.emit()
 
     def mousePressEvent(self, event):
         if self.frame is None or self.result or event.button() != Qt.LeftButton:
@@ -151,13 +199,14 @@ class TextCanvas(QuickSurface):
         if self.drawing:
             self.drag = (point, None, -1)
             return
-        for row in sorted(range(len(self.tracks)), key=lambda r: r != self.selected):
-            q = self.tracks[row].quad(self.index)
+        for row in sorted(reversed(range(len(self.tracks))), key=lambda r: r != self.selected):
+            q = self._quad(self.tracks[row])
             if q is None:
                 continue
             distances = np.linalg.norm(q-point, axis=1)
             corner = int(distances.argmin()) if distances.min()*self.transform()[0] < 10 else -1
             if corner >= 0 or cv2.pointPolygonTest(q, tuple(map(float,point)), False) >= 0:
+                self.setFocus(Qt.MouseFocusReason)
                 self.picked.emit(row)
                 self.drag = (point, q.copy(), corner)
                 return
@@ -171,6 +220,19 @@ class TextCanvas(QuickSurface):
             x,y = np.minimum(point,start)
             r,b = np.maximum(point,start)
             self.draft = np.float32([[x,y],[r,y],[r,b],[x,b]])
+        elif self.selected >= 0 and self.tracks[self.selected].caption_only:
+            if corner < 0:
+                limit = np.float32(self.frame.shape[1::-1])-1
+                self.draft = q + np.clip(point-start, -q.min(axis=0), limit-q.max(axis=0))
+            else:
+                # Keep the opposite corner fixed. Never mirror or skew a title.
+                anchor = q[(corner+2) % 4]
+                delta = np.sign(q[corner]-anchor)
+                if np.any((point-anchor)*delta < 6):
+                    return
+                x,y = np.minimum(anchor, point)
+                r,b = np.maximum(anchor, point)
+                self.draft = np.float32([[x,y],[r,y],[r,b],[x,b]])
         elif corner < 0:
             self.draft = q + point - start
         else:
@@ -185,7 +247,12 @@ class TextCanvas(QuickSurface):
             if self.drawing:
                 self.added.emit(q)
             elif self.selected >= 0:
-                self.tracks[self.selected].adjust(self.index, q)
+                track = self.tracks[self.selected]
+                if track.caption_only:
+                    track.samples = {k: q.copy() for k in track.keys}
+                    track.corrections.clear()
+                else:
+                    track.adjust(self.index, q)
                 self.changed.emit()
         self.refresh()
 
@@ -776,7 +843,7 @@ class DynamicTextInterface(QWidget):
     def _populate_row(self, i):
         self.table.model.update_row(i, self._track_row(self.tracks[i]))
 
-    def _show_tracks(self, tracks):
+    def _show_tracks(self, tracks, *, selected=None):
         self.segment_source = None
         self.tracks = self.canvas.tracks = tracks
         self.decisions.clear()
@@ -790,7 +857,9 @@ class DynamicTextInterface(QWidget):
         self.draw.setText("Khoanh thêm")
         self.timer.stop()
         self._original()
-        if len(tracks) > 8 and any(t.action in ("erase", "replace") for t in tracks) and not any(
+        if selected is not None and 0 <= selected < len(tracks):
+            self._select(selected)
+        elif len(tracks) > 8 and any(t.action in ("erase", "replace") for t in tracks) and not any(
                 t.review_reason and t.action == "keep" for t in tracks):
             self._review_filter(2, focus=False)
         elif tracks:
@@ -853,7 +922,7 @@ class DynamicTextInterface(QWidget):
         self.segment_source = None
         if 0 <= previous < len(self.tracks) and self.tracks[previous].segment_text:
             self._populate_row(previous)
-        self.vi.setPlaceholderText("Nhập văn bản" if t and t.caption_only else "Bản dịch · dùng dấu | để ngắt dòng")
+        self.vi.setPlaceholderText("Nhập chữ, dùng | để xuống dòng" if t and t.caption_only else "Bản dịch · dùng dấu | để ngắt dòng")
         self.vi.setText(t.vi if t else "")
         self.touchup.setChecked(bool(t and t.touchup))
         self.outline.setChecked(bool(t and t.outline))
@@ -876,8 +945,11 @@ class DynamicTextInterface(QWidget):
         self.style.blockSignals(True)
         self.style.setCurrentIndex(list(STYLES).index(t.style) if t and t.style in STYLES else 0)
         self.style.blockSignals(False)
-        if t and t.quad(self.index) is None:
-            self._jump(t.start)
+        if t and self.canvas._quad(t) is None:
+            self._jump(t.windows[0][0] if t.caption_only and t.windows else t.start)
+        if t and t.caption_only and t.windows:
+            self.segment_source = next((src for a,b,src in t.windows if a <= self.index < b), None)
+            self.vi.setText(t.segment_text.get(self.segment_source, t.vi))
         self.canvas.refresh()
         self._sync()
 
@@ -959,6 +1031,8 @@ class DynamicTextInterface(QWidget):
 
     def _vi_changed(self, text):
         t = self._current()
+        if not t:
+            return
         if self.segment_source is not None and t.windows and len(t.windows)>1:
             t.segment_text[self.segment_source] = text
             if not t.vi:
@@ -1196,7 +1270,7 @@ class DynamicTextInterface(QWidget):
             self._original()
             return
         self._seek()
-        args = self.path, self._goal_tracks(), self.index, self.fps, self.total, self._model()
+        args = self.path, self._goal_tracks(), self.index, self.fps, self.total, self._preview_model()
         options = dict(stabilize=self.stabilize.isChecked(), careful=self._careful(), sharp=self._sharp())
         self._run("motion", lambda stop, report: jobs.motion_preview(*args, stop, report, **options))
 
@@ -1205,9 +1279,14 @@ class DynamicTextInterface(QWidget):
             self._original()
             return
         self._seek()
-        raw, tracks, index, lama = self.raw, self._goal_tracks(), self.index, self._model()
+        raw, tracks, index, lama = self.raw, self._goal_tracks(), self.index, self._preview_model()
         careful,sharp = self._careful(),self._sharp()
         self._run("preview", lambda stop, report: jobs.preview(raw,tracks,index,lama,stop,careful,sharp))
+
+    def _preview_model(self):
+        if self.tracks and all(t.caption_only or t.action in ("keep", "protect") for t in self.tracks):
+            return "overlay"
+        return self._model()
 
     def _scope(self):
         return list(SCOPES)[self.scope.currentIndex()]

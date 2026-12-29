@@ -206,6 +206,7 @@ class VideoDisplayComponent(QWidget):
         """
         self.regions_locked = False
         self.overlay = None  # Khung hình khác tạm thay khung xem, dùng khi bám chữ
+        self.playback_filter = None
         main_layout = QVBoxLayout(self)
         main_layout.setSpacing(0)
         main_layout.setContentsMargins(0, 0, 0, 0)
@@ -424,7 +425,7 @@ class VideoDisplayComponent(QWidget):
 
     def set_controls_enabled(self, enabled: bool):
         """Bật / Tắt bộ điều khiển video khi có / chưa có video"""
-        show_controls = enabled or self.current_pixmap is not None
+        show_controls = enabled or self.current_pixmap is not None or getattr(self,"player_mode",None) == "remover"
         if self.control_container.isHidden() == show_controls:
             self.control_container.setVisible(show_controls)
             if self._fit_to_space:
@@ -742,6 +743,10 @@ class VideoDisplayComponent(QWidget):
         image = frame.toImage()
         if image.isNull():
             return
+        if self.playback_filter is not None:
+            stamp = frame.startTime()
+            index = round(stamp * self.fps / 1_000_000) if stamp >= 0 and self.fps else self.video_slider.value()-1
+            image = self.playback_filter(image, index)
 
         target_w = max(1, int(getattr(self, 'video_preview_width', 640)))
         target_h = max(1, int(getattr(self, 'video_preview_height', 360)))

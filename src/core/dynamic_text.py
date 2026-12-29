@@ -972,6 +972,10 @@ def _cover_dark_outline(crop, strokes, line):
     if cv2.countNonZero(bright) < .035 * cv2.countNonZero(strokes):
         return strokes
     radius = max(2, round(line*.055))
+    # Coloured outlines already extend further into the general stroke mask.
+    white = cv2.inRange(crop, (190,)*3, (255,)*3) & bright
+    if cv2.countNonZero(white) < .5 * cv2.countNonZero(bright):
+        radius -= 1
     # Inspect the outer ring separately: a dark centre in a white outline or
     # a thin offset shadow must not be mistaken for a thick subtitle border.
     inner = max(1, round(line*.05))
@@ -1022,6 +1026,11 @@ def _outlined_caption(frame, q):
         return
     radius = max(3, round(.098*h))
     mask = cv2.dilate(ink, _disc(2*radius+1))
+    # A dark background can pass the rim test while wide, unoutlined strokes
+    # disappear in the top-hat filter. Fall back if many white cores are missing.
+    cores = cv2.inRange(crop, (225,)*3, (255,)*3) & box
+    if cv2.countNonZero(cores & ~mask) > .20 * cv2.countNonZero(cores):
+        return
     # Only take over from the general mask on strong evidence of a thick rim.
     ring = cv2.subtract(cv2.dilate(ink, kernel), cv2.dilate(ink, _disc(2*max(1,reach//2)+1)))
     if not ring.any() or (light[ring > 0] < 125).mean() < .88:

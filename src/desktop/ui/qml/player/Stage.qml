@@ -4,7 +4,7 @@ import ".."
 StudioItem {
     id: stage
     property string prompt
-    Rectangle { anchors.fill: parent; color: "#090a0e" }
+    Rectangle { anchors.fill: parent; color: stage.prompt.length ? (stage.dark ? "#191a21" : "#32343e") : "#090a0e" }
     Column {
         visible: stage.prompt.length > 0
         anchors.centerIn: parent
