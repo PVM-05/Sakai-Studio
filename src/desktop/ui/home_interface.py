@@ -23,6 +23,7 @@ from src.desktop.ui.setting_interface import SettingInterface
 from src.desktop.ui.component.design import (PAGE_MARGINS, ActionBar, MoreButton, PageHeader,
                                              StudioPanel, set_tone, show_when_enabled)
 from src.desktop.ui.component.timeline import Timeline
+from src.desktop.ui.component.quick import QuickSurface
 from src.desktop.ui.component.video_display_component import VideoDisplayComponent
 from src.desktop.ui.component.task_list_component import TaskListComponent, TaskStatus, TaskOptions
 from src.desktop.ui.icon.my_fluent_icon import MyFluentIcon
@@ -572,6 +573,7 @@ class HomeInterface(QWidget):
         main_layout.setContentsMargins(left, top - 2, right, bottom - 2)
         self.header = PageHeader("Trình biên tập", parent=self)
         main_layout.addWidget(self.header)
+        self.header.heading.setTitle("Bàn dựng")
 
         self.main_splitter = QSplitter(Qt.Horizontal, self)
         self.main_splitter.setChildrenCollapsible(False)
@@ -586,13 +588,14 @@ class HomeInterface(QWidget):
         # Trình phát video
         self.video_display_component = VideoDisplayComponent(self)
         self.video_display_component.set_player_mode("remover")
+        self.video_display_component.control_container.show()
         self.video_display_component.ab_sections_changed.connect(self.ab_sections_changed)
         self.video_display_component.selections_changed.connect(self.selections_changed)
         self.video_display_component.protected_areas_changed.connect(self._on_protected_areas_changed)
         self.video_display_component.freehand_strokes_changed.connect(self._on_freehand_strokes_changed)
         self.video_display_component.auto_detect_clicked.connect(self._on_auto_detect_clicked)
         self.video_display_component.compare_mode_changed.connect(self._on_compare_mode_changed)
-        self.video_display_component.set_empty_text("Bấm để thêm video hoặc ảnh\nBạn cũng có thể kéo thả tệp vào đây")
+        self.video_display_component.set_empty_text("Chọn tệp để xem trước")
         self.video_display_component.enable_fit_to_space()
         self.video_display_component.setMinimumHeight(155)
         self.video_display_component.open_requested.connect(self.open_file)
@@ -753,6 +756,9 @@ class HomeInterface(QWidget):
         task_list_layout = QVBoxLayout(self.media_panel)
         task_list_layout.setContentsMargins(10, 9, 10, 4)
         task_list_layout.setSpacing(6)
+        self.shelf = QuickSurface("EditorShelf.qml", self.media_panel)
+        self.shelf.setFixedHeight(57)
+        task_list_layout.addWidget(self.shelf)
         self.media_title = StrongBodyLabel("Tệp nguồn", self.media_panel)
         task_list_layout.addWidget(self.media_title)
         self.task_list_component = TaskListComponent(self, compact=True)
@@ -789,6 +795,11 @@ class HomeInterface(QWidget):
         self.file_button.setIcon(FluentIcon.ADD)
         self.file_button.setToolTip("Thêm video hoặc ảnh (Ctrl+O)")
         self.file_button.clicked.connect(self.open_file)
+        self.task_list_component.library.scene.browse.connect(self.file_button.click)
+        self.details = QuickSurface("ProjectDetails.qml", self)
+        self.details.scene.browse.connect(self.file_button.click)
+        self.right_pane.addWidget(self.details)
+        self.right_pane.setCurrentWidget(self.inspector)
         self.open_shortcut = QShortcut(QKeySequence.StandardKey.Open, self)
         self.open_shortcut.setContext(Qt.WidgetWithChildrenShortcut)
         self.open_shortcut.activated.connect(self.file_button.click)
@@ -837,6 +848,7 @@ class HomeInterface(QWidget):
         main_layout.addWidget(self.main_splitter, 1)
         main_layout.addWidget(self.timeline)
         main_layout.addWidget(self.status_bar_card)
+        self.status_bar_card.setVisible(not self._show_media_sidebar)
 
         self.setAcceptDrops(True)
 
@@ -851,9 +863,12 @@ class HomeInterface(QWidget):
             self.right_pane.setCurrentWidget(self.media_panel if checked else self.inspector)
 
     def set_preview_available(self, available):
+        self.status_bar_card.setVisible((available or not self._show_media_sidebar) and not self.btn_preview_focus.isChecked())
         if not available:
             self.btn_preview_focus.setChecked(False)
         self.btn_preview_focus.setVisible(available)
+        if self._show_media_sidebar or not self.btn_media.isChecked():
+            self.right_pane.setCurrentWidget(self.inspector if available or not self._show_media_sidebar else self.details)
 
     def _set_preview_focus(self, on):
         if on:
@@ -874,18 +889,26 @@ class HomeInterface(QWidget):
         super().resizeEvent(event)
         # Di chuyển cùng một bảng để giữ hàng đợi và tệp đang chọn.
         wide = event.size().width() >= 1210
+        self.timeline.fit_editor(event.size().height())
         if wide == self._show_media_sidebar:
             return
         self._show_media_sidebar = wide
         focus = self.btn_preview_focus.isChecked()
+        self.status_bar_card.setVisible(not focus and (not wide or self.current_frame is not None))
         self.btn_media.setVisible(not wide and not focus)
         if wide:
+            self.header.heading.setTitle("Trình phát")
+            self.left_layout.insertWidget(0,self.header)
             self.main_splitter.insertWidget(0, self.media_panel)
             self.media_panel.setVisible(not focus)
+            self.right_pane.setCurrentWidget(self.inspector if self.current_frame is not None else self.details)
             for index, weight in enumerate((0, 2, 1)):
                 self.main_splitter.setStretchFactor(index, weight)
-            self.main_splitter.setSizes([286, event.size().width() - 664, 350])
+            width = event.size().width()
+            self.main_splitter.setSizes([max(316,round(width*.25)),round(width*.48),round(width*.27)])
         else:
+            self.header.heading.setTitle("Bàn dựng")
+            self.layout().insertWidget(0,self.header)
             self.right_pane.addWidget(self.media_panel)
             self._show_compact_media(self.btn_media.isChecked())
             self.main_splitter.setStretchFactor(0, 2)
@@ -2014,6 +2037,8 @@ class HomeInterface(QWidget):
                 self.video_display_component.clear_display()
 
     def update_preview(self, frame):
+        if frame is not None and self.right_pane.currentWidget() is self.details:
+            self.right_pane.setCurrentWidget(self.inspector)
         self.current_frame = frame
         # Thiết lập kích thước và tỷ lệ khung hình video trước khi resize để khung xem trước khớp ngay từ frame đầu tiên
         self.video_display_component.set_video_parameters(

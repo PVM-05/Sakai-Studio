@@ -20,6 +20,8 @@ Item {
     property int sourceHeight: 48
     property string clipName: ""
     property string thumbnailUrl: ""
+    property string stripUrl: ""
+    property int stripCount: 0
     property var regions: []
     property var cues: []
     property int selection: -1
@@ -104,6 +106,8 @@ Item {
 
     Rectangle {
         id: clipStrip
+        clip: true
+        readonly property bool film: ruler.stripUrl.length > 0 && height > 40
         x: Math.max(0, 6 - ruler.offset)
         y: 22 + ruler.extra + (ruler.hasCues ? ruler.cueHeight : 0)
         width: Math.min(ruler.width, ruler.at(ruler.frames)) - x
@@ -113,6 +117,7 @@ Item {
         border.color: Qt.alpha(ruler.accent, 0.32)
         Image {
             id: cover
+            visible: !clipStrip.film
             objectName: "clipCover"
             readonly property bool loaded: status === Image.Ready
             x: 3
@@ -123,10 +128,29 @@ Item {
             cache: false
             source: ruler.thumbnailUrl
         }
+        Repeater {
+            id: pictures
+            readonly property int tileWidth: Math.max(40,Math.round((clipStrip.height-21)*16/9))
+            readonly property int first: Math.max(0,Math.floor((ruler.offset-6)/tileWidth))
+            model: clipStrip.film ? Math.ceil(clipStrip.width/tileWidth)+1 : 0
+            delegate: Image {
+                required property int index
+                readonly property int tile: pictures.first + index
+                readonly property int sample: Math.min(ruler.stripCount-1,
+                    Math.floor((tile+.5)*pictures.tileWidth*ruler.stripCount/ruler.span))
+                source: ruler.stripUrl && sample >= 0 ? ruler.stripUrl + sample : ""
+                x: ruler.at(0)-clipStrip.x + tile*pictures.tileWidth
+                y: 20
+                width: pictures.tileWidth
+                height: Math.max(1,clipStrip.height-21)
+                fillMode: Image.PreserveAspectCrop
+                cache: false
+            }
+        }
         Text {
-            x: cover.width + 9
+            x: clipStrip.film ? 8 : cover.width + 9
             width: Math.max(0, parent.width - x - 8)
-            anchors.verticalCenter: parent.verticalCenter
+            y: clipStrip.film ? 2 : (parent.height-height)/2
             text: ruler.clipName
             textFormat: Text.PlainText
             font.pixelSize: 12
@@ -320,6 +344,14 @@ Item {
         color: Qt.alpha(ruler.ink,.23)
         border.color: ruler.ink
         radius: 4
+    }
+    Rectangle {
+        visible: !!ruler.ghost && ruler.ghost.snap >= 0
+        x: visible ? Math.round(ruler.at(ruler.ghost.snap)) : 0
+        y: 18
+        width: 2
+        height: ruler.height - y
+        color: ruler.accent
     }
     Rectangle {
         visible: ruler.hoverFrame >= 0

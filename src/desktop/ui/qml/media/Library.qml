@@ -9,6 +9,7 @@ StudioItem {
     property int selected: -1
     property bool dragging: false
     property int destination: -1
+    signal browse()
     signal choose(int row)
     signal options(int row, int x, int y)
     signal move(int source, int target)
@@ -19,18 +20,30 @@ StudioItem {
         color: library.dragging ? Qt.alpha(library.accent, 0.13) : "transparent"
         border.color: library.dragging ? library.accent : "transparent"
     }
-    Text {
+    Rectangle {
         visible: clips.count === 0
-        anchors.centerIn: parent
-        width: parent.width - 28
-        horizontalAlignment: Text.AlignHCenter
-        wrapMode: Text.Wrap
-        text: "Thả video hoặc ảnh vào đây"
-        color: library.muted
-        font.pixelSize: 13
+        anchors.fill: parent
+        anchors.margins: 5
+        radius: 8
+        color: Qt.alpha(library.accent, pick.containsMouse ? .14 : .055)
+        border.color: Qt.alpha(library.accent, .26)
+        Column {
+            anchors.centerIn: parent
+            spacing: 9
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 38; height: 38; radius: 12
+                color: library.accent
+                Text { anchors.centerIn: parent; text: "+"; color: library.surface; font.pixelSize: 26 }
+            }
+            Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Nhập tư liệu"; font.bold: true; font.pixelSize: 15; color: library.ink }
+            Text { text: "Kéo video hoặc ảnh vào đây"; font.pixelSize: 12; color: library.muted }
+        }
+        MouseArea { id: pick; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: library.browse() }
     }
     ListView {
         id: clips
+        visible: count > 0
         anchors.fill: parent
         clip: true
         spacing: 4

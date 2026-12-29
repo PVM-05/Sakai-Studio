@@ -325,6 +325,19 @@ class SubtitleExtractorGUI(FluentWindowBase):
         self.send_extract.clicked.connect(lambda: self._send_source(False))
         self.send_auto.clicked.connect(lambda: self._send_source(True))
         home.more_button.set_sources((self.send_extract, self.send_auto, *home.more_button.sources))
+        shortcuts = QtWidgets.QHBoxLayout()
+        shortcuts.setSpacing(4)
+        for icon, label, callback in (
+            (FluentIcon.DOWNLOAD, "Tải video", lambda: self.open_tool(0)),
+            (FluentIcon.MICROPHONE, "Lồng tiếng", lambda: self.switchTo(self.omnivoiceInterface)),
+            (FluentIcon.PLAY, "Tự động", lambda: self.switchTo(self.autoPipelineInterface)),
+        ):
+            button = TransparentTogglePushButton(icon, label, home.media_panel)
+            button.setCheckable(False)
+            button.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+            button.clicked.connect(lambda checked=False, fn=callback: fn())
+            shortcuts.addWidget(button, 1)
+        home.media_panel.layout().addLayout(shortcuts)
         home.video_display_component.ab_state_changed.connect(self._sync_source_actions)
 
     def _return_to_workspace(self):
@@ -367,6 +380,10 @@ class SubtitleExtractorGUI(FluentWindowBase):
         menu = self.tool_menu = RoundMenu(parent=self.tool_button)
         self.tool_button.setMenu(menu)
         self.tool_actions = {}
+        workspace = self.toolsInterface.removal
+        self.scan_timeline_action = Action(FluentIcon.SEARCH, "Quét phụ đề trên video", menu)
+        self.scan_timeline_action.triggered.connect(self._scan_timeline_text)
+        menu.addAction(self.scan_timeline_action)
         routes = []
         for index, label in ((3, "Dựng video"), (0, "Tải video"), (1, "Trích xuất"), (2, "Dịch phụ đề")):
             key, name, icon = TOOLS[index]
@@ -383,10 +400,29 @@ class SubtitleExtractorGUI(FluentWindowBase):
                 action = Action(icon, name, menu)
                 action.setShortcut(QtGui.QKeySequence(f"Ctrl+{number}"))
                 action.triggered.connect(lambda checked=False, fn=open_page: fn())
-                menu.addAction(action)
                 self.tool_actions[key] = action
             shortcut = QtGui.QShortcut(QtGui.QKeySequence(f"Ctrl+{number}"), self)
             shortcut.activated.connect(open_page)
+        self.editor_actions = []
+        for icon, name, button in (
+            (FluentIcon.FONT, "Chỉnh văn bản trên video", workspace.type_button),
+            (FluentIcon.MICROPHONE, "Tách thoại và nền trên timeline", workspace.project.separate),
+            (FluentIcon.DOCUMENT, "Xuất phụ đề từ timeline", workspace.project.srt),
+            (FluentIcon.FOLDER, "Mở dự án Sakai", workspace.project.open),
+        ):
+            action = Action(icon, name, menu)
+            action.triggered.connect(lambda _checked=False, target=button: target.click())
+            menu.addAction(action)
+            self.editor_actions.append((action,button))
+        self.import_srt_action = Action(FluentIcon.DOCUMENT, "Nhập SRT vào timeline", menu)
+        self.import_srt_action.triggered.connect(self._import_timeline_srt)
+        menu.addAction(self.import_srt_action)
+        advanced = RoundMenu("Tác vụ chuyên sâu", menu)
+        advanced.addActions(list(self.tool_actions.values()))
+        menu.addSeparator()
+        menu.addMenu(advanced)
+        self.tool_button.pressed.connect(self._sync_editor_menu)
+        menu.aboutToShow.connect(self._sync_editor_menu)
         toolbar.scene.activate.connect(self._activate_workspace)
         toolbar.scene.implicitWidthChanged.connect(self._size_workspace_bar)
         title_layout = self.titleBar.hBoxLayout
@@ -394,6 +430,30 @@ class SubtitleExtractorGUI(FluentWindowBase):
         title_layout.insertWidget(3, toolbar, 0, Qt.AlignVCenter)
         title_layout.insertWidget(4, self.tool_button, 0, Qt.AlignVCenter)
         self._fit_workspace_toolbar()
+
+    def _sync_editor_menu(self):
+        editing = self.workspace_bar.scene.property("editing")
+        for action,button in self.editor_actions:
+            action.setEnabled(editing and button.isEnabled() and button.isVisible())
+        home = self.homeInterface
+        ready = bool(editing and home.current_video_path and home.video_slider.maximum() > 1
+                     and home.video_slider.isEnabled())
+        self.import_srt_action.setEnabled(ready)
+        self.scan_timeline_action.setEnabled(ready)
+
+    def _scan_timeline_text(self):
+        workspace = self.toolsInterface.removal
+        if not workspace.text_goal:
+            from src.desktop.ui.removal_workspace import ERASE
+            workspace.goal.setCurrentIndex(ERASE)
+        workspace.editor.scan_btn.click()
+
+    def _import_timeline_srt(self):
+        workspace = self.toolsInterface.removal
+        if not workspace.text_goal:
+            from src.desktop.ui.removal_workspace import ERASE
+            workspace.goal.setCurrentIndex(ERASE)
+        workspace.project.import_text()
 
     def _activate_workspace(self, key):
         self.workspace_routes[key][2]()

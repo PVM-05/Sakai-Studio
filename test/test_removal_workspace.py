@@ -692,3 +692,99 @@ def test_title_without_ocr_survives_edits_and_keeps_background(space, clips, tmp
     space.type_button.click()
     space.type_button.click()
     assert space.text_scroll.isVisible() and not space.type_scroll.isVisible()
+
+
+def test_title_layers_resize_duplicate_delete_and_restore(space, clips):
+    e, project = space.editor, space.project
+    space.home._add_and_select_media_files(clips[:1])
+    space.type_button.click()
+    space.new_text.click()
+    e._vi_changed("Hà Nội")
+    e._jump(7)
+    space.duplicate_text.click()
+    e._vi_changed("Hồ Gươm")
+    assert [t.vi for t in e.tracks] == ["Hà Nội", "Hồ Gươm"]
+    assert space.titles.count() == 2 and space.titles.currentIndex() == 1
+    assert not np.shares_memory(e.tracks[0].samples[0], e.tracks[1].samples[0])
+    QApplication.processEvents()
+    canvas = e.canvas
+    title = e.tracks[1]
+    original = title.quad(7).copy()
+    scale, origin = canvas.transform()
+
+    def drag(start, delta):
+        point = QPoint(*np.rint(origin + scale*start).astype(int))
+        target = point + QPoint(*np.rint(scale*np.array(delta)).astype(int))
+        QTest.mousePress(canvas, Qt.LeftButton, pos=point)
+        QTest.mouseMove(canvas, target)
+        QTest.mouseRelease(canvas, Qt.LeftButton, pos=target)
+
+    drag(original.mean(axis=0), (12, 4))
+    moved = title.quad(7)
+    assert not np.allclose(original, moved)
+    assert np.allclose(title.quad(0), moved) and np.allclose(title.quad(29), moved)
+    drag(moved[2], (8, 5))
+    resized = title.quad(7)
+    assert resized[2,0] > moved[2,0] and resized[1,0] == resized[2,0]
+    assert resized[2,1] == resized[3,1] and np.allclose(resized[0], moved[0])
+    canvas._preview_caption()
+    assert canvas.picture.image != canvas.image
+    space.titles.setCurrentIndex(0)
+    assert e.vi.text() == "Hà Nội"
+    space.delete_text.click()
+    assert [t.vi for t in e.tracks] == ["Hồ Gươm"]
+    project.restore()
+    assert [t.vi for t in e.tracks] == ["Hà Nội", "Hồ Gươm"]
+    assert space.titles.count() == 2
+
+
+def test_title_trim_and_move_use_destination_for_canvas(space, clips):
+    e, project = space.editor, space.project
+    space.home._add_and_select_media_files(clips[:1])
+    space.type_button.click()
+    e._jump(15)
+    space.new_text.click()
+    title = e._current()
+    assert title.start == 15
+    project.change("translation", 0, "right", 21)
+    project.change("translation", 0, "move", 2)
+    e._jump(2)
+    assert e.canvas._quad(title) is not None
+    image = e.canvas.image
+    playback = space.home.video_display_component.playback_filter
+    assert playback(image, 2) != image
+    assert playback(image, 8) == image
+    ruler = project.ruler
+    ruler.grabbed = (("translation", 0, 2, 8, "right", 0), 0)
+    assert ruler._drag(ruler.width())[3] == 30
+    ruler.grabbed = (("audio", 0, 2, 8, "right", 0), 0)
+    assert ruler._drag(ruler.width())[3] == 8
+    ruler.grabbed = None
+    e._jump(15)
+    assert e.canvas._quad(title) is None
+    project.change("translation", 0, "right", 30)
+    e._jump(29)
+    assert e.canvas._quad(title) is not None
+    project.change("translation", 0, "delete", 29)
+    assert not e.tracks and not project.ruler.cues
+    assert space.title_actions.isHidden()
+    project.restore()
+    assert e._current() is title and e.canvas._quad(title) is not None
+
+
+def test_title_export_only_runs_on_selected_video(space, clips, monkeypatch):
+    space.home._add_and_select_media_files(clips)
+    space.type_button.click()
+    space.new_text.click()
+    e = space.editor
+    monkeypatch.setattr(rw, "load_translation_api_config", lambda: pytest.fail("Unexpected translation"))
+    calls = []
+    monkeypatch.setattr(e, "start", lambda path, config: calls.append((e.source_path, config)))
+    monkeypatch.setattr(e, "_notice", lambda msg: None)
+    e._vi_changed("")
+    space.run()
+    assert not calls
+    e._vi_changed("Chữ mới")
+    space.run()
+    assert calls == [(space.home.current_video_path, None)]
+    assert space.queue == []

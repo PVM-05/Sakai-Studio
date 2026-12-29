@@ -1,10 +1,14 @@
 # EN: Timeline with zoom, playhead and the A-B section to process.
 # VI: Thanh thời gian có phóng to, con trỏ phát và đoạn A-B cần xử lý.
 """Thước thời gian và vùng xử lý A–B của màn hình xóa phụ đề."""
+from bisect import bisect_left
 from pathlib import Path
+from threading import Event
 
-from PySide6.QtCore import QEvent, QRectF, Qt, Signal
-from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
+import cv2
+
+from PySide6.QtCore import QEvent, QObject, QRectF, QRunnable, QThreadPool, Qt, Signal, Slot
+from PySide6.QtGui import QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import PushButton, FluentIcon, StrongBodyLabel, TransparentToolButton
 
@@ -12,11 +16,70 @@ from src.desktop.ui.component.design import ACCENT, ACCENT_DARK, StudioPanel, ca
 from src.desktop.ui.component.quick import ClipCover, QuickSurface
 
 
+class _StripProvider(ClipCover):
+    def requestImage(self, key, size, requested_size):
+        index = int(key.split("/")[-1])
+        size.setWidth(128)
+        size.setHeight(72)
+        return self.image.copy(index * 128, 0, 128, 72)
+
+
+class _FilmstripResult(QObject):
+    ready = Signal(object, QImage)
+
+
+class _Filmstrip(QRunnable):
+    """Decode representative frames off the GUI thread, one video handle per request."""
+
+    def __init__(self, path):
+        super().__init__()
+        self.path = str(path)
+        self.cancel = Event()
+        self.result = _FilmstripResult()
+
+    def run(self):
+        if self.cancel.is_set():
+            return
+        cap = cv2.VideoCapture(self.path)
+        try:
+            frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+            if frames < 2:
+                return
+            tiles = []
+            count = min(24, frames)
+            for i in range(count):
+                if self.cancel.is_set():
+                    return
+                cap.set(cv2.CAP_PROP_POS_FRAMES, int((i+.5)*frames/count))
+                ok, image = cap.read()
+                if not ok:
+                    return
+                h,w = image.shape[:2]
+                scale = max(128/w,72/h)
+                dx,dy = round(64/scale),round(36/scale)
+                crop = image[max(0,h//2-dy):h//2+dy,max(0,w//2-dx):w//2+dx]
+                tiles.append(cv2.resize(crop,(128,72),interpolation=cv2.INTER_AREA))
+            strip = cv2.hconcat(tiles)
+            image = QImage(strip.data,strip.shape[1],72,strip.strides[0],QImage.Format_BGR888)
+            try:
+                self.result.ready.emit(self.cancel,image.copy())
+            except RuntimeError:
+                # Qt may already have destroyed the sender during application shutdown.
+                from shiboken6 import isValid
+                if isValid(self.result):
+                    raise
+        except (cv2.error,ValueError,OverflowError):
+            return
+        finally:
+            cap.release()
+
+
 class _TimeRuler(QWidget):
     cue_clicked = Signal(int)
     edit_requested = Signal(str, int, str, int)
     clip_pressed = Signal(str, int)
     translated_clicked = Signal(int)
+    clip_menu_requested = Signal(str, int, int, object)
     SOURCE_HEIGHT = 48
     CUE_HEIGHT = 24
     AUDIO_HEIGHT = 26
@@ -30,6 +93,11 @@ class _TimeRuler(QWidget):
         self.source_name = ""
         self.thumbnail = QPixmap()
         self.editable = False
+        self.snap_enabled = False
+        self.snap_frame = -1
+        self.snap_edges = []
+        self.snap_playhead = 0
+        self.extendable_titles = set()
         self.translations = {}
         self.grabbed = None
         self.cues = []
@@ -40,6 +108,8 @@ class _TimeRuler(QWidget):
         self.setMouseTracking(True)
         self.setCursor(Qt.PointingHandCursor)
         self.view = QuickSurface("TimeRuler.qml", self)
+        self.strip = _StripProvider()
+        self.view.engine().addImageProvider("strip", self.strip)
         self.cover = ClipCover()
         self.view.engine().addImageProvider("cover", self.cover)
         self.view.setAttribute(Qt.WA_TransparentForMouseEvents)
@@ -108,6 +178,14 @@ class _TimeRuler(QWidget):
                 if hit:
                     lane, row, start, stop, edge, top = hit
                     self.grabbed = (hit, event.position().x())
+                    endpoints = {0, slider.maximum()}
+                    for first,last in ([(a,b+1) for _,a,b,_ in self.cues]
+                                       + [(a,b) for a,b,_ in self.speech]):
+                        if (first,last) != (start,stop):
+                            endpoints.update((first,last))
+                    self.snap_edges = sorted(endpoints)
+                    self.snap_playhead = slider.value() - slider.minimum()
+                    slider.setFocus(Qt.MouseFocusReason)
                     self.clip_pressed.emit(lane, row)
                     event.accept()
                     return
@@ -116,7 +194,7 @@ class _TimeRuler(QWidget):
                 return
             slider.setFocus(Qt.MouseFocusReason)
             slider.setSliderDown(True)
-            slider.seek_at(event.position().x())
+            slider.setValue(self.frame_at(event.position().x()) + slider.minimum())
             self.drag_start = (slider.value() - 1 if self.show_regions
                                and event.modifiers() & Qt.ShiftModifier else None)
             self.sync_position()
@@ -148,17 +226,59 @@ class _TimeRuler(QWidget):
                 op = "left" if pos.x()-rect.left()<edge else "right" if rect.right()-pos.x()<edge else "move"
                 return lane,row,a,b+1,op,top
 
-    def _drag(self, x):
+    def contextMenuEvent(self, event):
+        hit = self.hit_clip(event.pos()) if self.editable else None
+        if hit:
+            self.clip_menu_requested.emit(hit[0], hit[1], self.frame_at(event.pos().x()), event.globalPos())
+            event.accept()
+        else:
+            super().contextMenuEvent(event)
+
+    def frame_at(self, x):
+        last = self.player.video_slider.maximum() - self.player.video_slider.minimum()
+        return max(0, min(last, round((x - 6) * last / max(1, self.width() - 12))))
+
+    def _snap(self, a, b, op, low, high):
+        marks = self.snap_edges
+        playhead = self.snap_playhead
+        scale = max(1, self.width() - 12) / max(1, self.player.video_slider.maximum() - 1)
+        best = None
+        edges = (a,) if op == "left" else (b,) if op == "right" else (a, b)
+        for edge in edges:
+            i = bisect_left(marks, edge)
+            for mark in (*marks[max(0,i-1):i+1], playhead):
+                offset = mark - edge
+                if low <= offset <= high and abs(offset) * scale <= 8:
+                    candidate = (abs(offset), offset, mark)
+                    if best is None or candidate < best:
+                        best = candidate
+        if best is None:
+            return a,b
+        _, offset, self.snap_frame = best
+        return a + (offset if op != "right" else 0), b + (offset if op != "left" else 0)
+
+    def _drag(self, x, modifiers=Qt.NoModifier):
         (lane,row,a,b,op,top),origin = self.grabbed
         total = self.player.video_slider.maximum()
         delta = round((x-origin)*(total-1)/max(1,self.width()-12))
+        extend = lane != "audio" and row in self.extendable_titles
         if op == "left":
-            a = max(a, min(b-1, a+delta))
+            a = max(0 if extend else a, min(b-1, a+delta))
         elif op == "right":
-            b = min(b, max(a+1,b+delta))
+            b = min(total if extend else b, max(a+1,b+delta))
         else:
             shift = min(total-b,max(-a,delta))
             a,b = a+shift,b+shift
+        self.snap_frame = -1
+        if self.snap_enabled and delta and not modifiers & Qt.AltModifier:
+            orig_a, orig_b = self.grabbed[0][2:4]
+            if op == "left":
+                low, high = (0 if extend else orig_a)-a, b-1-a
+            elif op == "right":
+                low, high = a+1-b, (total if extend else orig_b)-b
+            else:
+                low, high = -a,total-b
+            a,b = self._snap(a,b,op,low,high)
         return lane,row,a,b,op,top
 
     def _pick_cue(self, pos):
@@ -182,8 +302,8 @@ class _TimeRuler(QWidget):
         slider = self.player.video_slider
         if self.editable:
             if self.grabbed:
-                lane,row,a,b,op,top = self._drag(event.position().x())
-                self.view.scene.setProperty("ghost", dict(start=a,stop=b,y=top))
+                lane,row,a,b,op,top = self._drag(event.position().x(), event.modifiers())
+                self.view.scene.setProperty("ghost", dict(start=a,stop=b,y=top,snap=self.snap_frame))
             else:
                 hit = self.hit_clip(event.position())
                 self.setCursor(Qt.SizeHorCursor if hit and hit[4] != "move" else Qt.OpenHandCursor if hit else Qt.PointingHandCursor)
@@ -191,7 +311,7 @@ class _TimeRuler(QWidget):
         self.view.scene.setProperty("hoverY", int(event.position().y()))
         self.view.scene.setProperty("hoverFrame", round(fraction * (slider.maximum() - slider.minimum())))
         if slider.isSliderDown() and event.buttons() & Qt.LeftButton:
-            slider.seek_at(event.position().x())
+            slider.setValue(self.frame_at(event.position().x()) + slider.minimum())
             event.accept()
             return
         super().mouseMoveEvent(event)
@@ -199,7 +319,7 @@ class _TimeRuler(QWidget):
     def mouseReleaseEvent(self, event):
         slider = self.player.video_slider
         if self.grabbed and event.button() == Qt.LeftButton:
-            lane,row,a,b,op,top = self._drag(event.position().x())
+            lane,row,a,b,op,top = self._drag(event.position().x(), event.modifiers())
             original, origin = self.grabbed
             self.grabbed = None
             self.view.scene.setProperty("ghost", None)
@@ -207,7 +327,7 @@ class _TimeRuler(QWidget):
                 if (a,b) != original[2:4]:
                     self.edit_requested.emit(lane,row,op,b if op == "right" else a)
             elif lane == "audio":
-                slider.seek_at(event.position().x())
+                slider.setValue(self.frame_at(event.position().x()) + slider.minimum())
             elif lane == "translation":
                 self.translated_clicked.emit(row)
             else:
@@ -217,7 +337,7 @@ class _TimeRuler(QWidget):
         if slider.isSliderDown() and event.button() == Qt.LeftButton:
             start, self.drag_start = self.drag_start, None
             if start is not None and self.show_regions and slider.isEnabled():
-                slider.seek_at(event.position().x())
+                slider.setValue(self.frame_at(event.position().x()) + slider.minimum())
                 self.player.add_ab_range(start, slider.value() - 1)
             self.sync_position()
             slider.setSliderDown(False)
@@ -283,6 +403,7 @@ class Timeline(StudioPanel):
         self.history_index = -1
         self._region_mode = settings is not None
         self._source_path = None
+        self._strip_request = None
         body = QVBoxLayout(self)
         body.setContentsMargins(12, 4, 12, 5)
         body.setSpacing(1)
@@ -350,6 +471,10 @@ class Timeline(StudioPanel):
         track_layout.addWidget(slider)
         self.track_scroll = _TimelineScroll(track, self)
         body.addWidget(self.track_scroll)
+        self.empty_tracks = QuickSurface("EmptyTracks.qml", self)
+        self.empty_tracks.scene.browse.connect(player.open_requested.emit)
+        self.empty_tracks.setFixedHeight(104 if settings else 0)
+        body.addWidget(self.empty_tracks)
         self.ruler.attach_viewport(self.track_scroll)
         for target in (self.ruler, slider):
             target.installEventFilter(self)
@@ -377,6 +502,12 @@ class Timeline(StudioPanel):
         self._sync_controls()
 
     def eventFilter(self, watched, event):
+        if event.type() == QEvent.Wheel and event.modifiers() & Qt.ShiftModifier:
+            bar = self.track_scroll.horizontalScrollBar()
+            delta = event.pixelDelta().y() or event.angleDelta().y()
+            bar.setValue(bar.value() - delta)
+            event.accept()
+            return True
         if event.type() == QEvent.Wheel and event.modifiers() & Qt.ControlModifier:
             delta = event.angleDelta().y()
             if delta:
@@ -457,6 +588,15 @@ class Timeline(StudioPanel):
         if path == self._source_path:
             return
         self._source_path = path
+        if self._strip_request is not None:
+            self._strip_request.set()
+            self._strip_request = None
+        self.ruler.view.scene.setProperty("stripUrl","")
+        if path and self.player.video_slider.maximum() > 1:
+            worker = _Filmstrip(path)
+            self._strip_request = worker.cancel
+            worker.result.ready.connect(self._show_strip, Qt.QueuedConnection)
+            QThreadPool.globalInstance().start(worker)
         self.ruler.translations = {}
         self.ruler.grabbed = None
         self.lane_toggle.setChecked(False)
@@ -470,6 +610,22 @@ class Timeline(StudioPanel):
         self.ruler.view.scene.setProperty("thumbnailUrl", self.ruler.cover.update(self.ruler.thumbnail))
         self._fit_clip()
         self._sync_controls()
+
+    @Slot(object,QImage)
+    def _show_strip(self, request, image):
+        if request is self._strip_request:
+            provider = self.ruler.strip
+            provider.image = image
+            provider.revision += 1
+            url = f"image://strip/{provider.revision}/"
+            self.ruler.view.scene.setProperty("stripCount",image.width() // 128)
+            self.ruler.view.scene.setProperty("stripUrl",url)
+
+    def fit_editor(self, height):
+        self.empty_tracks.setFixedHeight(max(94, min(310, round(height * .29) - 34)))
+        self.ruler.SOURCE_HEIGHT = 48 if height < 700 else min(116, round(height * .12))
+        self.ruler.view.scene.setProperty("sourceHeight", self.ruler.SOURCE_HEIGHT)
+        self._resize_lanes()
 
     def show_region_tools(self, visible):
         self._region_mode = visible
@@ -510,7 +666,9 @@ class Timeline(StudioPanel):
         slider = self.player.video_slider
         has_video = slider.maximum() > slider.minimum() and (slider.isEnabled() or self._source_path is not None)
         regions = self._region_mode and has_video
+        self.empty_hint.setText("00:00:00")
         self.empty_hint.setVisible(not has_video)
+        self.empty_tracks.setVisible(not has_video)
         self.track_scroll.setVisible(has_video)
         for button in (self.zoom_out, self.zoom_in, self.zoom_fit):
             button.setVisible(has_video)

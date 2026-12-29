@@ -6,7 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QFileDialog
-from qfluentwidgets import FluentIcon, InfoBar, PushButton
+from qfluentwidgets import Action, FluentIcon, InfoBar, PushButton, RoundMenu
 from src.core import audio_stems
 
 from src.core import dynamic_text_video as jobs
@@ -56,6 +56,13 @@ class Session:
                    None if plan is None else clips(plan,True),edited=True)
 
 
+@dataclass
+class TitleEdit:
+    tracks: list
+    selected: int
+    frame: int
+
+
 class TimelineProject:
     def __init__(self, workspace):
         self.space = workspace
@@ -70,6 +77,7 @@ class TimelineProject:
         r.edit_requested.connect(self.change)
         r.clip_pressed.connect(self.select)
         r.translated_clicked.connect(self.translate)
+        r.clip_menu_requested.connect(self.clip_menu)
         def tool(icon, text, fn):
             button = bar._tool_button(icon,text,fn)
             bar.heading.insertWidget(bar.heading.indexOf(bar.zoom_out),button)
@@ -87,6 +95,8 @@ class TimelineProject:
         self.music = action("Nền","Bật hoặc tắt nhạc nền khi nghe và xuất",lambda:self.mute("mute_bed"))
         self.editor.taskEnded.connect(self.audio_ready)
         self.undo = tool(FluentIcon.LEFT_ARROW,"Hoàn tác chỉnh đoạn",self.restore)
+        self.snap = tool(FluentIcon.ALIGNMENT, "Bắt dính mép đoạn và đầu phát · giữ Alt để tạm bỏ", self._set_snap)
+        self.snap.setCheckable(True)
         self.cut = tool(FluentIcon.CUT,"Cắt đoạn tại đầu phát (Ctrl+B)",lambda:self.command("split"))
         self.delete = tool(FluentIcon.DELETE,"Bỏ đoạn đã chọn",lambda:self.command("delete"))
         self.srt = tool(FluentIcon.DOCUMENT,"Xuất SRT theo mốc đã chỉnh",self.export_text)
@@ -243,6 +253,7 @@ class TimelineProject:
         self.targets = {}
         self.space._links = {}
         rows, translations = [], {}
+        r.extendable_titles = set()
         selected = -1
         if srt and not (tracks and toggle.isChecked()):
             for i,c in enumerate(srt):
@@ -261,13 +272,15 @@ class TimelineProject:
                 for j,(a,b,source) in enumerate(self.windows(track)):
                     row = i if not j else len(tracks)+len(rows)
                     self.targets[row] = (i,j)
+                    if track.caption_only and len(self.windows(track)) == 1:
+                        r.extendable_titles.add(row)
                     rows.append((row,a,b-1,"Văn bản" if track.caption_only else track.text))
                     translations[row] = track.segment_text.get(source) or track.vi
                     if i==e.canvas.selected and (not j or a<=e.index<b):
                         selected=row
         r.translations = translations if ready and (e.translating or any(translations.values())) else {}
         t.set_rows(rows,selected)
-        for button in (self.cut,self.delete,self.undo,self.srt,self.save):
+        for button in (self.cut,self.delete,self.undo,self.srt,self.save,self.snap):
             button.setVisible(ready)
         self.sound.setVisible(ready and not state.speech and not separated)
         self.separate.setVisible(ready and not separated)
@@ -324,6 +337,28 @@ class TimelineProject:
             self.editor.vi.setFocus()
             self.editor.vi.selectAll()
 
+    def _set_snap(self, enabled):
+        self.ruler.snap_enabled = enabled
+
+    def clip_menu(self, lane, row, frame, position):
+        if self.editor.stop is not None:
+            return
+        clip = self.ruler.hit_clip(self.ruler.mapFromGlobal(position))
+        if clip is None:
+            return
+        self.select(lane,row)
+        menu = RoundMenu(parent=self.timeline)
+        cut = Action(FluentIcon.CUT, "Cắt tại vị trí trỏ", menu)
+        cut.setEnabled(clip[2] < frame < clip[3])
+        cut.triggered.connect(lambda: self.change(lane,row,"split",frame))
+        remove = Action(FluentIcon.DELETE, "Xóa đoạn", menu)
+        remove.triggered.connect(lambda: self.change(lane,row,"delete",frame))
+        seek = Action(FluentIcon.PLAY, "Tua đến đầu đoạn", menu)
+        seek.triggered.connect(lambda: self.editor._jump(clip[2]))
+        menu.addActions([seek,cut,remove])
+        menu.closedSignal.connect(menu.deleteLater)
+        menu.exec(position)
+
     def command(self,op):
         frame = self.timeline.player.video_slider.value()-1
         lane, row = self.focus or ("text",None)
@@ -331,7 +366,7 @@ class TimelineProject:
             clips = [(i,c.start,c.stop) for i,c in enumerate(self.session.speech)]
         else:
             clips = [(i,a,b+1) for i,a,b,_ in self.ruler.cues]
-        if op=="split" or row is None:
+        if row is None or (op=="split" and not any(i==row and a<=frame<b for i,a,b in clips)):
             row = next((i for i,a,b in reversed(clips) if a<=frame<b),None)
         if row is None or not any(i==row for i,_,_ in clips):
             self.notice("Chọn đoạn rồi đặt đầu phát tại điểm cần cắt.")
@@ -348,6 +383,11 @@ class TimelineProject:
         try:
             title = (lane != "audio" and row >= 0 and row in self.targets
                      and e.tracks[self.targets[row][0]].caption_only)
+            if title and op == "delete":
+                index = self.targets[row][0]
+                if len(self.windows(e.tracks[index])) == 1:
+                    self.remove_title(index)
+                    return
             if state.stems and state.subtitles and not title:
                 link = self.linked_change(lane,row,op,frame)
             elif lane=="audio":
@@ -358,7 +398,8 @@ class TimelineProject:
                 link, pos = self.targets[row]
                 track = e.tracks[link] if link >= 0 else None
                 old = state.subtitles[pos] if row<0 else Clip(*self.windows(track)[pos],track.text)
-                if track and old.source in track.segment_text and op in ("split","left"):
+                stretch = title and op in ("left", "right") and len(self.windows(track)) == 1
+                if not stretch and track and old.source in track.segment_text and op in ("split","left"):
                     track.segment_text[old.source+frame-old.start] = track.segment_text[old.source]
                 if row < 0:
                     state.subtitles = edit(state.subtitles,pos,op,frame,e.total)
@@ -366,7 +407,15 @@ class TimelineProject:
                         track.windows = [(c.start,c.stop,c.source) for c in state.subtitles if c.link==link]
                 else:
                     parts = [Clip(a,b,src,track.text,link) for a,b,src in self.windows(track)]
-                    changed = edit(parts,pos,op,frame,e.total)
+                    if stretch:
+                        # A still title can extend beyond its initial three seconds.
+                        start = max(0, min(frame, old.stop-1)) if op == "left" else old.start
+                        stop = min(e.total, max(old.start+1, frame)) if op == "right" else old.stop
+                        changed = [replace(old, start=start, stop=stop, source=start)]
+                        if old.source in track.segment_text:
+                            track.segment_text = {start: track.segment_text[old.source]}
+                    else:
+                        changed = edit(parts,pos,op,frame,e.total)
                     track.windows = [(c.start,c.stop,c.source) for c in changed]
                     linked = [c for c in state.subtitles if c.link==link]
                     if linked:
@@ -429,13 +478,71 @@ class TimelineProject:
         self.space._sync_timeline_cues()
         self.editor.status.setText("Đã chỉnh timeline · Ctrl+S để lưu dự án")
 
+    def replace_titles(self, tracks, selected, frame, *, remember=True):
+        e, state = self.editor, self.session
+        history = list(state.history)
+        if remember:
+            history.append(TitleEdit(list(e.tracks), e.canvas.selected, e.index))
+        e._show_tracks(tracks, selected=selected)
+        self.after_edit(frame)
+        state.history = history[-40:]
+        self.undo.setEnabled(bool(state.history))
+
+    def remove_title(self, index):
+        e = self.editor
+        if e.stop is not None or not 0 <= index < len(e.tracks) or not e.tracks[index].caption_only:
+            return
+        tracks = e.tracks[:index] + e.tracks[index+1:]
+        selected = next((i for i,t in reversed(list(enumerate(tracks))) if t.caption_only), -1)
+        self.replace_titles(tracks, selected, e.index)
+
     def restore(self):
         state = self.session
         if state.history and self.editor.stop is None:
-            state.subtitles,state.speech,state.plan,windows,frame = state.history.pop()
+            snapshot = state.history.pop()
+            if isinstance(snapshot, TitleEdit):
+                self.replace_titles(snapshot.tracks, snapshot.selected, snapshot.frame, remember=False)
+                return
+            state.subtitles,state.speech,state.plan,windows,frame = snapshot
             for track, parts in zip(self.editor.tracks,windows):
                 track.windows,track.segment_text = parts
             self.after_edit(frame)
+
+    def import_text(self):
+        if not self.key or not self.editor.path or self.editor.stop is not None:
+            return
+        state = self.session
+        if state.plan is not None or any(t.windows is not None for t in self.editor.tracks):
+            self.notice("Dự án có mốc đã chỉnh. Hãy mở video trong dự án mới để nhập SRT khác.")
+            return
+        path,_ = QFileDialog.getOpenFileName(self.space,"Nhập SRT vào timeline","","SRT (*.srt)")
+        if not path:
+            return
+        try:
+            from src.ai_engines.whisper_fallback import parse_srt_segments
+            contents = Path(path).read_text(encoding="utf-8-sig")
+            total, fps = self.editor.total, self.editor.fps
+            clips = []
+            for a,b,text in parse_srt_segments(contents):
+                first,stop = max(0,round(a*fps)),min(total,round(b*fps))
+                if first < stop and text.strip():
+                    clips.append(Clip(first,stop,first,text))
+            if not clips:
+                raise ValueError("Tệp SRT không có câu nào nằm trong thời lượng video.")
+        except (OSError, ValueError, OverflowError) as exc:
+            self.notice(str(exc))
+            return
+        if state.edited and state.subtitles and not self.editor._confirm(
+                "Thay phụ đề hiện tại?", "Các câu SRT trên timeline sẽ được thay bằng nội dung vừa nhập."):
+            return
+        state.subtitles = sorted(clips,key=lambda clip: clip.start)
+        if state.stems:
+            state.speech = state.subtitles
+        state.anchors = ()
+        self.timeline.lane_toggle.setChecked(False)
+        state.history.clear()
+        self.after_edit(self.editor.index)
+        self.editor.status.setText(f"Đã nhập {len(clips)} câu SRT · Quét chữ để liên kết với OCR.")
 
     def export_text(self):
         path,_ = QFileDialog.getSaveFileName(self.space,"Xuất phụ đề",self.key.stem+".srt","SRT (*.srt)")
