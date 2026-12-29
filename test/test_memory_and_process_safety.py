@@ -28,7 +28,8 @@ def _get_app():
 def test_build_paddle_text_detector_prefers_det_only():
     """build_paddle_text_detector ưu tiên dùng TextDetection thay vì nạp cả mô hình nhận diện ký tự."""
     fake_instance = MagicMock()
-    with patch("paddleocr.TextDetection", return_value=fake_instance) as mock_td:
+    mock_td = MagicMock(return_value=fake_instance)
+    with patch.dict("sys.modules", {"paddleocr": MagicMock(TextDetection=mock_td)}):
         det = build_paddle_text_detector("gpu", model_dir="E:/fake_det", model_name="PP-OCRv5_server_det")
     assert det is fake_instance
     mock_td.assert_called_once()

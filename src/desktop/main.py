@@ -135,7 +135,8 @@ class SubtitleExtractorGUI(FluentWindowBase):
         for player in self._players():
             if player.video_slider.isEnabled() and player.transport.isVisible() and player.transport.scene.property("canSeek"):
                 commands.append(("Đi đến khung hình    Ctrl+G", "tua frame", player.go_to_frame))
-        add(home.file_button, "Thêm video hoặc ảnh    Ctrl+O", "nhap tep")
+        if home.isVisible() and home.file_button.isEnabled():
+            commands.append(("Thêm video hoặc ảnh    Ctrl+O", "nhap tep", home.file_button.click))
         add(home.btn_preview_focus, home.btn_preview_focus.toolTip(), "toan man hinh")
         add(home.timeline.zoom_in, "Phóng to timeline", "thuoc thoi gian")
         add(home.timeline.zoom_fit, "Hiện toàn bộ clip", "timeline")

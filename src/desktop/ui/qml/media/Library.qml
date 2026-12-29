@@ -14,6 +14,7 @@ StudioItem {
     signal options(int row, int x, int y)
     signal move(int source, int target)
 
+    Rectangle { anchors.fill: parent; color: library.surface }
     Rectangle {
         anchors.fill: parent
         radius: 7
@@ -22,11 +23,17 @@ StudioItem {
     }
     Rectangle {
         visible: clips.count === 0
+        activeFocusOnTab: visible
+        Accessible.role: Accessible.Button
+        Accessible.name: "Nhập tư liệu"
+        Accessible.onPressAction: library.browse()
+        Keys.onReturnPressed: library.browse()
+        Keys.onSpacePressed: library.browse()
         anchors.fill: parent
         anchors.margins: 5
         radius: 8
         color: Qt.alpha(library.accent, pick.containsMouse ? .14 : .055)
-        border.color: Qt.alpha(library.accent, .26)
+        border.color: activeFocus ? library.accent : Qt.alpha(library.accent, .26)
         Column {
             anchors.centerIn: parent
             spacing: 9

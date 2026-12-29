@@ -193,7 +193,8 @@ class SubtitleDetect:
         import gc
         gc.collect()
         try:
-            import paddle
+            # Cache cleanup must not initialize an unused OCR runtime.
+            paddle = sys.modules.get('paddle')
             if hasattr(paddle, 'device') and hasattr(paddle.device, 'cuda'):
                 paddle.device.cuda.empty_cache()
         except Exception:

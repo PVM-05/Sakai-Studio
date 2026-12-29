@@ -472,7 +472,6 @@ class Timeline(StudioPanel):
         self.track_scroll = _TimelineScroll(track, self)
         body.addWidget(self.track_scroll)
         self.empty_tracks = QuickSurface("EmptyTracks.qml", self)
-        self.empty_tracks.scene.browse.connect(player.open_requested.emit)
         self.empty_tracks.setFixedHeight(104 if settings else 0)
         body.addWidget(self.empty_tracks)
         self.ruler.attach_viewport(self.track_scroll)

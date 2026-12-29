@@ -595,10 +595,9 @@ class HomeInterface(QWidget):
         self.video_display_component.freehand_strokes_changed.connect(self._on_freehand_strokes_changed)
         self.video_display_component.auto_detect_clicked.connect(self._on_auto_detect_clicked)
         self.video_display_component.compare_mode_changed.connect(self._on_compare_mode_changed)
-        self.video_display_component.set_empty_text("Chọn tệp để xem trước")
+        self.video_display_component.set_empty_text("")
         self.video_display_component.enable_fit_to_space()
         self.video_display_component.setMinimumHeight(155)
-        self.video_display_component.open_requested.connect(self.open_file)
         left_layout.addWidget(self.video_display_component, 1)
 
         self.video_display = self.video_display_component.video_display
@@ -760,7 +759,9 @@ class HomeInterface(QWidget):
         self.shelf.setFixedHeight(57)
         task_list_layout.addWidget(self.shelf)
         self.media_title = StrongBodyLabel("Tệp nguồn", self.media_panel)
-        task_list_layout.addWidget(self.media_title)
+        self.media_heading = QHBoxLayout()
+        self.media_heading.addWidget(self.media_title, 1)
+        task_list_layout.addLayout(self.media_heading)
         self.task_list_component = TaskListComponent(self, compact=True)
         self.task_list_component.task_selected.connect(self.on_task_selected)
         self.task_list_component.task_deleted.connect(self.on_task_deleted)
@@ -789,7 +790,6 @@ class HomeInterface(QWidget):
         model.rowsInserted.connect(self._refresh_media_panel)
         model.rowsRemoved.connect(self._refresh_media_panel)
         model.modelReset.connect(self._refresh_media_panel)
-        self._refresh_media_panel()
         
         self.file_button = PushButton(tr['SubtitleExtractorGUI'].get('AddMedia', tr['SubtitleExtractorGUI']['Open']), self)
         self.file_button.setIcon(FluentIcon.ADD)
@@ -797,7 +797,7 @@ class HomeInterface(QWidget):
         self.file_button.clicked.connect(self.open_file)
         self.task_list_component.library.scene.browse.connect(self.file_button.click)
         self.details = QuickSurface("ProjectDetails.qml", self)
-        self.details.scene.browse.connect(self.file_button.click)
+        self.right_pane.currentChanged.connect(self._sync_import_button)
         self.right_pane.addWidget(self.details)
         self.right_pane.setCurrentWidget(self.inspector)
         self.open_shortcut = QShortcut(QKeySequence.StandardKey.Open, self)
@@ -836,8 +836,9 @@ class HomeInterface(QWidget):
         self.btn_save_config = PushButton("Lưu cài đặt", self)
         self.btn_save_config.setIcon(FluentIcon.SAVE)
         self.btn_save_config.clicked.connect(self.save_remover_config)
-        self.more_button = MoreButton("Thêm", (self.btn_toggle_log, self.btn_save_config), self)
+        self.more_button = MoreButton("Tùy chọn", (self.btn_toggle_log, self.btn_save_config), self)
         self.header.add(self.btn_preview_focus, self.btn_media, self.more_button, self.pause_resume_button, self.file_button)
+        self._refresh_media_panel()
 
 
         # Bảng cài đặt không có thanh cuộn ngang nên cột phải phải đủ rộng cho nội dung
@@ -857,6 +858,18 @@ class HomeInterface(QWidget):
         label = f"Tệp nguồn ({count})" if count else "Tệp nguồn"
         self.media_title.setText(label)
         self.btn_media.setText(label)
+        self._sync_import_button()
+
+    def _sync_import_button(self):
+        # The empty library already offers import. Keep Ctrl+O in either layout.
+        in_sidebar = self._show_media_sidebar and not self.btn_preview_focus.isChecked()
+        library_open = in_sidebar or self.right_pane.currentWidget() is self.media_panel
+        target = self.media_heading if in_sidebar else self.header.actions
+        if target.indexOf(self.file_button) == -1:
+            target.addWidget(self.file_button, 0, Qt.AlignVCenter)
+        has_files = self.task_list_component.table.rowCount() > 0
+        self.file_button.setEnabled(not self._is_processing)
+        self.file_button.setVisible(not self._is_processing and (has_files or not library_open))
 
     def _show_compact_media(self, checked):
         if not self._show_media_sidebar:
@@ -883,6 +896,7 @@ class HomeInterface(QWidget):
         label = "Hiện lại tệp nguồn và bảng chỉnh (Esc)" if on else "Mở rộng khung xem bằng cách ẩn hai bảng bên"
         self.btn_preview_focus.setToolTip(label)
         self.exit_preview_focus.setEnabled(on)
+        self._sync_import_button()
         self.preview_focus_changed.emit()
 
     def resizeEvent(self, event):
@@ -913,6 +927,7 @@ class HomeInterface(QWidget):
             self._show_compact_media(self.btn_media.isChecked())
             self.main_splitter.setStretchFactor(0, 2)
             self.main_splitter.setStretchFactor(1, 1)
+        self._sync_import_button()
 
     def dragEnterEvent(self, event):
         mime = event.mimeData()
@@ -2136,7 +2151,7 @@ class HomeInterface(QWidget):
         self._is_processing = not show_run
         self.run_button.setVisible(show_run)
         self.stop_button.setVisible(not show_run)
-        self.file_button.setVisible(show_run)
+        self._sync_import_button()
         if hasattr(self, 'add_area_button'):
             self.add_area_button.setEnabled(show_run)
         if hasattr(self, 'mask_preview_button'):

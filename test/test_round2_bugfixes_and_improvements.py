@@ -15,7 +15,7 @@ import numpy as np
 os.environ.setdefault("SAKAI_TESTING", "1")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication
 
@@ -388,9 +388,10 @@ class TestPackageDDesktopUI(unittest.TestCase):
             vdc.resize_edge = "move"
             vdc.drag_start_pos = (0.3, 0.3)
             vdc._drag_history_pushed = False
+            local = QPointF(0.35 * 640, 0.35 * 360)
             move_evt = QMouseEvent(
                 QMouseEvent.MouseMove,
-                QPoint(int(0.35 * 640), int(0.35 * 360)),
+                local, vdc.video_display.mapToGlobal(local),
                 Qt.NoButton, Qt.LeftButton, Qt.NoModifier,
             )
             vdc.selection_mouse_move(move_evt)

@@ -163,19 +163,14 @@ class RemovalWorkspace(QWidget):
 
     def _choose_tool(self, index):
         home = self.home
-        if index == 0:
-            home.file_button.click()
+        if self.editor.stop is not None or home._is_processing or home.current_frame is None:
             return
-        if self.editor.stop is not None or home._is_processing:
+        if index and not self.type_button.isEnabled():
             return
-        if not home.current_video_path:
-            home.file_button.click()
-            if not home.current_video_path:
-                return
         home.btn_media.setChecked(False)
         home.right_pane.setCurrentWidget(home.inspector)
         self.type_button.setChecked(False)
-        self.goal.setCurrentIndex(TRANSLATE if index in (2,4) else ERASE)
+        self.goal.setCurrentIndex((REGION, ERASE, TRANSLATE, ERASE, TRANSLATE)[index])
         if index == 2:
             self.type_button.setChecked(True)
         elif index == 1 and not self.project.session.stems and self.editor.path:
@@ -326,6 +321,8 @@ class RemovalWorkspace(QWidget):
         self.type_button.setEnabled(bool(source and not is_image_file(source) and editor.stop is None and not home._is_processing))
         region = not self.text_goal
         home.set_preview_available(bool(source))
+        home.shelf.scene.setProperty("ready", bool(source and editor.stop is None and not home._is_processing))
+        home.shelf.scene.setProperty("video", self.type_button.isEnabled())
         home.shelf.scene.setProperty("active", 2 if self.type_button.isChecked() else
                                      4 if self.goal.currentIndex() == TRANSLATE else 3 if not region else 0)
         home.timeline.empty_tracks.setEnabled(not source)

@@ -362,7 +362,7 @@ class VideoDisplayComponent(QWidget):
 
     def _show_empty_stage(self):
         """Hiện thao tác thêm tệp giữa khung xem trống."""
-        self.video_display.setCursor(Qt.PointingHandCursor)
+        self.video_display.setCursor(Qt.PointingHandCursor if self.empty_text else Qt.ArrowCursor)
         self.video_display.setText(self.empty_text)
 
     def set_empty_text(self, text):
@@ -1383,10 +1383,11 @@ class VideoDisplayComponent(QWidget):
     
     def selection_mouse_press(self, event):
         """Xử lý sự kiện nhấn chuột trên vùng hiển thị video."""
-        if self.current_pixmap is None and self.video_display.text() and event.button() == Qt.LeftButton:
-            self.open_requested.emit()
+        if self.current_pixmap is None:
+            if self.video_display.text() and event.button() == Qt.LeftButton:
+                self.open_requested.emit()
             return
-        pos = event.pos()
+        pos = event.position().toPoint()
         video_display_width = self.video_display.width()
         video_display_height = self.video_display.height()
 
@@ -1614,7 +1615,7 @@ class VideoDisplayComponent(QWidget):
         """Xử lý di chuyển chuột trên vùng hiển thị video."""
         video_display_width = self.video_display.width()
         video_display_height = self.video_display.height()
-        pos = event.pos()
+        pos = event.position().toPoint()
         y_ratio = max(0, min(1, pos.y() / video_display_height if video_display_height > 0 else 0))
         x_ratio = max(0, min(1, pos.x() / video_display_width if video_display_width > 0 else 0))
 
