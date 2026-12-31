@@ -43,7 +43,7 @@ def test_sequence_can_reorder_repeated_sources_without_retiming():
     assert splice(splice(result,1,"delete"),0,"join") == [a]
 
 
-def test_export_normalizes_sources_and_reuses_selected_ranges(tmp_path):
+def test_export_normalizes_sources_and_reuses_selected_ranges(tmp_path, monkeypatch):
     import threading
     import cv2
     import numpy as np
@@ -65,8 +65,16 @@ def test_export_normalizes_sources_and_reuses_selected_ranges(tmp_path):
     from dataclasses import replace
     order = [replace(a,start=5),replace(b,stop=10),replace(a,stop=5)]
     settings = {s.source:(s.source,[],False,None,None,{}) for s in order}
+    from src.core import dynamic_text_auto
+    scanned = []
+    def no_text(source, *args, **kwargs):
+        scanned.append(source)
+        raise dynamic_text_auto.NoTextToErase()
+    monkeypatch.setattr(dynamic_text_auto,"run",no_text)
+    settings[a.source] = (a.source,[],False,None,{"scope":"chinese"},{})
     dest = tmp_path/"mixed.mp4"
     export_sequence(order,settings,dest,threading.Event(),lambda *_:None)
+    assert scanned == [a.source]
     video = cv2.VideoCapture(str(dest))
     try:
         frames = []

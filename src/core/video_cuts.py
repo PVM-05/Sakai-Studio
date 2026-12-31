@@ -154,9 +154,13 @@ def export_sequence(shots, settings, destination, stop, progress):
                 jobs.export(path,target,tracks,model,stop,progress,audio_plan=audio,**options)
                 path = target
             elif scan and not any(t.action != "protect" for t in tracks):
-                auto.run(path,target,tracks,stop,progress,quality=model,audio_plan=audio,**scan,**options)
-                path = target
-            elif audio is not None:
+                try:
+                    auto.run(path,target,tracks,stop,progress,quality=model,audio_plan=audio,**scan,**options)
+                except auto.NoTextToErase:
+                    progress(0, f"Giữ nguyên hình ảnh vì không có chữ cần xóa: {Path(path).name}")
+                else:
+                    path = target
+            if path != target and audio is not None:
                 export_audio_edit(path,target,audio,s.total,s.fps,stop,progress)
                 path = target
             image,fps,total = jobs.read_frame(str(path),0)
