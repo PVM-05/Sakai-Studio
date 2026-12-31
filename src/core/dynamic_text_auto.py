@@ -781,6 +781,10 @@ def localize(source,destination,tracks,settings,stop,progress,*,draft,protect_co
 # is not lost when the job stops.
 # VI: Xóa chữ theo từng cụm khung hình. Bản nháp được lưu sau mỗi cụm để không mất kết quả tìm
 # chữ khi công việc bị dừng.
+class NoTextToErase(ValueError):
+    """Scan succeeded, but no text qualified for removal."""
+
+
 def run(source, destination, tracks, stop, progress, *, protect_corner=True, batch_size=600, draft=None, quality="compact", scope="chinese", careful=False, sharp=False, stabilize=False,audio_plan=None):
     """Retain existing decisions and use translated geometry as erase-only anchors."""
     dt.check_stop(stop)
@@ -836,7 +840,7 @@ def run(source, destination, tracks, stop, progress, *, protect_corner=True, bat
                         group.append(dt.Track(t.text,{i:t.quad(i) for i in
                             range(max(start,t.start),min(end,t.end+1))},action=t.action))
                 if end == total and not any(t.action=="erase" for t in result):
-                    raise ValueError("Không tìm thấy vùng mới để xóa. Hãy kiểm tra các dòng đang đặt Giữ.")
+                    raise NoTextToErase("Không tìm thấy vùng mới để xóa. Hãy kiểm tra các dòng đang đặt Giữ.")
                 yield end,group
 
     def report(n, msg):

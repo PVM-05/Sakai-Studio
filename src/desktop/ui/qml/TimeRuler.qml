@@ -23,6 +23,8 @@ Item {
     property string stripUrl: ""
     property int stripCount: 0
     property var regions: []
+    property var shots: []
+    property int activeShot: -1
     property var cues: []
     property int selection: -1
     property bool editable: false
@@ -107,13 +109,13 @@ Item {
     Rectangle {
         id: clipStrip
         clip: true
-        readonly property bool film: ruler.stripUrl.length > 0 && height > 40
+        readonly property bool film: ruler.stripUrl.length > 0
         x: Math.max(0, 6 - ruler.offset)
         y: 22 + ruler.extra + (ruler.hasCues ? ruler.cueHeight : 0)
         width: Math.min(ruler.width, ruler.at(ruler.frames)) - x
         height: ruler.sourceHeight - 23
         radius: 4
-        color: Qt.alpha(ruler.accent, 0.13)
+        color: ruler.dark ? "#16494e" : "#ceeae8"
         border.color: Qt.alpha(ruler.accent, 0.32)
         Image {
             id: cover
@@ -140,9 +142,9 @@ Item {
                     Math.floor((tile+.5)*pictures.tileWidth*ruler.stripCount/ruler.span))
                 source: ruler.stripUrl && sample >= 0 ? ruler.stripUrl + sample : ""
                 x: ruler.at(0)-clipStrip.x + tile*pictures.tileWidth
-                y: 20
+                y: clipStrip.height > 40 ? 20 : 1
                 width: pictures.tileWidth
-                height: Math.max(1,clipStrip.height-21)
+                height: Math.max(1,clipStrip.height-y-1)
                 fillMode: Image.PreserveAspectCrop
                 cache: false
             }
@@ -151,6 +153,7 @@ Item {
             x: clipStrip.film ? 8 : cover.width + 9
             width: Math.max(0, parent.width - x - 8)
             y: clipStrip.film ? 2 : (parent.height-height)/2
+            visible: !clipStrip.film || clipStrip.height > 40
             text: ruler.clipName
             textFormat: Text.PlainText
             font.pixelSize: 12
@@ -159,6 +162,48 @@ Item {
         }
     }
 
+    Item {
+        x: clipStrip.x; y: clipStrip.y
+        width: clipStrip.width; height: clipStrip.height
+        clip: true
+        Repeater {
+            model: ruler.shots
+            delegate: Rectangle {
+                required property int index
+                required property var modelData
+                readonly property bool selected: ruler.activeShot === index
+                x: ruler.at(modelData.start) - clipStrip.x
+                width: Math.max(1, ruler.at(Math.min(ruler.frames, modelData.stop)) - clipStrip.x - x)
+                height: clipStrip.height
+                color: "transparent"
+                border.width: selected ? 2 : 1
+                border.color: selected ? "white" : ruler.teal
+                radius: 3
+                Rectangle {
+                    x: -width
+                    width: Math.max(0, (parent.modelData.start - parent.modelData.previous) * ruler.scaleX)
+                    height: parent.height
+                    color: ruler.surface
+                }
+                Rectangle {
+                    visible: parent.index === ruler.shots.length - 1
+                    x: parent.width
+                    width: Math.max(0, (ruler.frames - parent.modelData.stop) * ruler.scaleX)
+                    height: parent.height
+                    color: ruler.surface
+                }
+                Rectangle {
+                    width: Math.min(6,parent.width/3); height: parent.height
+                    color: parent.selected ? "white" : ruler.teal; opacity: parent.selected ? 1 : .45
+                }
+                Rectangle {
+                    anchors.right: parent.right
+                    width: Math.min(6,parent.width/3); height: parent.height
+                    color: parent.selected ? "white" : ruler.teal; opacity: parent.selected ? 1 : .45
+                }
+            }
+        }
+    }
     Repeater {
         model: ruler.regions
         delegate: Rectangle {

@@ -788,3 +788,79 @@ def test_title_export_only_runs_on_selected_video(space, clips, monkeypatch):
     space.run()
     assert calls == [(space.home.current_video_path, None)]
     assert space.queue == []
+
+
+def test_video_inspector_trim_split_and_restore(space, clips, tmp_path):
+    from src.core.video_cuts import Shot
+    home, v = space.home, space.video
+    home._add_and_select_media_files(clips[:1])
+    QApplication.processEvents()
+    QTest.mouseClick(home.video_display, Qt.LeftButton)
+    assert v.active()
+    r = home.timeline.ruler
+    def point(frame):
+        return QPoint(round(6+frame*(r.width()-12)/29),r.height()-10)
+    QTest.mousePress(r, Qt.LeftButton, pos=point(0))
+    QTest.mouseMove(r, point(4))
+    QTest.mouseRelease(r, Qt.LeftButton, pos=point(4))
+    assert v.shots == [Shot(4,30)]
+    QTest.mouseClick(r, Qt.LeftButton, pos=point(14))
+    space.project.cut.click()
+    assert v.shots == [Shot(4,14),Shot(14,30)]
+    v.select(0)
+    v.join.click()
+    assert v.shots == [Shot(4,30)]
+    space.project.undo.click()
+    v.adjust("angle", 15)
+    v.leave()
+    space.goal.setCurrentIndex(rw.TRANSLATE)
+    target = tmp_path/"video.sakai.json"
+    space.project.save_file(target)
+    home._add_and_select_media_files(clips[1:])
+    assert v.shots == [Shot(0,30)]
+    space.project.load_file(target)
+    assert v.shots == [Shot(4,14,angle=15),Shot(14,30)]
+
+
+@pytest.mark.parametrize("size", [(960,600),(1600,900)])
+def test_multiple_video_drop_drag_and_project(space,clips,size,tmp_path):
+    from PySide6.QtCore import QMimeData, QUrl, QPointF
+    from PySide6.QtGui import QDropEvent, QDragEnterEvent
+    h, v = space.home,space.video
+    space.resize(*size)
+    QApplication.processEvents()
+    seq = v.sequence
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(f) for f in clips])
+    pt = h.timeline.geometry().center()
+    QApplication.sendEvent(h,QDragEnterEvent(pt,Qt.CopyAction,mime,Qt.LeftButton,Qt.NoModifier))
+    drop = QDropEvent(QPointF(pt),Qt.CopyAction,mime,Qt.LeftButton,Qt.NoModifier)
+    QApplication.sendEvent(h,drop)
+    QApplication.processEvents()
+    assert drop.isAccepted() and seq.engaged and len(seq.items)==2
+    assert not h.timeline.track_scroll.isVisible()
+    lane = seq.view
+    def drag(a,b):
+        def pos(f):
+            return QPoint(round(6+f*(lane.width()-12)),35)
+        QTest.mousePress(lane,Qt.LeftButton,pos=pos(a))
+        QTest.mouseMove(lane,pos(b))
+        QTest.mouseRelease(lane,Qt.LeftButton,pos=pos(b))
+        QApplication.processEvents()
+    drag(.7,.15)
+    assert [s.source for s in seq.items]==clips[::-1]
+    drag(.998,.9)
+    assert seq.items[1].stop==24
+    seq.pick(0,10)
+    space.project.cut.click()
+    assert len(seq.items)==3
+    seq.change("delete")
+    assert seq.items[0].stop==10 and len(seq.items)==2
+    seq.undo()
+    assert seq.items[1].start==10
+    saved = seq.items.copy()
+    path = tmp_path/"multiple.sakai.json"
+    space.project.save_file(path)
+    seq.change("delete")
+    space.project.load_file(path)
+    assert seq.items==saved and seq.engaged

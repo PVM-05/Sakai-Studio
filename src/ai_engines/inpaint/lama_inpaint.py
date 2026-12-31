@@ -53,9 +53,7 @@ class LamaInpaint:
         device_type = "cuda" if self.device.type == "cuda" else "cpu"
         # LAMA uses Fast Fourier Convolution (FFC). cuFFT in FP16 requires power-of-2 dimensions.
         # To support arbitrary crop sizes, we must use FP32.
-        dtype = torch.float32
-            
-        with torch.inference_mode(), torch.autocast(device_type=device_type, dtype=dtype):
+        with torch.inference_mode(), torch.autocast(device_type=device_type, enabled=False):
             inpainted = self.model(image, mask)
             cur_res = inpainted[0].permute(1, 2, 0).detach().cpu().numpy()
             cur_res = np.clip(cur_res * 255, 0, 255).astype('uint8')
@@ -109,9 +107,7 @@ class LamaInpaint:
                 mask_tensor = (mask_tensor > 0.1).float()
 
                 device_type = "cuda" if self.device.type == "cuda" else "cpu"
-                dtype = torch.float32
-
-                with torch.inference_mode(), torch.autocast(device_type=device_type, dtype=dtype):
+                with torch.inference_mode(), torch.autocast(device_type=device_type, enabled=False):
                     inpainted = self.model(img_tensor, mask_tensor)
                     batch_results = inpainted.permute(0, 2, 3, 1).detach().cpu().numpy()
                     batch_results = np.clip(batch_results * 255, 0, 255).astype('uint8')

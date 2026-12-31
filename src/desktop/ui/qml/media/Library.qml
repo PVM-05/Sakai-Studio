@@ -10,10 +10,12 @@ StudioItem {
     property bool dragging: false
     property int destination: -1
     signal browse()
+    signal dropClip(int row, int x, int y)
     signal choose(int row)
     signal options(int row, int x, int y)
     signal move(int source, int target)
 
+    Rectangle { anchors.fill: parent; color: library.surface }
     Rectangle {
         anchors.fill: parent
         radius: 7
@@ -22,11 +24,17 @@ StudioItem {
     }
     Rectangle {
         visible: clips.count === 0
+        activeFocusOnTab: visible
+        Accessible.role: Accessible.Button
+        Accessible.name: "Nhập tư liệu"
+        Accessible.onPressAction: library.browse()
+        Keys.onReturnPressed: library.browse()
+        Keys.onSpacePressed: library.browse()
         anchors.fill: parent
         anchors.margins: 5
         radius: 8
         color: Qt.alpha(library.accent, pick.containsMouse ? .14 : .055)
-        border.color: Qt.alpha(library.accent, .26)
+        border.color: activeFocus ? library.accent : Qt.alpha(library.accent, .26)
         Column {
             anchors.centerIn: parent
             spacing: 9
@@ -137,12 +145,18 @@ StudioItem {
                 onPressed: targetRow = -1
                 preventStealing: true
                 onCanceled: library.destination = -1
-                onReleased: {
+                onReleased: mouse => {
                     library.destination = -1
+                    const end = mapToItem(library, mouse.x, mouse.y)
+                    if (mouse.button === Qt.LeftButton && end.y > library.height) {
+                        targetRow = -2
+                        library.dropClip(tile.index, end.x, end.y)
+                        return
+                    }
                     if (targetRow >= 0 && targetRow !== tile.index) library.move(tile.index, targetRow)
                 }
                 onClicked: mouse => {
-                    if (targetRow >= 0 && targetRow !== tile.index) return
+                    if (targetRow === -2 || (targetRow >= 0 && targetRow !== tile.index)) return
                     clips.forceActiveFocus()
                     if (mouse.button === Qt.RightButton) {
                         const p = mapToItem(library, mouse.x, mouse.y)

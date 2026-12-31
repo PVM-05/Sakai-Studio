@@ -5,6 +5,7 @@ import ".."
 
 StudioItem {
     id: bar
+    property string sequenceClock: ""
     property string clock: "00:00 / 00:00"
     property string frames: "-- / --"
     property bool canSeek
@@ -36,6 +37,7 @@ StudioItem {
         }
         contentItem: Text {
             text: key.text
+            font.family: key.objectName === "mute" ? "Segoe MDL2 Assets" : "Segoe UI"
             font.pixelSize: 15
             color: "#f1f1f6"
             horizontalAlignment: Text.AlignHCenter
@@ -45,25 +47,16 @@ StudioItem {
     Row {
         anchors.verticalCenter: parent.verticalCenter
         spacing: 6
-        Text {
-            height: 32
-            verticalAlignment: Text.AlignVCenter
-            text: bar.clock
-            font.family: "Consolas"
-            font.pixelSize: 12
-            color: "#e3e3ed"
-            visible: bar.width > 425 && implicitWidth + jump.width < controls.x - 8
-        }
         KeyButton {
             id: jump
             objectName: "jump"
             width: Math.min(controls.x - 3, label.implicitWidth + 12)
             enabled: bar.canSeek
-            hint: "Đi đến khung hình (Ctrl+G)"
+            hint: "Đi đến khung hình (Ctrl+G)  ·  " + bar.frames
             onClicked: bar.seek()
             contentItem: Text {
                 id: label
-                text: bar.frames
+                text: bar.sequenceClock || bar.clock
                 elide: Text.ElideMiddle
                 font.family: "Consolas"
                 font.pixelSize: 12
@@ -73,26 +66,34 @@ StudioItem {
             }
         }
     }
+    Item {
+        anchors.centerIn: parent
+        width: 108; height: 32
+        HoverHandler { id: hover; blocking: false }
+    }
     Row {
         id: controls
+        property bool hovered: hover.hovered && bar.canSeek && bar.width > 380
         anchors.centerIn: parent
         spacing: 2
-        KeyButton { text: "−5"; hint: "Lùi 5 giây"; onClicked: bar.back() }
+        KeyButton { visible: controls.hovered; text: "−5"; hint: "Lùi 5 giây"; onClicked: bar.back() }
         KeyButton {
             objectName: "play"
+            enabled: bar.canSeek
             text: bar.playing ? "Ⅱ" : "▶"
             hint: bar.playing ? "Tạm dừng (Space)" : "Phát (Space)"
             onClicked: bar.play()
         }
-        KeyButton { text: "+5"; hint: "Tiến 5 giây"; onClicked: bar.forward() }
-        KeyButton { text: "■"; hint: "Dừng và về đầu"; onClicked: bar.stop() }
+        KeyButton { visible: controls.hovered; text: "+5"; hint: "Tiến 5 giây"; onClicked: bar.forward() }
+
     }
     Row {
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
+        KeyButton { visible: bar.playing && bar.width > 390; text: "■"; hint: "Dừng và về đầu"; onClicked: bar.stop() }
         KeyButton {
             objectName: "mute"
-            text: bar.volume ? "♫" : "×"
+            text: bar.volume ? "\uE767" : "\uE74F"
             hint: bar.volume ? "Tắt tiếng" : "Bật tiếng"
             onClicked: bar.mute()
         }

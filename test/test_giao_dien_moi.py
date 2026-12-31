@@ -163,6 +163,36 @@ def test_appearance_menu_changes_active_theme(window):
         setTheme(original, save=True)
 
 
+def test_home_only_offers_one_visible_import_action(window, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+
+    calls = []
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", lambda *args: (calls.append(True) or [], ""))
+    window.open_tool(3)
+    home = window.homeInterface
+    library = home.task_list_component.library
+    window.resize(1600, 900)
+    QTest.qWait(300)
+    assert library.isVisible() and not home.file_button.isVisible()
+    QTest.mouseClick(home.video_display, Qt.LeftButton)
+    QTest.mouseClick(home.timeline.empty_tracks, Qt.LeftButton)
+    QTest.mouseClick(home.shelf, Qt.LeftButton)
+    assert not calls
+    QTest.mouseClick(library, Qt.LeftButton)
+    assert len(calls) == 1
+    window.activateWindow()
+    library.setFocus()
+    QTest.keyClick(library, Qt.Key_O, Qt.ControlModifier)
+    assert len(calls) == 2
+    window.resize(960, 600)
+    QTest.qWait(180)
+    assert not library.isVisible() and home.file_button.isVisible()
+    home.btn_media.click()
+    assert library.isVisible() and not home.file_button.isVisible()
+    home.btn_media.click()
+    assert home.file_button.isVisible()
+
+
 def test_clicking_empty_stage_asks_for_a_video(window):
     stage = window.toolsInterface.extractorInterface.video_display_component
     asked = []

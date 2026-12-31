@@ -150,6 +150,8 @@ class RemovalWorkspace(QWidget):
         editor.taskEnded.connect(self._task_ended)
         from src.desktop.ui.component.timeline_project import TimelineProject
         self.project = TimelineProject(self)
+        from src.desktop.ui.component.video_inspector import VideoInspector
+        self.video = VideoInspector(self)
         home.shelf.scene.choose.connect(self._choose_tool)
         home.details.scene.openProject.connect(self.project.open.click)
         home.details.scene.configure.connect(lambda: home.right_pane.setCurrentWidget(home.inspector))
@@ -163,19 +165,14 @@ class RemovalWorkspace(QWidget):
 
     def _choose_tool(self, index):
         home = self.home
-        if index == 0:
-            home.file_button.click()
+        if self.editor.stop is not None or home._is_processing or home.current_frame is None:
             return
-        if self.editor.stop is not None or home._is_processing:
+        if index and not self.type_button.isEnabled():
             return
-        if not home.current_video_path:
-            home.file_button.click()
-            if not home.current_video_path:
-                return
         home.btn_media.setChecked(False)
         home.right_pane.setCurrentWidget(home.inspector)
         self.type_button.setChecked(False)
-        self.goal.setCurrentIndex(TRANSLATE if index in (2,4) else ERASE)
+        self.goal.setCurrentIndex((REGION, ERASE, TRANSLATE, ERASE, TRANSLATE)[index])
         if index == 2:
             self.type_button.setChecked(True)
         elif index == 1 and not self.project.session.stems and self.editor.path:
@@ -326,6 +323,8 @@ class RemovalWorkspace(QWidget):
         self.type_button.setEnabled(bool(source and not is_image_file(source) and editor.stop is None and not home._is_processing))
         region = not self.text_goal
         home.set_preview_available(bool(source))
+        home.shelf.scene.setProperty("ready", bool(source and editor.stop is None and not home._is_processing))
+        home.shelf.scene.setProperty("video", self.type_button.isEnabled())
         home.shelf.scene.setProperty("active", 2 if self.type_button.isChecked() else
                                      4 if self.goal.currentIndex() == TRANSLATE else 3 if not region else 0)
         home.timeline.empty_tracks.setEnabled(not source)
@@ -341,6 +340,7 @@ class RemovalWorkspace(QWidget):
         home.status_summary_label.setVisible(region or not editor.path)
         tasks = home.task_list_component.get_all_tasks()
         home.run_button.setEnabled(bool(tasks) if region else any(not task.is_image for task in tasks))
+        self.video.sync(source if source and not is_image_file(source) else None)
         home.timeline.set_source(source, home.video_display_component.current_pixmap if source else None)
 
     def _sync_video(self):
@@ -454,11 +454,15 @@ class RemovalWorkspace(QWidget):
             editor.translate.setVisible(editor.translate.isEnabled())
             editor.translation_box.setVisible(bool(tracks))
         self.project.sync(self.home.current_video_path,tracks,visible)
+        if self.text_goal and self.video.sequence.items:
+            self.home.run_button.setText("Xuất timeline")
+        elif not self.home._is_processing:
+            self.home.run_button.setText("Xuất video" if self.type_button.isChecked() else self.run_label)
         self._fit_inspector()
 
     def _show_canvas(self):
         view = self.home.video_display_component
-        view.show_overlay(bool(self.text_goal and self.editor.path and not view.is_playing))
+        view.show_overlay(bool(not self.video.active() and self.text_goal and self.editor.path and not view.is_playing))
 
     def _inherit_protection(self):
         home, editor = self.home, self.editor
@@ -533,6 +537,16 @@ class RemovalWorkspace(QWidget):
         home, editor = self.home, self.editor
         if not self.text_goal:
             home.run_button_clicked()
+            return
+        if self.video.sequence.items or self.video.edited():
+            seq = self.video.sequence
+            if seq.items:
+                seq.pick(seq.index)
+                if not seq.engaged:
+                    return
+            else:
+                self.video.select(self.video.index)
+            self.video.choose()
             return
         tasks = home.task_list_component
         current = tasks.get_task(tasks.get_current_task_index())

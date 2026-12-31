@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 import QtQuick
 StudioItem {
     id: details
-    signal browse()
     signal openProject()
     signal configure()
     Rectangle { anchors.fill: parent; color: details.surface; radius: 7 }

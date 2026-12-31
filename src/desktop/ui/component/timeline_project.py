@@ -293,6 +293,8 @@ class TimelineProject:
         self.undo.setEnabled(bool(state.history))
         self.srt.setEnabled(bool(rows))
         self.open.setEnabled(not self.space.home._is_processing and e.stop is None)
+        if hasattr(self.space,"video") and self.space.video.active():
+            self.space.video.update_actions()
         if ready:
             r.setToolTip("Kéo giữa để di chuyển · Kéo mép để rút ngắn · Ctrl+B để cắt. Âm thanh đặt lên đoạn khác sẽ thay phần trùng.")
 
@@ -360,6 +362,9 @@ class TimelineProject:
         menu.exec(position)
 
     def command(self,op):
+        if self.space.video.active():
+            self.space.video.apply(op)
+            return
         frame = self.timeline.player.video_slider.value()-1
         lane, row = self.focus or ("text",None)
         if lane=="audio":
@@ -497,6 +502,9 @@ class TimelineProject:
         self.replace_titles(tracks, selected, e.index)
 
     def restore(self):
+        if self.space.video.active():
+            self.space.video.restore()
+            return
         state = self.session
         if state.history and self.editor.stop is None:
             snapshot = state.history.pop()
@@ -566,21 +574,70 @@ class TimelineProject:
             except Exception as exc:
                 self.notice(exc)
 
+    def _pack_sequence(self):
+        video = self.space.video
+        seq = video.sequence
+        sources = {}
+        for name,(path,tracks,mode,*_) in video.settings(seq.items).items():
+            state = self.sessions.get(Path(name), Session())
+            draft = jobs.pack_draft(name, tracks, mode=mode, project=state.pack())
+            if Path(path) != Path(name):
+                draft.update(background=str(path),identity=jobs._identity(path))
+            sources[name] = draft
+        return dict(items=[asdict(s) for s in seq.items],sources=sources,index=seq.index,
+                    active=seq.engaged)
+
+    def _read_sequence(self, data):
+        from src.desktop.ui.dynamic_text_interface import MODELS
+        from src.core.video_cuts import piece, load_shots
+        from src.core.tools.common_tools import is_video_file
+        sources,items = {},[]
+        for row in data.get("items",[]):
+            name = row["source"]
+            if name not in sources:
+                if not is_video_file(name) or not Path(name).is_file():
+                    raise ValueError(f"Thiếu video trong bản dựng: {name}")
+                draft = data["sources"][name]
+                _,fps,total = jobs.read_frame(name,0)
+                tracks,mode = jobs.unpack_draft(draft,name,total,with_mode=True)
+                backdrop = draft.get("background",name)
+                if mode not in MODELS or (backdrop!=name and jobs._identity(backdrop)!=draft["identity"]):
+                    raise ValueError("Cấu hình hoặc video nền không còn phù hợp.")
+                state = Session.unpack(draft["project"],total,len(tracks))
+                self._load_stems(draft["project"],state,Path(name),total,fps)
+                state.anchors = tuple(map(id,tracks))
+                sources[name] = total,fps,state,(tracks,backdrop,MODELS.index(mode),False)
+            total,fps = sources[name][:2]
+            shot = load_shots([{k:v for k,v in row.items() if k not in ("source","total","fps")}],total)[0]
+            items.append(piece(name,total,fps,shot))
+        index = data.get("index",0)
+        if type(index)!=int or not 0<=index<max(1,len(items)):
+            raise ValueError("Vị trí đoạn phim không hợp lệ.")
+        return sources,items,index
+
     def save_file(self,path):
         e = self.editor
         if Path(path).suffix.lower()!=".json":
             raise ValueError("Chọn tệp .sakai.json để lưu dự án.")
-        data = dict(self.session.pack(),format=1,source=str(self.key.resolve()),frame=e.index,
+        linked = e.path and e.source_path and Path(e.source_path) == self.key
+        frame = self.timeline.player.video_slider.value()-1 if not self.space.text_goal else e.index
+        data = dict(self.session.pack(),format=1,source=str(self.key.resolve()),frame=frame,
                     goal=self.space.goal.currentIndex(),ocr=self.timeline.lane_toggle.isChecked(),
                     selected=e.canvas.selected,zoom=self.timeline.track_scroll.zoom,
                     stabilize=e.stabilize.isChecked(),careful=e.careful.isChecked(),sharp=e.sharp.isChecked())
-        if Path(e.path)!=self.key:
+        if self.space.video.sequence.items:
+            data['sequence'] = self._pack_sequence()
+        data['shots'] = [asdict(s) for s in self.space.video.shots]
+        if not self.space.text_goal:
+            data.update(goal=1, videoInspector=True)
+        if linked and Path(e.path)!=self.key:
             data["background"] = str(Path(e.path).resolve())
             data["identity"] = jobs._identity(e.path)
             if Path(path).resolve()==Path(e.path).resolve():
                 raise ValueError("Không ghi đè video nền.")
-        jobs.save_draft(path,self.key,e.processing_tracks(),mode=e._model(),project=data)
-        e.dirty = False
+        jobs.save_draft(path,self.key,e.processing_tracks() if linked else [],mode=e._model(),project=data)
+        if linked:
+            e.dirty = False
         e.status.setText("Đã lưu dự án "+Path(path).name)
 
     def choose(self):
@@ -590,6 +647,17 @@ class TimelineProject:
                 self.load_file(path)
             except Exception as exc:
                 self.notice(exc)
+
+    @staticmethod
+    def _load_stems(data,state,source,total,fps):
+        if data.get("separated"):
+            files = audio_stems.paths(source)
+            if not audio_stems.available(files,round(total*audio_stems.RATE/fps)):
+                raise ValueError("Thiếu dữ liệu tách giọng trên máy. Hãy tách lại trên video gốc rồi mở lại dự án.")
+            state.stems = tuple(map(str,files))
+            state.background = audio_stems.stereo_peaks(files[1])
+            state.mute_voice = data.get("mute_voice") is True
+            state.mute_bed = data.get("mute_bed") is True
 
     def load_file(self,path):
         from src.desktop.ui.dynamic_text_interface import MODELS
@@ -603,14 +671,11 @@ class TimelineProject:
         _,fps,total = jobs.read_frame(str(source),0)
         tracks,mode = jobs.load_draft(path,source,total,with_mode=True)
         state = Session.unpack(data,total,len(tracks))
-        if data.get("separated"):
-            files = audio_stems.paths(source)
-            if not audio_stems.available(files,round(total*audio_stems.RATE/fps)):
-                raise ValueError("Thiếu dữ liệu tách giọng trên máy. Hãy tách lại trên video gốc rồi mở lại dự án.")
-            state.stems = tuple(map(str,files))
-            state.background = audio_stems.stereo_peaks(files[1])
-            state.mute_voice = data.get("mute_voice") is True
-            state.mute_bed = data.get("mute_bed") is True
+        from src.core.video_cuts import load_shots
+        shots = load_shots(data.get('shots'),total)
+        self._load_stems(data,state,source,total,fps)
+        sequence = data.get("sequence",{})
+        other,items,idx = self._read_sequence(sequence)
         goal,frame,zoom = data["goal"],data["frame"],data["zoom"]
         if (goal not in (1,2) or type(frame)!=int or not 0<=frame<total or zoom not in (1,2,4,8)
                 or mode not in MODELS or type(data["selected"])!=int):
@@ -622,12 +687,23 @@ class TimelineProject:
             raise ValueError("Hãy dừng xử lý trước khi mở dự án.")
         if e.dirty and not e._confirm("Mở dự án?", "Các thay đổi chưa lưu của video này có thể bị thay thế."):
             return
+        self.space.video.leave()
         self.space.home.open_downloaded_video(str(source))
         self.space.goal.setCurrentIndex(goal)
         self.space._sync_video()
         if not e.path or Path(e.source_path)!=source:
             raise ValueError("Không mở được video nguồn.")
+        seq = self.space.video.sequence
+        seq.engaged = False
+        seq.items,seq.index = items,idx
+        seq.history.clear()
+        for name,(_,_,saved,session) in other.items():
+            self.space.home.task_list_component.add_task(name)
+            if Path(name)!=source:
+                self.sessions[Path(name)] = saved
+                e.sessions[name] = session
         self.sessions[source] = state
+        self.space.video.load(shots)
         state.anchors = tuple(map(id,tracks))
         self.audio_state = None
         self.focus = None
@@ -653,4 +729,10 @@ class TimelineProject:
         self.timeline._sync_tool_buttons()
         self.space._sync_timeline_cues()
         e.dirty = False
+        if data.get("videoInspector") is True:
+            self.space.goal.setCurrentIndex(0)
+            self.timeline.player.video_slider.setValue(frame+1)
+            self.space.video.open_current()
+        if items and sequence.get("active"):
+            seq.pick(idx,frame)
         e.status.setText("Đã mở dự án "+Path(path).name)
